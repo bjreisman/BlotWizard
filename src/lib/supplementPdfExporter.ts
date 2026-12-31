@@ -30,8 +30,8 @@ export async function exportSupplementPdf(
   options: SupplementPdfOptions = {}
 ): Promise<Uint8Array> {
   const pdfDoc = await PDFDocument.create();
-  pdfDoc.setTitle(`${project.metadata.title || 'WBStudio'} — Source Data Supplement`);
-  pdfDoc.setCreator('WBStudio (Reproducible Western Blot Figure Builder)');
+  pdfDoc.setTitle(`${project.metadata.title || 'BlotWizard'} — Source Data Supplement`);
+  pdfDoc.setCreator('BlotWizard (Reproducible Western Blot Figure Builder)');
 
   const fonts = await embedFontSet(pdfDoc, options.fontBytes);
   const PAGE_W = 612;
@@ -58,7 +58,7 @@ export async function exportSupplementPdf(
     });
   };
 
-  drawText('WBStudio — Source Data & Reproducibility Audit', M, y, 16, true, rgb(0.05, 0.25, 0.42));
+  drawText('BlotWizard — Source Data & Reproducibility Audit', M, y, 16, true, rgb(0.05, 0.25, 0.42));
   y -= 18;
   drawText(project.metadata.title || 'Untitled Western Blot', M, y, 12, true);
   y -= 14;

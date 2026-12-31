@@ -230,6 +230,30 @@ export const LADDER_PRESETS: Record<string, { name: string; kDas: number[]; note
 };
 
 /**
+ * Non-binding workflow auto-suggestions for common lab protocols and secondaries.
+ * Saved metadata and antibody records remain empty until chosen or typed.
+ */
+export const LAB_WORKFLOW_SUGGESTIONS = {
+  transferConditions: ['iBlot3 (BroadRange)', 'iBlot3', 'BroadRange', 'Wet transfer 100V 1h'],
+  gelType: ['BroadRange', '4–12% Bis-Tris', '4–20% Tris-Glycine', '4–15% Mini-PROTEAN TGX'],
+  membrane: ['iBlot3 Nitrocellulose', 'iBlot3 PVDF', 'Nitrocellulose 0.2 μm', 'PVDF 0.45 μm'],
+  blockingBuffer: ['Intercept TBS', 'Intercept PBS', '5% BSA in TBST', '5% Milk in TBST'],
+  lysisBuffer: ['RIPA + protease/phosphatase inhibitors', 'NP-40 lysis buffer', 'Laemmli 2×'],
+  secondaryAb: ['LiCor 800 CW', 'Invitrogen AlexaFluor 680+'],
+  secondaryDilution: ['1:20000', '1:15000', '1:10000'],
+  primaryIncubation: ['Overnight at 4°C', '1 h at RT', '2 h at RT'],
+  primaryHost: ['Rabbit', 'Mouse', 'Goat', 'Rat'],
+  standardSecondaries: {
+    ch800: { ab: 'LiCor 800 CW', dilution: '1:20000' },
+    ch700: { ab: 'Invitrogen AlexaFluor 680+', dilution: '1:20000' },
+  },
+  standardProtocolMetadata: {
+    transferConditions: 'iBlot3 (BroadRange)',
+    blockingBuffer: 'Intercept TBS',
+  },
+} as const;
+
+/**
  * Returns a clean, intentionally blank antibody record.
  * Example hints live strictly in UI placeholders, never in saved data.
  */

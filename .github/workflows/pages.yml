@@ -1,4 +1,4 @@
-name: Deploy WBStudio to GitHub Pages
+name: Deploy BlotWizard to GitHub Pages
 
 on:
   push:

@@ -194,5 +194,5 @@ export function suggestWorkspaceDir(sourceParentDir: string | null, folderHint?:
     .replace(/[^a-zA-Z0-9_-]+/g, '_')
     .replace(/^_+|_+$/g, '')
     .slice(0, 32);
-  return `${sourceParentDir.replace(/\/+$/, '')}/WBStudio_${cleanHint || 'Output'}`;
+  return `${sourceParentDir.replace(/\/+$/, '')}/BlotWizard_${cleanHint || 'Output'}`;
 }

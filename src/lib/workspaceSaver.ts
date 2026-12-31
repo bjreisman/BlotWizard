@@ -19,14 +19,14 @@ export interface SaveWorkspaceResult {
 }
 
 /**
- * Writes the complete reproducible WBStudio workspace to a physical folder on disk:
+ * Writes the complete reproducible BlotWizard workspace to a physical folder on disk:
  * - `strips/<idx>_<name>_full.tif` (uncompressed 8-bit RGB TIFF for every strip)
  * - `exports/<base>.pdf` (Layered Vector PDF with native clipping masks)
  * - `exports/<base>_linked.svg` (Vector SVG linking `../strips/*.tif` inside `<clipPath>`)
  * - `exports/<base>_SourceData_Audit.pdf` (Journal Source-Data & Audit Supplement PDF)
  * - `metadata_and_audit.xlsx` (4-sheet Excel workbook)
  * - `audit_trail.json` (structured reproducibility log)
- * - `project.wbs.json` (human-readable project state without binary blobs)
+ * - `project.bwz.json` (human-readable project state without binary blobs)
  */
 export async function saveWorkspaceFolder(
   baseDir: string,
@@ -34,10 +34,10 @@ export async function saveWorkspaceFolder(
 ): Promise<SaveWorkspaceResult> {
   const encoder = new TextEncoder();
   const baseName =
-    (project.metadata.notebookId || project.metadata.title || 'wbstudio_figure')
+    (project.metadata.notebookId || project.metadata.title || 'blotwizard_figure')
       .replace(/[^a-zA-Z0-9_-]+/g, '_')
       .replace(/^_+|_+$/g, '')
-      .slice(0, 48) || 'wbstudio_figure';
+      .slice(0, 48) || 'blotwizard_figure';
 
   const files: FileToWrite[] = [];
   const relativeFromExports: Record<string, string> = {};
@@ -92,7 +92,7 @@ export async function saveWorkspaceFolder(
   // 6. Structured JSON Audit Trail
   const auditTrail = {
     generatedAt: new Date().toISOString(),
-    wbstudioSchemaVersion: 1,
+    blotwizardSchemaVersion: 1,
     outputFolder: baseDir,
     experiment: project.metadata,
     strips: project.strips.map((st, idx) => {
@@ -153,7 +153,7 @@ export async function saveWorkspaceFolder(
     metadata: project.metadata,
   };
   files.push({
-    relPath: 'project.wbs.json',
+    relPath: 'project.bwz.json',
     bytes: encoder.encode(JSON.stringify(lightweightProject, null, 2)),
   });
 

@@ -1,15 +1,15 @@
-# WBStudio
+# BlotWizard
 
-**WBStudio** is a local-first, reproducible Western blot figure builder inspired by **LI-COR Image Studio** — designed to turn raw **LI-COR Odyssey** scans (and standard TIFF/PNG blots) into publication-grade, non-destructively clipped vector PDF figures with full provenance tracking, dual-channel Red/Green support, physical output folders, and `plater`-style Excel metadata templates.
+**BlotWizard** is a local-first, reproducible Western blot figure builder inspired by **AstroWizard** — designed to turn raw **LI-COR Odyssey** scans (and standard TIFF/PNG blots) into publication-grade, non-destructively clipped vector PDF figures with full provenance tracking, dual-channel Red/Green support, physical output folders, and `plater`-style Excel metadata templates.
 
-Everything runs **100% locally** — either via the one-click macOS launcher (`Launch WBStudio.command`, with native folder picking & Finder reveal) or zero-install in any browser via GitHub Pages.
+Everything runs **100% locally** — either via the one-click macOS launcher (`Launch BlotWizard.command`, with native folder picking & Finder reveal) or zero-install in any browser via GitHub Pages.
 
 ---
 
 ## 4-Step Guided Workflow
 
-1. **Import**: Load raw LI-COR `.zip` archives (tiled IEEE `float16` 700/800 nm TIFFs + `*_acq.txt`), standalone `.tif`, or `.png` scans. Choose a physical **Output Folder** (defaults alongside your loaded scan folder in local mode). Experiment metadata starts **strictly blank** — apply optional filename suggestions, type fields manually, or import a `plater`-style `.xlsx` template.
-2. **Process Strips** *(repeat per target)*: Add strips as **`700`** (Red), **`800`** (Green), or **`Dual R/G`** (`700+800` merge). Familiar LI-COR Display LUT controls (`Min`, `Max`, `K`) show stacked Red and Green histograms in Dual-Channel mode, with Red/Green, Magenta/Green (colorblind-safe), or Magenta/Cyan schemes and an optional White Background print blend. Rotate (`Level Horizon`), crop, click-to-place MW markers (with temporary 700 nm ladder peek in single-channel mode), and enter inline **Protein & Antibody** info per strip.
+1. **Import**: Load raw LI-COR `.zip` archives (tiled IEEE `float16` 700/800 nm TIFFs + `*_acq.txt`), standalone `.tif`, or `.png` scans. Choose a physical **Output Folder** (defaults alongside your loaded scan folder in local mode). Optionally enter experiment metadata, apply filename suggestions, or import a `plater`-style `.xlsx` template.
+2. **Process Strips** *(repeat per target)*: Add strips as **`700`** (Red), **`800`** (Green), or **`Dual R/G`** (`700+800` merge). Familiar LI-COR Display LUT controls (`Min`, `Max`, `K`) show stacked Red and Green histograms in Dual-Channel mode, with Red/Green, Magenta/Green (colorblind-safe), or Magenta/Cyan schemes and an optional White Background print blend. Rotate (`Level Horizon`), crop, click-to-place MW markers (with temporary 700 nm ladder peek in single-channel mode), and enter inline **Protein & Antibody** info per strip with quick-pick suggestions for common lab workflows (`iBlot3`, `BroadRange`, `Intercept TBS`, `LiCor 800 CW` and `Invitrogen AlexaFluor 680+` at `1:20000`).
 3. **Compose Figure**: Order strips, paste or **import lanes & group brackets from Excel**, style lane colors/bold/italic/spacer gaps, angle labels (`0°`, `-45°`, `-60°`, `-90°`), toggle **Show Clipping Overflow**, and tune typography on a live print artboard.
 4. **Audit & Export**: One-click **Save All Files to Folder** writes directly to disk:
    - `strips/<idx>_<name>_full.tif` — uncompressed 8-bit RGB TIFF for every strip's full rotated blot
@@ -17,13 +17,13 @@ Everything runs **100% locally** — either via the one-click macOS launcher (`L
    - `exports/<name>_linked.svg` — vector SVG with `<clipPath>` linked directly to `../strips/*.tif`
    - `exports/<name>_SourceData_Audit.pdf` — multi-page **Journal Source-Data & Audit Supplement PDF** showing full uncropped blots with red dashed crop boxes
    - `metadata_and_audit.xlsx` — 4-sheet Excel workbook (`Experiment`, `Lanes`, `Strips_Antibodies`, `Audit_Trail`)
-   - `audit_trail.json` & `project.wbs.json` — structured machine-readable provenance logs (including SHA-256 checksums and linear `K=1.0` compliance)
+   - `audit_trail.json` & `project.bwz.json` — structured machine-readable provenance logs (including SHA-256 checksums and linear `K=1.0` compliance)
 
 ---
 
 ## Quick Start
 
-**macOS one-click launcher:** Double-click `Launch WBStudio.command` in the project folder to start the app and open it in your browser automatically.
+**macOS one-click launcher:** Double-click `Launch BlotWizard.command` in the project folder to start the app and open it in your browser automatically.
 
 **From the terminal:**
 
@@ -52,6 +52,13 @@ npm run dev
 This repository includes `.github/workflows/pages.yml`, which automatically runs `typecheck`, `test`, `build`, and deploys `dist/` to GitHub Pages on pushes to `main`. Enable **Settings → Pages → Source: GitHub Actions** in your repository settings.
 
 ---
+
+## About & Credits
+
+BlotWizard was created to remove the manual, error-prone gap between raw LI-COR Odyssey scans and final publication figures — uniting raw `float16` image decoding, linear level adjustment, non-destructive vector clipping masks, linked TIFFs, and full SHA-256 reproducibility logs in a single local-first workflow.
+
+- **Creator:** Benjamin Reisman, MD PhD — Oncology Fellow
+- **Built with:** Gemini Neon
 
 ## License
 

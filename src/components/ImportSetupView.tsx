@@ -59,8 +59,8 @@ export const ImportSetupView: React.FC = () => {
 
   const handleDownloadTemplate = () => {
     const bytes = generateExcelTemplateBytes(getProjectData());
-    triggerDownload(bytes, 'WBStudio_Metadata_Template.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    showToast('Downloaded blank plater-style Excel template');
+    triggerDownload(bytes, 'BlotWizard_Metadata_Template.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    showToast('Downloaded Excel metadata template');
   };
 
   return (
@@ -101,7 +101,7 @@ export const ImportSetupView: React.FC = () => {
               <div>
                 <h2 className="text-sm font-semibold text-[var(--fg)]">Load Raw Blot Files</h2>
                 <p className="text-[11px] text-[var(--fg-muted)]">
-                  LI-COR Image Studio <code className="text-[var(--code-fg)]">.zip</code> archives (700/800 nm float16 TIFFs), standalone <code className="text-[var(--code-fg)]">.tif</code>, or <code className="text-[var(--code-fg)]">.png</code>.
+                  LI-COR Odyssey <code className="text-[var(--code-fg)]">.zip</code> archives (700/800 nm float16 TIFFs), standalone <code className="text-[var(--code-fg)]">.tif</code>, or <code className="text-[var(--code-fg)]">.png</code>.
                 </p>
               </div>
             </div>
@@ -136,7 +136,7 @@ export const ImportSetupView: React.FC = () => {
             </div>
             <div className="text-[10px] text-[var(--fg-muted)] mt-1">
               {localFsAvailable
-                ? 'Local mode active — WBStudio detects the original folder so outputs can be saved right alongside it.'
+                ? 'Local mode active — BlotWizard detects the original folder so outputs can be saved right alongside it.'
                 : 'Files are processed 100% locally in your browser and never leave your computer.'}
             </div>
           </div>
@@ -170,7 +170,7 @@ export const ImportSetupView: React.FC = () => {
             <div>
               <h2 className="text-sm font-semibold text-[var(--fg)]">Output Folder (Linked TIFFs, PDF, Excel & Audit Trail)</h2>
               <p className="text-[11px] text-[var(--fg-muted)]">
-                When you save in Step 4, WBStudio writes physical <code className="text-[var(--code-fg)]">strips/*.tif</code>, <code className="text-[var(--code-fg)]">exports/*.pdf</code>, <code className="text-[var(--code-fg)]">exports/*_linked.svg</code>, <code className="text-[var(--code-fg)]">metadata_and_audit.xlsx</code>, and <code className="text-[var(--code-fg)]">audit_trail.json</code> here.
+                When you save in Step 4, BlotWizard writes physical <code className="text-[var(--code-fg)]">strips/*.tif</code>, <code className="text-[var(--code-fg)]">exports/*.pdf</code>, <code className="text-[var(--code-fg)]">exports/*_linked.svg</code>, <code className="text-[var(--code-fg)]">metadata_and_audit.xlsx</code>, and <code className="text-[var(--code-fg)]">audit_trail.json</code> here.
               </p>
             </div>
           </div>
@@ -185,7 +185,7 @@ export const ImportSetupView: React.FC = () => {
               ) : (
                 <div className="text-xs text-[var(--fg-muted)]">
                   {sourceParentDir
-                    ? `Suggested alongside source: ${sourceParentDir}/WBStudio_Output`
+                    ? `Suggested alongside source: ${sourceParentDir}/BlotWizard_Output`
                     : 'Not chosen yet — click "Choose Folder" (defaults alongside your loaded file when using the local launcher).'}
                 </div>
               )}
@@ -215,9 +215,9 @@ export const ImportSetupView: React.FC = () => {
                 1C
               </span>
               <div>
-                <h2 className="text-sm font-semibold text-[var(--fg)]">Experiment Metadata (Optional — Never Auto-Filled)</h2>
+                <h2 className="text-sm font-semibold text-[var(--fg)]">Experiment Metadata</h2>
                 <p className="text-[11px] text-[var(--fg-muted)]">
-                  Fill in now, skip and fill per-strip/later, or load a <span className="text-[var(--sheet-fg)] font-medium">plater</span>-style Excel layout sheet.
+                  Optional — enter key details now, fill per strip later, or import a <span className="text-[var(--sheet-fg)] font-medium">plater</span>-style Excel layout sheet.
                 </p>
               </div>
             </div>
@@ -228,7 +228,7 @@ export const ImportSetupView: React.FC = () => {
                 className="px-2.5 py-1 rounded bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] text-[11px] text-[var(--fg)] flex items-center gap-1"
               >
                 <FileSpreadsheet className="w-3.5 h-3.5 text-[var(--sheet-fg)]" />
-                <span>Blank Excel Template</span>
+                <span>Download Excel Template</span>
               </button>
               <input
                 ref={excelInputRef}

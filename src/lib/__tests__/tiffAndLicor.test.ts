@@ -4,7 +4,7 @@ import { parseLicorAcqText, parseLicorZipBytes, parseStandaloneTiffBytes } from 
 import { encodeTiffFromRgba } from '../tiffEncoder';
 import { buildSyntheticLicorZip } from './syntheticLicorFixture';
 
-const BENCHMARK_ZIP = process.env.WBSTUDIO_BENCHMARK_ZIP;
+const BENCHMARK_ZIP = process.env.BLOTWIZARD_BENCHMARK_ZIP;
 
 describe('LI-COR parser & TIFF decoder', () => {
   it('converts 0-indexed LI-COR Java month to ISO date', () => {
@@ -67,7 +67,7 @@ describe('LI-COR parser & TIFF decoder', () => {
   });
 
   it.skipIf(!BENCHMARK_ZIP || !fs.existsSync(BENCHMARK_ZIP))(
-    'optionally decodes external WBSTUDIO_BENCHMARK_ZIP dataset',
+    'optionally decodes external BLOTWIZARD_BENCHMARK_ZIP dataset',
     async () => {
       const bytes = new Uint8Array(fs.readFileSync(BENCHMARK_ZIP!));
       const blots = await parseLicorZipBytes(bytes, 'benchmark.zip');

@@ -58,12 +58,12 @@ function escapeAppleScriptString(s: string): string {
 
 /**
  * Vite dev-server plugin exposing localhost-only file/folder pickers and disk saving
- * for local macOS/desktop usage (Launch WBStudio.command / npm run dev).
+ * for local macOS/desktop usage (Launch BlotWizard.command / npm run dev).
  * Has zero effect on static GitHub Pages builds (`dist/`).
  */
 export function localWorkspacePlugin(): Plugin {
   return {
-    name: 'wbstudio-local-workspace',
+    name: 'blotwizard-local-workspace',
     apply: 'serve',
     configureServer(server) {
       server.middlewares.use(async (req, res, next) => {
@@ -130,10 +130,10 @@ export function localWorkspacePlugin(): Plugin {
             if (hasDefault) {
               lines.push(
                 `set defaultLoc to POSIX file "${escapeAppleScriptString(body.defaultPath!)}"`,
-                'set chosenFolder to choose folder with prompt "Choose WBStudio output folder" default location defaultLoc'
+                'set chosenFolder to choose folder with prompt "Choose BlotWizard output folder" default location defaultLoc'
               );
             } else {
-              lines.push('set chosenFolder to choose folder with prompt "Choose WBStudio output folder"');
+              lines.push('set chosenFolder to choose folder with prompt "Choose BlotWizard output folder"');
             }
             lines.push('return POSIX path of chosenFolder');
 

@@ -60,9 +60,9 @@ export async function exportLayeredVectorPdf(
   );
 
   const pdfDoc = await PDFDocument.create();
-  pdfDoc.setTitle(project.metadata.title || 'WBStudio Western Blot Figure');
-  pdfDoc.setAuthor(project.metadata.researcher || 'WBStudio');
-  pdfDoc.setCreator('WBStudio (Reproducible Western Blot Figure Builder)');
+  pdfDoc.setTitle(project.metadata.title || 'BlotWizard Western Blot Figure');
+  pdfDoc.setAuthor(project.metadata.researcher || 'BlotWizard');
+  pdfDoc.setCreator('BlotWizard (Reproducible Western Blot Figure Builder)');
   pdfDoc.setSubject(
     `Notebook: ${project.metadata.notebookId || 'N/A'} | Date: ${project.metadata.date || ''}`
   );

@@ -56,7 +56,7 @@ export function parseLicorAcqText(text: string): {
     if (nums.length >= 4 && nums.slice(0, 4).every((n) => Number.isFinite(n))) {
       const minVal = float16ToFloat32(nums[1] & 0xffff);
       const maxVal = float16ToFloat32(nums[2] & 0xffff);
-      const kScaled = nums[0]; // ~504 means gamma ~1.0 in Image Studio
+      const kScaled = nums[0]; // ~504 means gamma ~1.0 in LI-COR Odyssey channel settings
       const gamma = kScaled > 0 ? Math.min(4, Math.max(0.2, 504 / kScaled)) : 1.0;
       const invert = nums[3] === 10000 || (nums[4] === 0 && nums[5] === 0 && nums[6] === 0);
       if (Number.isFinite(minVal) && Number.isFinite(maxVal) && maxVal > minVal) {
@@ -87,7 +87,7 @@ export function parseLicorAcqText(text: string): {
 }
 
 /**
- * Decode a LI-COR Image Studio .zip archive into BlotAssets.
+ * Decode a LI-COR Odyssey .zip archive into BlotAssets.
  */
 export async function parseLicorZipBytes(
   zipBytes: Uint8Array,

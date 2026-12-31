@@ -151,7 +151,7 @@ function makeSyntheticBandImage(width: number, height: number, bandY: number, bg
 }
 
 /**
- * Builds an in-memory synthetic LI-COR Image Studio .zip archive containing:
+ * Builds an in-memory synthetic LI-COR Odyssey .zip archive containing:
  * - `0001001_01`: low-resolution preview scan (`isPreview = true`)
  * - `0001002_01`: multi-tile 160x96 169um full scan (`isPreview = false`, 700 nm + 800 nm)
  */

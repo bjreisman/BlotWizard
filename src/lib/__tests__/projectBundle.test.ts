@@ -10,7 +10,7 @@ import { parseLicorZipBytes } from '../licorParser';
 import { exportProjectBundle, importProjectBundle } from '../projectBundle';
 import { buildSyntheticLicorZip } from './syntheticLicorFixture';
 
-describe('projectBundle (.wbs.zip)', () => {
+describe('projectBundle (.bwz.zip)', () => {
   it('round-trips raw data, strips, layout, and metadata', async () => {
     const zipBytes = await buildSyntheticLicorZip();
     const blots = await parseLicorZipBytes(zipBytes, 'synthetic_blots.zip');

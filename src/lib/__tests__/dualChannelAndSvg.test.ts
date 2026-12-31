@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   type ProjectData,
+  LAB_WORKFLOW_SUGGESTIONS,
   createDefaultAntibody,
   createDefaultFigureSettings,
   createDefaultMetadata,
@@ -36,6 +37,24 @@ describe('Dual-channel mixer, linked SVG, blank defaults & filename suggestions'
     expect(Object.values(meta).every((v) => v === '')).toBe(true);
     const ab = createDefaultAntibody('');
     expect(Object.values(ab).every((v) => v === '')).toBe(true);
+  });
+
+  it('provides standard lab workflow auto-suggestions without pre-filling defaults', () => {
+    expect(LAB_WORKFLOW_SUGGESTIONS.transferConditions).toContain('iBlot3');
+    expect(LAB_WORKFLOW_SUGGESTIONS.transferConditions).toContain('BroadRange');
+    expect(LAB_WORKFLOW_SUGGESTIONS.gelType).toContain('BroadRange');
+    expect(LAB_WORKFLOW_SUGGESTIONS.blockingBuffer).toContain('Intercept TBS');
+    expect(LAB_WORKFLOW_SUGGESTIONS.secondaryAb).toContain('LiCor 800 CW');
+    expect(LAB_WORKFLOW_SUGGESTIONS.secondaryAb).toContain('Invitrogen AlexaFluor 680+');
+    expect(LAB_WORKFLOW_SUGGESTIONS.secondaryDilution).toContain('1:20000');
+    expect(LAB_WORKFLOW_SUGGESTIONS.standardSecondaries.ch800).toEqual({
+      ab: 'LiCor 800 CW',
+      dilution: '1:20000',
+    });
+    expect(LAB_WORKFLOW_SUGGESTIONS.standardSecondaries.ch700).toEqual({
+      ab: 'Invitrogen AlexaFluor 680+',
+      dilution: '1:20000',
+    });
   });
 
   it('extracts optional filename suggestions without polluting blanks', () => {

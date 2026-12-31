@@ -32,10 +32,10 @@ export const ExportModal: React.FC = () => {
   if (!open) return null;
 
   const baseName =
-    (metadata.notebookId || metadata.title || 'wbstudio_figure')
+    (metadata.notebookId || metadata.title || 'blotwizard_figure')
       .replace(/[^a-zA-Z0-9_-]+/g, '_')
       .replace(/^_+|_+$/g, '')
-      .slice(0, 48) || 'wbstudio_figure';
+      .slice(0, 48) || 'blotwizard_figure';
 
   const runExport = async (key: string, fn: () => Promise<void>) => {
     setBusy(key);
@@ -99,9 +99,9 @@ export const ExportModal: React.FC = () => {
               <div><div className="text-xs font-semibold text-[var(--fg)]">Excel Audit (.xlsx)</div><div className="text-[10px] text-[var(--fg-muted)]">Plater-style + trail</div></div>
             </button>
 
-            <button disabled={Boolean(busy)} onClick={() => void runExport('bundle', async () => { const bytes = await saveBundle(); triggerDownload(bytes, `${baseName}.wbs.zip`, 'application/zip'); showToast('Saved portable .wbs.zip bundle'); })} className="p-3 rounded-xl bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-left flex items-center gap-2.5">
+            <button disabled={Boolean(busy)} onClick={() => void runExport('bundle', async () => { const bytes = await saveBundle(); triggerDownload(bytes, `${baseName}.bwz.zip`, 'application/zip'); showToast('Saved portable .bwz.zip bundle'); })} className="p-3 rounded-xl bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-left flex items-center gap-2.5">
               <FileArchive className="w-4 h-4 text-[var(--violet-fg)] shrink-0" />
-              <div><div className="text-xs font-semibold text-[var(--fg)]">.wbs.zip Bundle</div><div className="text-[10px] text-[var(--fg-muted)]">Raw scans + edits</div></div>
+              <div><div className="text-xs font-semibold text-[var(--fg)]">.bwz.zip Bundle</div><div className="text-[10px] text-[var(--fg-muted)]">Raw scans + edits</div></div>
             </button>
           </div>
 

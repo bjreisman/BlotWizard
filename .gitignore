@@ -5,6 +5,7 @@ release/
 *.local
 .DS_Store
 *.log
+*.bwz.zip
 *.wbs.zip
 coverage/
 *.tsbuildinfo

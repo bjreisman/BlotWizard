@@ -13,7 +13,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import { formatStripChannelLabel, isStripLinear } from '../types/project';
+import { LAB_WORKFLOW_SUGGESTIONS, formatStripChannelLabel, isStripLinear } from '../types/project';
 import { exportAuditExcelBytes, generateExcelTemplateBytes } from '../lib/excelMetadata';
 import { exportLayeredVectorPdf } from '../lib/pdfExporter';
 import { exportFlattenedPng, exportFlattenedTiff, triggerDownload } from '../lib/rasterExporter';
@@ -49,10 +49,10 @@ export const NotebookAndExportView: React.FC = () => {
 
   const blotMap = new Map(blots.map((b) => [b.id, b]));
   const baseName =
-    (metadata.notebookId || metadata.title || 'wbstudio_figure')
+    (metadata.notebookId || metadata.title || 'blotwizard_figure')
       .replace(/[^a-zA-Z0-9_-]+/g, '_')
       .replace(/^_+|_+$/g, '')
-      .slice(0, 48) || 'wbstudio_figure';
+      .slice(0, 48) || 'blotwizard_figure';
 
   const runDl = async (key: string, fn: () => Promise<void>) => {
     setBusy(key);
@@ -63,11 +63,12 @@ export const NotebookAndExportView: React.FC = () => {
     }
   };
 
-  const field = (label: string, key: keyof typeof metadata, placeholder = '') => (
+  const field = (label: string, key: keyof typeof metadata, placeholder = '', listId?: string) => (
     <label className="space-y-1 block">
       <span className="text-[11px] font-medium text-[var(--fg-muted)]">{label}</span>
       <input
         type="text"
+        list={listId}
         value={metadata[key]}
         onChange={(e) => updateMetadata({ [key]: e.target.value })}
         placeholder={placeholder}
@@ -75,6 +76,59 @@ export const NotebookAndExportView: React.FC = () => {
       />
     </label>
   );
+
+  const handleFillEmptyStandardMetadata = () => {
+    const patch: Partial<typeof metadata> = {};
+    if (!metadata.transferConditions.trim()) {
+      patch.transferConditions = LAB_WORKFLOW_SUGGESTIONS.standardProtocolMetadata.transferConditions;
+    }
+    if (!metadata.blockingBuffer.trim()) {
+      patch.blockingBuffer = LAB_WORKFLOW_SUGGESTIONS.standardProtocolMetadata.blockingBuffer;
+    }
+    if (Object.keys(patch).length > 0) {
+      updateMetadata(patch);
+      showToast('Filled empty standard workflow fields');
+    } else {
+      showToast('Standard metadata fields already populated');
+    }
+  };
+
+  const handleFillEmptySecondaries = () => {
+    let updatedCount = 0;
+    const applyIfEmpty = (
+      stripId: string,
+      channelKey: string,
+      ab: (typeof strips)[number]['antibody'],
+      isSecondary: boolean
+    ) => {
+      const is700 = channelKey === '700' || channelKey.startsWith('700');
+      const std = is700
+        ? LAB_WORKFLOW_SUGGESTIONS.standardSecondaries.ch700
+        : LAB_WORKFLOW_SUGGESTIONS.standardSecondaries.ch800;
+      const patch: Partial<typeof ab> = {};
+      if (!ab.secondaryAb.trim()) patch.secondaryAb = std.ab;
+      if (!ab.secondaryDilution.trim()) patch.secondaryDilution = std.dilution;
+      if (Object.keys(patch).length > 0) {
+        updateStripAntibody(stripId, patch, isSecondary);
+        updatedCount++;
+      }
+    };
+    for (const st of strips) {
+      if (st.displayMode === 'dual' && st.dualChannels) {
+        applyIfEmpty(st.id, st.dualChannels.ch700Key, st.antibody, false);
+        if (st.antibodySecondaryChannel) {
+          applyIfEmpty(st.id, st.dualChannels.ch800Key, st.antibodySecondaryChannel, true);
+        }
+      } else {
+        applyIfEmpty(st.id, st.channel, st.antibody, false);
+      }
+    }
+    showToast(
+      updatedCount > 0
+        ? `Filled standard secondaries for ${updatedCount} channel${updatedCount === 1 ? '' : 's'}`
+        : 'All secondary antibody fields already populated'
+    );
+  };
 
   return (
     <main className="flex-1 bg-[var(--bg-app)] overflow-y-auto p-6">
@@ -163,10 +217,10 @@ export const NotebookAndExportView: React.FC = () => {
               </div>
             </button>
 
-            <button disabled={blots.length === 0 || Boolean(busy)} onClick={() => void runDl('zip', async () => { const bytes = await saveBundle(); triggerDownload(bytes, `${baseName}.wbs.zip`, 'application/zip'); showToast('Downloaded portable .wbs.zip archive'); })} className="p-2.5 rounded-lg bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-left flex items-center gap-2 disabled:opacity-40">
+            <button disabled={blots.length === 0 || Boolean(busy)} onClick={() => void runDl('zip', async () => { const bytes = await saveBundle(); triggerDownload(bytes, `${baseName}.bwz.zip`, 'application/zip'); showToast('Downloaded portable .bwz.zip archive'); })} className="p-2.5 rounded-lg bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-left flex items-center gap-2 disabled:opacity-40">
               <FileArchive className="w-4 h-4 text-[var(--violet-fg)] shrink-0" />
               <div className="text-[11px]">
-                <div className="font-semibold text-[var(--fg)]">.wbs.zip Bundle</div>
+                <div className="font-semibold text-[var(--fg)]">.bwz.zip Bundle</div>
                 <div className="text-[10px] text-[var(--fg-muted)]">Raw + edits</div>
               </div>
             </button>
@@ -188,13 +242,13 @@ export const NotebookAndExportView: React.FC = () => {
         <section className="bg-[var(--bg-card)] border border-[var(--border)] rounded-xl p-5 space-y-4 shadow-xs">
           <div className="flex items-center justify-between flex-wrap gap-2">
             <div>
-              <h2 className="text-sm font-semibold text-[var(--fg)]">Experiment Metadata (Blank by Default)</h2>
+              <h2 className="text-sm font-semibold text-[var(--fg)]">Experiment Metadata</h2>
               <p className="text-xs text-[var(--fg-muted)] mt-0.5">
-                Fill manually or use a <span className="text-[var(--sheet-fg)] font-medium">plater</span>-style Excel workbook for reproducible machine-readable metadata.
+                Fill manually, pick a standard workflow preset, or use a <span className="text-[var(--sheet-fg)] font-medium">plater</span>-style Excel workbook for reproducible machine-readable metadata.
               </p>
             </div>
             <div className="flex items-center gap-1.5">
-              <button onClick={() => { const bytes = generateExcelTemplateBytes(getProjectData()); triggerDownload(bytes, 'WBStudio_Metadata_Template.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'); showToast('Downloaded Excel template'); }} className="px-2.5 py-1.5 rounded bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] text-xs text-[var(--fg)] flex items-center gap-1.5">
+              <button onClick={() => { const bytes = generateExcelTemplateBytes(getProjectData()); triggerDownload(bytes, 'BlotWizard_Metadata_Template.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'); showToast('Downloaded Excel template'); }} className="px-2.5 py-1.5 rounded bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] text-xs text-[var(--fg)] flex items-center gap-1.5">
                 <FileSpreadsheet className="w-3.5 h-3.5 text-[var(--sheet-fg)]" />
                 <span>Export Template</span>
               </button>
@@ -203,6 +257,38 @@ export const NotebookAndExportView: React.FC = () => {
                 Import Excel (.xlsx)
               </button>
             </div>
+          </div>
+
+          <div className="flex items-center flex-wrap gap-1.5 bg-[var(--bg-surface)] border border-[var(--border)] rounded-lg px-3 py-2 text-[11px]">
+            <span className="text-[var(--fg-muted)] font-medium mr-1">Standard Workflow Suggestions:</span>
+            <button
+              type="button"
+              onClick={() => updateMetadata({ transferConditions: 'iBlot3 (BroadRange)' })}
+              className="px-2 py-0.5 rounded bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] text-[var(--fg)]"
+            >
+              Transfer: iBlot3 (BroadRange)
+            </button>
+            <button
+              type="button"
+              onClick={() => updateMetadata({ gelType: 'BroadRange' })}
+              className="px-2 py-0.5 rounded bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] text-[var(--fg)]"
+            >
+              Gel: BroadRange
+            </button>
+            <button
+              type="button"
+              onClick={() => updateMetadata({ blockingBuffer: 'Intercept TBS' })}
+              className="px-2 py-0.5 rounded bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] text-[var(--fg)]"
+            >
+              Blocking: Intercept TBS
+            </button>
+            <button
+              type="button"
+              onClick={handleFillEmptyStandardMetadata}
+              className="ml-auto px-2.5 py-0.5 rounded bg-[var(--accent-soft)] hover:opacity-90 border border-[var(--accent-border)] text-[var(--accent-text)] font-medium"
+            >
+              Fill Empty Standard Fields
+            </button>
           </div>
 
           {suggestions && (suggestions.date || suggestions.notebookId || suggestions.title) && (
@@ -230,13 +316,29 @@ export const NotebookAndExportView: React.FC = () => {
             {field('Researcher', 'researcher', 'Name / Initials')}
             {field('Cell Lines / Samples', 'cellLines', 'e.g. MOLM-14, MV-411')}
             {field('Treatment / Timepoint', 'treatment', 'e.g. Drug A 1 μM, 30 min')}
-            {field('Lysis Buffer', 'lysisBuffer', 'e.g. RIPA + inhibitors')}
+            {field('Lysis Buffer', 'lysisBuffer', 'e.g. RIPA + inhibitors', 'bwz-meta-lysis')}
             {field('Protein Loaded (μg)', 'proteinLoadUg', 'e.g. 20')}
-            {field('Gel Type', 'gelType', 'e.g. 4–12% Bis-Tris')}
-            {field('Membrane', 'membrane', 'e.g. Nitrocellulose 0.2 μm')}
-            {field('Blocking Buffer', 'blockingBuffer', 'e.g. Intercept TBS')}
-            {field('Transfer Conditions', 'transferConditions', 'e.g. 100V 1h wet')}
+            {field('Gel Type', 'gelType', 'e.g. BroadRange, 4–12% Bis-Tris', 'bwz-meta-gel')}
+            {field('Membrane', 'membrane', 'e.g. iBlot3 Nitrocellulose', 'bwz-meta-membrane')}
+            {field('Blocking Buffer', 'blockingBuffer', 'e.g. Intercept TBS', 'bwz-meta-blocking')}
+            {field('Transfer Conditions', 'transferConditions', 'e.g. iBlot3 (BroadRange)', 'bwz-meta-transfer')}
           </div>
+
+          <datalist id="bwz-meta-lysis">
+            {LAB_WORKFLOW_SUGGESTIONS.lysisBuffer.map((v) => <option key={v} value={v} />)}
+          </datalist>
+          <datalist id="bwz-meta-gel">
+            {LAB_WORKFLOW_SUGGESTIONS.gelType.map((v) => <option key={v} value={v} />)}
+          </datalist>
+          <datalist id="bwz-meta-membrane">
+            {LAB_WORKFLOW_SUGGESTIONS.membrane.map((v) => <option key={v} value={v} />)}
+          </datalist>
+          <datalist id="bwz-meta-blocking">
+            {LAB_WORKFLOW_SUGGESTIONS.blockingBuffer.map((v) => <option key={v} value={v} />)}
+          </datalist>
+          <datalist id="bwz-meta-transfer">
+            {LAB_WORKFLOW_SUGGESTIONS.transferConditions.map((v) => <option key={v} value={v} />)}
+          </datalist>
 
           <label className="space-y-1 block">
             <span className="text-[11px] font-medium text-[var(--fg-muted)]">Protocol & Bench Notes (Markdown)</span>
@@ -246,9 +348,20 @@ export const NotebookAndExportView: React.FC = () => {
 
         {/* ③ Antibody Registry */}
         <section className="bg-[var(--bg-card)] border border-[var(--border)] rounded-xl p-5 space-y-3 shadow-xs">
-          <div>
-            <h2 className="text-sm font-semibold text-[var(--fg)]">Antibody & Probing Registry</h2>
-            <p className="text-xs text-[var(--fg-muted)] mt-0.5">Synced live with the inline Protein & Antibody fields in Step 2 (Process Strips).</p>
+          <div className="flex items-center justify-between flex-wrap gap-2">
+            <div>
+              <h2 className="text-sm font-semibold text-[var(--fg)]">Antibody & Probing Registry</h2>
+              <p className="text-xs text-[var(--fg-muted)] mt-0.5">Synced live with the inline Protein & Antibody fields in Step 2 (Process Strips).</p>
+            </div>
+            {strips.length > 0 && (
+              <button
+                type="button"
+                onClick={handleFillEmptySecondaries}
+                className="px-2.5 py-1.5 rounded bg-[var(--accent-soft)] hover:opacity-90 border border-[var(--accent-border)] text-[11px] text-[var(--accent-text)] font-medium"
+              >
+                Fill Empty Secondaries (800→LiCor 800 CW, 700→AlexaFluor 680+, 1:20000)
+              </button>
+            )}
           </div>
           {strips.length === 0 ? (
             <p className="text-xs text-[var(--fg-muted)] py-3">No protein strips created yet.</p>
@@ -277,12 +390,18 @@ export const NotebookAndExportView: React.FC = () => {
                     } else {
                       rows.push({ key: st.id, label: `${st.name} (${st.channel})`, ab: st.antibody, isSec: false });
                     }
+                    const listMap: Partial<Record<keyof typeof st.antibody, string>> = {
+                      primaryHost: 'bwz-reg-host',
+                      primaryIncubation: 'bwz-reg-incubation',
+                      secondaryAb: 'bwz-reg-sec-ab',
+                      secondaryDilution: 'bwz-reg-sec-dil',
+                    };
                     return rows.map((row) => (
                       <tr key={row.key}>
                         <td className="py-1.5 pr-2 font-medium text-[var(--fg)] whitespace-nowrap text-[11px]">{row.label}</td>
                         {(['target', 'primaryVendor', 'primaryCatalog', 'primaryHost', 'primaryDilution', 'primaryIncubation', 'secondaryAb', 'secondaryDilution'] as const).map((k) => (
                           <td key={k} className="py-1 px-1">
-                            <input value={row.ab[k]} onChange={(e) => updateStripAntibody(st.id, { [k]: e.target.value }, row.isSec)} className="w-20 bg-[var(--bg-input)] border border-[var(--border)] rounded px-1.5 py-0.5 text-[11px] text-[var(--fg)]" />
+                            <input list={listMap[k]} value={row.ab[k]} onChange={(e) => updateStripAntibody(st.id, { [k]: e.target.value }, row.isSec)} className="w-20 bg-[var(--bg-input)] border border-[var(--border)] rounded px-1.5 py-0.5 text-[11px] text-[var(--fg)]" />
                           </td>
                         ))}
                       </tr>
@@ -290,6 +409,18 @@ export const NotebookAndExportView: React.FC = () => {
                   })}
                 </tbody>
               </table>
+              <datalist id="bwz-reg-host">
+                {LAB_WORKFLOW_SUGGESTIONS.primaryHost.map((v) => <option key={v} value={v} />)}
+              </datalist>
+              <datalist id="bwz-reg-incubation">
+                {LAB_WORKFLOW_SUGGESTIONS.primaryIncubation.map((v) => <option key={v} value={v} />)}
+              </datalist>
+              <datalist id="bwz-reg-sec-ab">
+                {LAB_WORKFLOW_SUGGESTIONS.secondaryAb.map((v) => <option key={v} value={v} />)}
+              </datalist>
+              <datalist id="bwz-reg-sec-dil">
+                {LAB_WORKFLOW_SUGGESTIONS.secondaryDilution.map((v) => <option key={v} value={v} />)}
+              </datalist>
             </div>
           )}
         </section>

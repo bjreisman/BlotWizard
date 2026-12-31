@@ -36,19 +36,19 @@ import { saveWorkspaceFolder } from '../lib/workspaceSaver';
 
 export type WorkspaceTab = 'import' | 'blots' | 'figure' | 'export';
 export type EditorTool = 'crop' | 'horizon' | 'mw';
-export type StudioTheme = 'light' | 'dark';
+export type AppTheme = 'light' | 'dark';
 
-function readInitialTheme(): StudioTheme {
+function readInitialTheme(): AppTheme {
   if (typeof window === 'undefined') return 'light';
   try {
-    const saved = window.localStorage.getItem('wbstudio_theme');
+    const saved = window.localStorage.getItem('blotwizard_theme');
     return saved === 'dark' ? 'dark' : 'light';
   } catch {
     return 'light';
   }
 }
 
-function applyThemeToDom(theme: StudioTheme): void {
+function applyThemeToDom(theme: AppTheme): void {
   if (typeof document === 'undefined') return;
   const el = document.documentElement;
   el.dataset.theme = theme;
@@ -56,7 +56,7 @@ function applyThemeToDom(theme: StudioTheme): void {
   el.classList.add(theme);
   el.style.colorScheme = theme;
   try {
-    window.localStorage.setItem('wbstudio_theme', theme);
+    window.localStorage.setItem('blotwizard_theme', theme);
   } catch {
     // ignore storage errors
   }
@@ -86,7 +86,7 @@ interface ProjectStore {
   isSavingWorkspace: boolean;
 
   activeTab: WorkspaceTab;
-  theme: StudioTheme;
+  theme: AppTheme;
   selectedBlotId: string | null;
   selectedStripId: string | null;
   editorTool: EditorTool;
@@ -97,6 +97,7 @@ interface ProjectStore {
   showPreviews: boolean;
   showClipOverflow: boolean;
   exportModalOpen: boolean;
+  aboutModalOpen: boolean;
 
   isImporting: boolean;
   importError: string | null;
@@ -107,7 +108,7 @@ interface ProjectStore {
 
   // Actions
   initLocalEnv: () => Promise<void>;
-  setTheme: (theme: StudioTheme) => void;
+  setTheme: (theme: AppTheme) => void;
   toggleTheme: () => void;
   setActiveTab: (tab: WorkspaceTab) => void;
   setSelectedBlotId: (id: string | null) => void;
@@ -120,6 +121,7 @@ interface ProjectStore {
   setShowPreviews: (v: boolean) => void;
   setShowClipOverflow: (v: boolean) => void;
   setExportModalOpen: (v: boolean) => void;
+  setAboutModalOpen: (v: boolean) => void;
   clearError: () => void;
   showToast: (msg: string) => void;
 
@@ -260,6 +262,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
   showPreviews: false,
   showClipOverflow: false,
   exportModalOpen: false,
+  aboutModalOpen: false,
 
   isImporting: false,
   importError: null,
@@ -279,7 +282,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
   },
 
   toggleTheme: () => {
-    const next: StudioTheme = get().theme === 'light' ? 'dark' : 'light';
+    const next: AppTheme = get().theme === 'light' ? 'dark' : 'light';
     applyThemeToDom(next);
     set({ theme: next });
   },
@@ -301,6 +304,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
   setShowPreviews: (showPreviews) => set({ showPreviews }),
   setShowClipOverflow: (showClipOverflow) => set({ showClipOverflow }),
   setExportModalOpen: (exportModalOpen) => set({ exportModalOpen }),
+  setAboutModalOpen: (aboutModalOpen) => set({ aboutModalOpen }),
   clearError: () => set({ importError: null }),
   showToast: (msg) => {
     if (toastTimer) clearTimeout(toastTimer);
@@ -364,7 +368,11 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
     if (files.length === 0) return;
     set({ isImporting: true, importError: null });
     try {
-      const bundleFile = files.find((f) => f.name.toLowerCase().endsWith('.wbs.zip'));
+      const bundleFile = files.find(
+        (f) =>
+          f.name.toLowerCase().endsWith('.bwz.zip') ||
+          f.name.toLowerCase().endsWith('.wbs.zip')
+      );
       if (bundleFile) {
         await get().loadBundle(bundleFile);
         set({ isImporting: false });

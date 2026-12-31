@@ -24,7 +24,7 @@ export interface ImportedExcelMetadata {
 
 const EXP_FIELD_MAP: { key: keyof ExperimentMetadata; label: string; hint: string }[] = [
   { key: 'title', label: 'title', hint: 'Experiment / figure title' },
-  { key: 'notebookId', label: 'notebook_id', hint: 'e.g. BJR-03-062' },
+  { key: 'notebookId', label: 'notebook_id', hint: 'e.g. NB-042' },
   { key: 'date', label: 'date', hint: 'YYYY-MM-DD' },
   { key: 'researcher', label: 'researcher', hint: 'Researcher name or initials' },
   { key: 'cellLines', label: 'cell_lines', hint: 'e.g. MOLM-14, MV-411' },
@@ -35,7 +35,7 @@ const EXP_FIELD_MAP: { key: keyof ExperimentMetadata; label: string; hint: strin
   { key: 'gelType', label: 'gel_type', hint: 'e.g. 4-12% Bis-Tris' },
   { key: 'membrane', label: 'membrane', hint: 'e.g. Nitrocellulose 0.2 um' },
   { key: 'blockingBuffer', label: 'blocking_buffer', hint: 'e.g. Intercept TBS' },
-  { key: 'transferConditions', label: 'transfer_conditions', hint: 'Time, voltage, buffer' },
+  { key: 'transferConditions', label: 'transfer_conditions', hint: 'e.g. iBlot3 (BroadRange)' },
   { key: 'notesMarkdown', label: 'notes', hint: 'Protocol or bench observations' },
 ];
 
@@ -290,7 +290,7 @@ export function exportAuditExcelBytes(
 }
 
 /**
- * Parses a plater-style `.xlsx` or `.csv` workbook back into structured WBStudio metadata,
+ * Parses a plater-style `.xlsx` or `.csv` workbook back into structured BlotWizard metadata,
  * lanes, auto-derived contiguous group brackets, and strip antibody records.
  */
 export function importExcelMetadataBytes(bytes: Uint8Array): ImportedExcelMetadata {

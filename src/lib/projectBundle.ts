@@ -31,8 +31,8 @@ function isTiffHeader(bytes: Uint8Array): boolean {
 }
 
 /**
- * Save complete WBStudio project (raw unmodified source bytes + all strips, layout, and lab notes)
- * as a portable .wbs.zip archive.
+ * Save complete BlotWizard project (raw unmodified source bytes + all strips, layout, and lab notes)
+ * as a portable .bwz.zip archive.
  */
 export async function exportProjectBundle(project: ProjectData): Promise<Uint8Array> {
   const zip = new JSZip();
@@ -107,13 +107,13 @@ async function decodeRasterFallback(bytes: Uint8Array): Promise<{ width: number;
 }
 
 /**
- * Restore a complete WBStudio project from a .wbs.zip archive.
+ * Restore a complete BlotWizard project from a .bwz.zip archive.
  */
 export async function importProjectBundle(bytes: Uint8Array): Promise<ProjectData> {
   const zip = await JSZip.loadAsync(bytes);
   const jsonFile = zip.file('project.json');
   if (!jsonFile) {
-    throw new Error('Invalid WBStudio bundle: missing project.json');
+    throw new Error('Invalid BlotWizard bundle: missing project.json');
   }
   const serialized = JSON.parse(await jsonFile.async('string')) as SerializedProject;
   if (serialized.schemaVersion !== 1) {

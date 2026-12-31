@@ -15,6 +15,7 @@ import {
 import {
   type ChannelColormap,
   type DualColorScheme,
+  LAB_WORKFLOW_SUGGESTIONS,
   LADDER_PRESETS,
   type ReferenceColor,
   isStripLinear,
@@ -77,8 +78,28 @@ export const StripInspector: React.FC = () => {
     ? strip.antibodySecondaryChannel ?? strip.antibody
     : strip.antibody;
 
+  const activeChannelKey = isDualMode && dc
+    ? abChannelTab === 'secondary'
+      ? dc.ch800Key
+      : dc.ch700Key
+    : strip.channel;
+  const isEditing700 = activeChannelKey === '700' || activeChannelKey.startsWith('700');
+  const isEditing800 = activeChannelKey === '800' || activeChannelKey.startsWith('800');
+  const secondaryPlaceholder = isEditing700
+    ? `e.g. ${LAB_WORKFLOW_SUGGESTIONS.standardSecondaries.ch700.ab}`
+    : `e.g. ${LAB_WORKFLOW_SUGGESTIONS.standardSecondaries.ch800.ab}`;
+
   const updateActiveAb = (field: keyof typeof activeAb, value: string) => {
     updateStripAntibody(strip.id, { [field]: value }, abChannelTab === 'secondary' && isDualMode);
+  };
+
+  const applyStandardSecondary = (presetKey: 'ch800' | 'ch700') => {
+    const std = LAB_WORKFLOW_SUGGESTIONS.standardSecondaries[presetKey];
+    updateStripAntibody(
+      strip.id,
+      { secondaryAb: std.ab, secondaryDilution: std.dilution },
+      abChannelTab === 'secondary' && isDualMode
+    );
   };
 
   return (
@@ -90,7 +111,7 @@ export const StripInspector: React.FC = () => {
             <span className="w-4 h-4 rounded-full bg-[var(--accent-soft)] text-[var(--accent-text)] text-[9px] font-bold flex items-center justify-center">
               1
             </span>
-            <span>Channels (Image Studio LUT)</span>
+            <span>Channels (Display LUT)</span>
           </h3>
           {linear ? (
             <span className="text-[9.5px] px-1.5 py-0.5 rounded bg-[var(--success-bg)] text-[var(--success-fg)] border border-[var(--success-border)] flex items-center gap-1 font-medium">
@@ -282,7 +303,7 @@ export const StripInspector: React.FC = () => {
           <span className="w-10 text-[var(--fg-muted)]">Angle</span>
           <input
             type="range"
-            className="studio-slider flex-1"
+            className="bwz-slider flex-1"
             min={-15}
             max={15}
             step={0.1}
@@ -360,7 +381,7 @@ export const StripInspector: React.FC = () => {
                 </div>
                 <input
                   type="range"
-                  className="studio-slider flex-1"
+                  className="bwz-slider flex-1"
                   min={0.1}
                   max={1}
                   step={0.05}
@@ -514,7 +535,7 @@ export const StripInspector: React.FC = () => {
           </label>
           <label className="space-y-0.5">
             <span className="text-[10px] text-[var(--fg-muted)]">Host</span>
-            <input type="text" value={activeAb.primaryHost} onChange={(e) => updateActiveAb('primaryHost', e.target.value)} placeholder="e.g. Rabbit" className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded px-1.5 py-1 text-[var(--fg)] placeholder:text-[var(--fg-muted)] placeholder:opacity-60" />
+            <input type="text" list="bwz-primary-host" value={activeAb.primaryHost} onChange={(e) => updateActiveAb('primaryHost', e.target.value)} placeholder="e.g. Rabbit" className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded px-1.5 py-1 text-[var(--fg)] placeholder:text-[var(--fg-muted)] placeholder:opacity-60" />
           </label>
           <label className="space-y-0.5">
             <span className="text-[10px] text-[var(--fg-muted)]">Dilution</span>
@@ -522,17 +543,58 @@ export const StripInspector: React.FC = () => {
           </label>
           <label className="col-span-2 space-y-0.5">
             <span className="text-[10px] text-[var(--fg-muted)]">Incubation</span>
-            <input type="text" value={activeAb.primaryIncubation} onChange={(e) => updateActiveAb('primaryIncubation', e.target.value)} placeholder="e.g. Overnight at 4°C" className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded px-1.5 py-1 text-[var(--fg)] placeholder:text-[var(--fg-muted)] placeholder:opacity-60" />
+            <input type="text" list="bwz-primary-incubation" value={activeAb.primaryIncubation} onChange={(e) => updateActiveAb('primaryIncubation', e.target.value)} placeholder="e.g. Overnight at 4°C" className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded px-1.5 py-1 text-[var(--fg)] placeholder:text-[var(--fg-muted)] placeholder:opacity-60" />
           </label>
           <label className="space-y-0.5">
             <span className="text-[10px] text-[var(--fg-muted)]">Secondary Ab</span>
-            <input type="text" value={activeAb.secondaryAb} onChange={(e) => updateActiveAb('secondaryAb', e.target.value)} placeholder="e.g. IRDye 800CW" className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded px-1.5 py-1 text-[var(--fg)] placeholder:text-[var(--fg-muted)] placeholder:opacity-60" />
+            <input type="text" list="bwz-secondary-ab" value={activeAb.secondaryAb} onChange={(e) => updateActiveAb('secondaryAb', e.target.value)} placeholder={secondaryPlaceholder} className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded px-1.5 py-1 text-[var(--fg)] placeholder:text-[var(--fg-muted)] placeholder:opacity-60" />
           </label>
           <label className="space-y-0.5">
             <span className="text-[10px] text-[var(--fg-muted)]">Sec. Dilution</span>
-            <input type="text" value={activeAb.secondaryDilution} onChange={(e) => updateActiveAb('secondaryDilution', e.target.value)} placeholder="e.g. 1:10000" className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded px-1.5 py-1 text-[var(--fg)] placeholder:text-[var(--fg-muted)] placeholder:opacity-60" />
+            <input type="text" list="bwz-secondary-dilution" value={activeAb.secondaryDilution} onChange={(e) => updateActiveAb('secondaryDilution', e.target.value)} placeholder="e.g. 1:20000" className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded px-1.5 py-1 text-[var(--fg)] placeholder:text-[var(--fg-muted)] placeholder:opacity-60" />
           </label>
         </div>
+
+        <div className="space-y-1 pt-0.5">
+          <span className="text-[10px] text-[var(--fg-muted)] block">Quick-fill secondary:</span>
+          <div className="flex flex-col gap-1">
+            <button
+              type="button"
+              onClick={() => applyStandardSecondary('ch800')}
+              className={`w-full text-left px-2 py-1 rounded text-[10px] border transition-colors ${
+                isEditing800
+                  ? 'bg-[var(--ch800-bg)] border-[var(--ch800-border)] text-[var(--ch800-fg)] font-medium'
+                  : 'bg-[var(--bg-card)] border-[var(--border)] text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)]'
+              }`}
+            >
+              800 nm: LiCor 800 CW · 1:20000
+            </button>
+            <button
+              type="button"
+              onClick={() => applyStandardSecondary('ch700')}
+              className={`w-full text-left px-2 py-1 rounded text-[10px] border transition-colors ${
+                isEditing700
+                  ? 'bg-[var(--ch700-bg)] border-[var(--ch700-border)] text-[var(--ch700-fg)] font-medium'
+                  : 'bg-[var(--bg-card)] border-[var(--border)] text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)]'
+              }`}
+            >
+              700 nm: AlexaFluor 680+ · 1:20000
+            </button>
+          </div>
+        </div>
+
+        <datalist id="bwz-primary-host">
+          {LAB_WORKFLOW_SUGGESTIONS.primaryHost.map((v) => <option key={v} value={v} />)}
+        </datalist>
+        <datalist id="bwz-primary-incubation">
+          {LAB_WORKFLOW_SUGGESTIONS.primaryIncubation.map((v) => <option key={v} value={v} />)}
+        </datalist>
+        <datalist id="bwz-secondary-ab">
+          {LAB_WORKFLOW_SUGGESTIONS.secondaryAb.map((v) => <option key={v} value={v} />)}
+        </datalist>
+        <datalist id="bwz-secondary-dilution">
+          {LAB_WORKFLOW_SUGGESTIONS.secondaryDilution.map((v) => <option key={v} value={v} />)}
+        </datalist>
       </section>
     </aside>
   );

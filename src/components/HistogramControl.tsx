@@ -89,7 +89,7 @@ export const HistogramControl: React.FC<Props> = ({
           <span className="w-8 text-[var(--fg-muted)] font-medium">Min</span>
           <input
             type="range"
-            className="studio-slider flex-1"
+            className="bwz-slider flex-1"
             min={domainMin}
             max={Math.max(domainMin + 1e-4, domainMax)}
             step={(domainMax - domainMin) / 400}
@@ -114,7 +114,7 @@ export const HistogramControl: React.FC<Props> = ({
           <span className={`w-8 font-medium ${labelColor}`}>Max</span>
           <input
             type="range"
-            className="studio-slider flex-1"
+            className="bwz-slider flex-1"
             min={domainMin}
             max={Math.max(domainMin + 1e-4, domainMax)}
             step={(domainMax - domainMin) / 400}
@@ -141,7 +141,7 @@ export const HistogramControl: React.FC<Props> = ({
           </span>
           <input
             type="range"
-            className="studio-slider flex-1"
+            className="bwz-slider flex-1"
             min={0.3}
             max={3.0}
             step={0.05}

@@ -126,7 +126,7 @@ export const FigureComposer: React.FC = () => {
                     </div>
                     <div className="flex items-center gap-2 text-[10px] text-[var(--fg-muted)]">
                       <span className="w-14">X offset</span>
-                      <input type="range" className="studio-slider flex-1" min={-20} max={20} step={0.5} value={s.xOffsetPt} onChange={(e) => updateStrip(s.id, { xOffsetPt: Number.parseFloat(e.target.value) })} />
+                      <input type="range" className="bwz-slider flex-1" min={-20} max={20} step={0.5} value={s.xOffsetPt} onChange={(e) => updateStrip(s.id, { xOffsetPt: Number.parseFloat(e.target.value) })} />
                       <span className="w-8 text-right tabular-nums">{s.xOffsetPt}pt</span>
                     </div>
                   </div>
@@ -342,7 +342,7 @@ export const FigureComposer: React.FC = () => {
             ].map((ctrl) => (
               <div key={ctrl.key} className="flex items-center gap-2 text-[11px]">
                 <span className="w-20 text-[var(--fg-muted)]">{ctrl.label}</span>
-                <input type="range" className="studio-slider flex-1" min={ctrl.min} max={ctrl.max} step={ctrl.step} value={settings[ctrl.key]} onChange={(e) => updateFigureSettings({ [ctrl.key]: Number.parseFloat(e.target.value) })} />
+                <input type="range" className="bwz-slider flex-1" min={ctrl.min} max={ctrl.max} step={ctrl.step} value={settings[ctrl.key]} onChange={(e) => updateFigureSettings({ [ctrl.key]: Number.parseFloat(e.target.value) })} />
                 <span className="w-10 text-right tabular-nums text-[var(--fg)]">{settings[ctrl.key]}{ctrl.unit}</span>
               </div>
             ))}
@@ -369,7 +369,7 @@ export const FigureComposer: React.FC = () => {
             ].map((ctrl) => (
               <div key={ctrl.key} className="flex items-center gap-2 text-[11px]">
                 <span className="w-20 text-[var(--fg-muted)]">{ctrl.label}</span>
-                <input type="range" className="studio-slider flex-1" min={6} max={18} step={0.5} value={settings[ctrl.key]} onChange={(e) => updateFigureSettings({ [ctrl.key]: Number.parseFloat(e.target.value) })} />
+                <input type="range" className="bwz-slider flex-1" min={6} max={18} step={0.5} value={settings[ctrl.key]} onChange={(e) => updateFigureSettings({ [ctrl.key]: Number.parseFloat(e.target.value) })} />
                 <span className="w-10 text-right tabular-nums text-[var(--fg)]">{settings[ctrl.key]}pt</span>
               </div>
             ))}

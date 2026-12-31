@@ -1,7 +1,7 @@
 {
-  "name": "wbstudio",
+  "name": "blotwizard",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Reproducible, publication-grade Western blot figure builder for LI-COR Odyssey scans and TIFF images",
   "type": "module",
   "license": "MIT",

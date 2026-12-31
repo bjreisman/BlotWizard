@@ -1,5 +1,6 @@
 import React, { useEffect } from 'react';
 import { AlertCircle, X } from 'lucide-react';
+import { AboutModal } from './components/AboutModal';
 import { BlotEditorCanvas } from './components/BlotEditorCanvas';
 import { BlotSidebar } from './components/BlotSidebar';
 import { ExportModal } from './components/ExportModal';
@@ -99,6 +100,7 @@ export const App: React.FC = () => {
       </div>
 
       <ExportModal />
+      <AboutModal />
 
       {toastMessage && (
         <div className="fixed bottom-4 right-4 z-50 bg-[var(--bg-card)] border border-[var(--accent-border)] text-[var(--fg)] text-xs px-3.5 py-2 rounded-lg shadow-xl">

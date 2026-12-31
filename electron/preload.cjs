@@ -1,6 +1,6 @@
 const { contextBridge } = require('electron');
 
-contextBridge.exposeInMainWorld('wbstudioDesktop', {
+contextBridge.exposeInMainWorld('blotwizardDesktop', {
   isDesktop: true,
   platform: process.platform,
 });
