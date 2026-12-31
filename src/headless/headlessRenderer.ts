@@ -918,6 +918,13 @@ function renderFigureFallbackRgba(project: ProjectData, dpi = 150): RgbaImage {
     }
   }
 
+  for (const line of layout.placedFooter) {
+    if (!line.text) continue;
+    const fw = measureBitmapText(line.text, 1).width;
+    const fx = line.align === 'center' ? line.x * scale - fw / 2 : line.x * scale;
+    drawBitmapText(img, line.text, fx, line.y * scale - 7, [0, 0, 0, 255], 1);
+  }
+
   return img;
 }
 

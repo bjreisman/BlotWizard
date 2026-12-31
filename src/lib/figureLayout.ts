@@ -13,6 +13,7 @@ import {
 import { computeRowSpans, normalizeBinaryCell } from './laneAnnotations';
 import { resolveStripLaneMarks } from './laneDetection';
 import { computeProjectQuantification } from './quantification';
+import { type RichTextRun, parseRichTextLine, plainTextFromRuns } from './richText';
 
 export const PT_PER_IN = 72;
 export const PT_PER_MM = 72 / 25.4;
@@ -89,6 +90,7 @@ export interface PlacedStrip {
 export interface PlacedLaneLabel {
   id: string;
   text: string;
+  runs?: RichTextRun[];
   x: number;
   y: number;
   angleDeg: number;
@@ -101,6 +103,7 @@ export interface PlacedLaneLabel {
 export interface PlacedGroupBracket {
   id: string;
   label: string;
+  runs?: RichTextRun[];
   position: 'top' | 'bottom';
   tier: number;
   lineX1: number;
@@ -115,6 +118,7 @@ export interface PlacedGroupBracket {
 
 export interface PlacedFooterLine {
   text: string;
+  runs: RichTextRun[];
   x: number;
   y: number;
   align: 'left' | 'center';
@@ -125,6 +129,7 @@ export interface PlacedAnnotationText {
   id: string;
   rowId: string;
   text: string;
+  runs?: RichTextRun[];
   x: number;
   y: number;
   fontSizePt: number;
@@ -212,6 +217,27 @@ export function estimateTextWidth(
   }
   const familyScale = fontFamily === 'times' || fontFamily === 'georgia' ? 0.95 : 1.0;
   return w * fontSizePt * familyScale * (bold ? 1.05 : 1.0);
+}
+
+function estimateRichTextWidth(
+  raw: string,
+  fontSizePt: number,
+  baseBold: boolean,
+  baseItalic: boolean,
+  fontFamily?: FigureFontFamily
+): number {
+  const runs = parseRichTextLine(raw, { bold: baseBold, italic: baseItalic });
+  return runs.reduce(
+    (sum, r) =>
+      sum +
+      estimateTextWidth(
+        r.text,
+        r.script ? fontSizePt * 0.72 : fontSizePt,
+        r.bold,
+        fontFamily
+      ),
+    0
+  );
 }
 
 function getRotatedDims(w: number, h: number, deg: number): { width: number; height: number } {
@@ -369,7 +395,7 @@ export function computeFigureLayout(
         (r.type === 'group' || r.type === 'wedge'
           ? settings.groupLabelSizePt
           : settings.laneLabelSizePt);
-      const w = estimateTextWidth(lbl, fs, r.bold, settings.fontFamily) + 10;
+      const w = estimateRichTextWidth(lbl, fs, r.bold, false, settings.fontFamily) + 10;
       const side = r.rowLabelSide ?? defaultRowLabelSide;
       if (side === 'left') leftRowHeaderW = Math.max(leftRowHeaderW, w);
       else rightRowHeaderW = Math.max(rightRowHeaderW, w);
@@ -487,7 +513,7 @@ export function computeFigureLayout(
       if (lanes[i].isSpacer) continue;
       const raw = (row.cells[i] ?? '').trim();
       if (!raw) continue;
-      const tw = estimateTextWidth(raw, fs, row.bold, settings.fontFamily);
+      const tw = estimateRichTextWidth(raw, fs, row.bold, row.italic, settings.fontFamily);
       maxW = Math.max(maxW, tw);
       const cx = getCanonicalLocalX(i);
       if (row.dock === 'top') {
@@ -539,7 +565,7 @@ export function computeFigureLayout(
     for (const l of nonSpacerLanes) {
       maxLaneTextW = Math.max(
         maxLaneTextW,
-        estimateTextWidth(l.label, settings.laneLabelSizePt, l.bold, settings.fontFamily)
+        estimateRichTextWidth(l.label, settings.laneLabelSizePt, l.bold, l.italic, settings.fontFamily)
       );
     }
     const sinA = Math.sin(angleRad);
@@ -549,7 +575,7 @@ export function computeFigureLayout(
     if (angleDeg < -1) {
       for (let i = 0; i < lanes.length; i++) {
         if (lanes[i].isSpacer || !lanes[i].label.trim()) continue;
-        const tw = estimateTextWidth(lanes[i].label, settings.laneLabelSizePt, lanes[i].bold, settings.fontFamily);
+        const tw = estimateRichTextWidth(lanes[i].label, settings.laneLabelSizePt, lanes[i].bold, lanes[i].italic, settings.fontFamily);
         const cx = getCanonicalLocalX(i);
         const endX = cx + tw * cosA;
         if (endX > stripW) {
@@ -559,7 +585,7 @@ export function computeFigureLayout(
     } else if (angleDeg > 1) {
       for (let i = 0; i < lanes.length; i++) {
         if (lanes[i].isSpacer || !lanes[i].label.trim()) continue;
-        const tw = estimateTextWidth(lanes[i].label, settings.laneLabelSizePt, lanes[i].bold, settings.fontFamily);
+        const tw = estimateRichTextWidth(lanes[i].label, settings.laneLabelSizePt, lanes[i].bold, lanes[i].italic, settings.fontFamily);
         const cx = getCanonicalLocalX(i);
         const startX = cx - tw * cosA;
         if (startX < 0) {
@@ -827,11 +853,13 @@ export function computeFigureLayout(
       const lbl = row.rowLabel.trim();
       if (!lbl) return;
       const side = row.rowLabelSide ?? defaultRowLabelSide;
+      const runs = parseRichTextLine(lbl, { bold: row.bold, italic: false });
       placedAnnotations.push({
         kind: 'text',
         id: `${row.id}_hdr`,
         rowId: row.id,
-        text: lbl,
+        text: plainTextFromRuns(runs),
+        runs,
         x: side === 'left' ? stripsAreaX - 8 : stripsAreaX + stripW + 8,
         y: baselineY,
         fontSizePt: fs,
@@ -925,11 +953,13 @@ export function computeFigureLayout(
               });
             }
           }
+          const spRuns = parseRichTextLine(sp.label, { bold: row.bold, italic: row.italic });
           placedAnnotations.push({
             kind: 'text',
             id: `${row.id}_tx_${si}`,
             rowId: row.id,
-            text: sp.label,
+            text: plainTextFromRuns(spRuns),
+            runs: spRuns,
             x: (x1 + x2) / 2,
             y: textY,
             fontSizePt: fs,
@@ -1018,11 +1048,13 @@ export function computeFigureLayout(
           const cx = canonicalLaneCentersPt[i] ?? getLaneCenterX(i, lanes, stripsAreaX, stripW);
           const lines = raw.split(/\r?\n/);
           lines.forEach((lineText, li) => {
+            const cellRuns = parseRichTextLine(lineText, { bold: row.bold, italic: row.italic });
             placedAnnotations.push({
               kind: 'text',
               id: `${row.id}_tx_${i}_${li}`,
               rowId: row.id,
-              text: lineText,
+              text: plainTextFromRuns(cellRuns),
+              runs: cellRuns,
               x: cx,
               y: firstBaseline + li * lineH,
               fontSizePt: fs,
@@ -1046,11 +1078,13 @@ export function computeFigureLayout(
           const raw = (row.cells[i] ?? '').trim();
           if (!raw) continue;
           const cx = canonicalLaneCentersPt[i] ?? getLaneCenterX(i, lanes, stripsAreaX, stripW);
+          const cellRuns = parseRichTextLine(raw, { bold: row.bold, italic: row.italic });
           placedAnnotations.push({
             kind: 'text',
             id: `${row.id}_tx_${i}`,
             rowId: row.id,
-            text: raw,
+            text: plainTextFromRuns(cellRuns),
+            runs: cellRuns,
             x: cx,
             y: baselineY,
             fontSizePt: fs,
@@ -1143,9 +1177,11 @@ export function computeFigureLayout(
       let anchor: 'start' | 'middle' | 'end' = 'middle';
       if (angleDeg < -1) anchor = 'start';
       else if (angleDeg > 1) anchor = 'end';
+      const laneRuns = parseRichTextLine(l.label, { bold: l.bold, italic: l.italic });
       placedLanes.push({
         id: l.id,
-        text: l.label,
+        text: plainTextFromRuns(laneRuns),
+        runs: laneRuns,
         x: cx,
         y: laneBaselineY,
         angleDeg,
@@ -1159,9 +1195,11 @@ export function computeFigureLayout(
     for (const g of topGroups) {
       const [x1, x2] = getCanonicalSpanX(g.startLaneIdx, g.endLaneIdx);
       const lineY = pad + topGroupsH - g.tier * groupRowH - 4;
+      const gRuns = parseRichTextLine(g.label, { bold: g.bold, italic: false });
       placedGroups.push({
         id: g.id,
-        label: g.label,
+        label: plainTextFromRuns(gRuns),
+        runs: gRuns,
         position: 'top',
         tier: g.tier,
         lineX1: x1,
@@ -1181,9 +1219,11 @@ export function computeFigureLayout(
     for (const g of bottomGroups) {
       const [x1, x2] = getCanonicalSpanX(g.startLaneIdx, g.endLaneIdx);
       const lineY = cursorY + 7 + g.tier * groupRowH;
+      const gRuns = parseRichTextLine(g.label, { bold: g.bold, italic: false });
       placedGroups.push({
         id: g.id,
-        label: g.label,
+        label: plainTextFromRuns(gRuns),
+        runs: gRuns,
         position: 'bottom',
         tier: g.tier,
         lineX1: x1,
@@ -1200,18 +1240,38 @@ export function computeFigureLayout(
     bottomExtraH = maxBottomTier > 0 ? maxBottomTier * groupRowH + 8 : 0;
   }
 
-  // Footer lines (e.g. "MOLM-14\n30 min")
+  // Footer lines (e.g. "MOLM-14\n30 min" with optional inline **bold**, *italic*, _italic_, ^sup^, ~sub~)
   const footerRaw = settings.footerText.trim();
   const placedFooter: PlacedFooterLine[] = [];
   let footerH = 0;
+  let footerRightEdge = 0;
   if (footerRaw.length > 0) {
     const lines = footerRaw.split(/\r?\n/);
     const lineH = settings.fontSizePt * 1.28;
     const footerStartY = cursorY + bottomExtraH + settings.fontSizePt + 5;
     for (let i = 0; i < lines.length; i++) {
+      const runs = parseRichTextLine(lines[i]);
+      const lineText = plainTextFromRuns(runs);
+      const lx = settings.footerAlign === 'center' ? stripsAreaX + stripW / 2 : stripsAreaX;
+      const lineW = runs.reduce(
+        (sum, r) =>
+          sum +
+          estimateTextWidth(
+            r.text,
+            r.script ? settings.fontSizePt * 0.72 : settings.fontSizePt,
+            r.bold,
+            settings.fontFamily
+          ),
+        0
+      );
+      footerRightEdge = Math.max(
+        footerRightEdge,
+        settings.footerAlign === 'center' ? lx + lineW / 2 : lx + lineW
+      );
       placedFooter.push({
-        text: lines[i],
-        x: settings.footerAlign === 'center' ? stripsAreaX + stripW / 2 : stripsAreaX,
+        text: lineText,
+        runs,
+        x: lx,
         y: footerStartY + i * lineH,
         align: settings.footerAlign,
       });
@@ -1232,7 +1292,10 @@ export function computeFigureLayout(
         }
       : undefined;
 
-  const totalW = stripsAreaX + stripW + Math.max(rightMargin, pad + laneRightOverhang);
+  const totalW = Math.max(
+    stripsAreaX + stripW + Math.max(rightMargin, pad + laneRightOverhang),
+    footerRightEdge > 0 ? footerRightEdge + pad : 0
+  );
   const totalH = cursorY + bottomExtraH + footerH + pad;
 
   const hasVisibleStrips = placedStrips.length > 0;

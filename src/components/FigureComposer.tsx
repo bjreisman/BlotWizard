@@ -39,11 +39,50 @@ import {
   type TargetOutputDpi,
   getFigureFontCssStack,
 } from '../types/project';
+import type { RichTextRun } from '../lib/richText';
+
+function renderRichJsxContent(
+  text: string,
+  runs: RichTextRun[] | undefined,
+  baseSize: number,
+  baseBold: boolean,
+  baseItalic: boolean
+): React.ReactNode {
+  if (
+    !runs ||
+    runs.length === 0 ||
+    (runs.length === 1 &&
+      !runs[0].script &&
+      runs[0].bold === baseBold &&
+      runs[0].italic === baseItalic)
+  ) {
+    return text;
+  }
+  let currentOffset = 0;
+  return runs.map((run, ri) => {
+    const targetOffset =
+      run.script === 'sup' ? -baseSize * 0.34 : run.script === 'sub' ? baseSize * 0.2 : 0;
+    const dy = targetOffset - currentOffset;
+    currentOffset = targetOffset;
+    return (
+      <tspan
+        key={ri}
+        fontWeight={run.bold !== baseBold ? (run.bold ? 700 : 400) : undefined}
+        fontStyle={run.italic !== baseItalic ? (run.italic ? 'italic' : 'normal') : undefined}
+        fontSize={run.script ? baseSize * 0.72 : undefined}
+        dy={Math.abs(dy) > 0.01 ? dy : undefined}
+      >
+        {run.text}
+      </tspan>
+    );
+  });
+}
 
 const LANE_COLORS = ['#000000', '#dc2626', '#2563eb', '#059669', '#7c3aed'];
 
 export const FigureComposer: React.FC = () => {
   const excelInputRef = useRef<HTMLInputElement>(null);
+  const footerTextareaRef = useRef<HTMLTextAreaElement>(null);
 
   const blots = useProjectStore((s) => s.blots);
   const strips = useProjectStore((s) => s.strips);
@@ -145,6 +184,27 @@ export const FigureComposer: React.FC = () => {
       annotationRows
     ).widthPt;
   }, [hasStrips, layout.minNativePpi, layout.widthPt, targetDpi, blots, strips, lanes, groups, settings, annotationRows]);
+
+  const wrapFooterSelection = (prefix: string, suffix: string, placeholder: string) => {
+    const el = footerTextareaRef.current;
+    const current = settings.footerText;
+    if (!el) {
+      updateFigureSettings({ footerText: `${current}${prefix}${placeholder}${suffix}` });
+      return;
+    }
+    const start = el.selectionStart ?? current.length;
+    const end = el.selectionEnd ?? current.length;
+    const selected = current.slice(start, end);
+    const inner = selected || placeholder;
+    const next = current.slice(0, start) + prefix + inner + suffix + current.slice(end);
+    updateFigureSettings({ footerText: next });
+    const nextSelStart = start + prefix.length;
+    const nextSelEnd = nextSelStart + inner.length;
+    requestAnimationFrame(() => {
+      el.focus();
+      el.setSelectionRange(nextSelStart, nextSelEnd);
+    });
+  };
 
   const applyTargetDimension = (
     dimension: 'width' | 'height',
@@ -562,7 +622,10 @@ export const FigureComposer: React.FC = () => {
                   <>
                     <div className="space-y-1.5">
                       <label className="text-[11px] font-medium text-[var(--fg-secondary)]">Or paste labels (tab, comma, or newline)</label>
-                      <textarea rows={2} value={pasteBox} onChange={(e) => setPasteBox(e.target.value)} placeholder="Vehicle, Drug A - 1 μM, Drug B - 2.5 μM" className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded-md p-2 text-xs text-[var(--fg)] placeholder:text-[var(--fg-muted)] placeholder:opacity-60 resize-none focus:outline-none focus:border-[var(--accent)]" />
+                      <textarea rows={2} value={pasteBox} onChange={(e) => setPasteBox(e.target.value)} placeholder="WT, Oma1^-/-^, *Atg5*^-/-^" className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded-md p-2 text-xs text-[var(--fg)] placeholder:text-[var(--fg-muted)] placeholder:opacity-60 resize-none focus:outline-none focus:border-[var(--accent)]" />
+                      <div className="text-[9.5px] text-[var(--fg-muted)] leading-snug">
+                        Formatting: <code className="text-[var(--code-fg)]">^-/-^</code> sup, <code className="text-[var(--code-fg)]">~2~</code> sub, <code className="text-[var(--code-fg)]">*italic*</code>, <code className="text-[var(--code-fg)]">**bold**</code>
+                      </div>
                       <div className="flex gap-1.5">
                         <button onClick={() => { if (pasteBox.trim()) { setLanesFromText(pasteBox); setPasteBox(''); } }} className="flex-1 py-1 rounded bg-[var(--accent-soft)] hover:opacity-90 border border-[var(--accent-border)] text-[11px] text-[var(--accent-text)] font-medium">
                           Apply Labels
@@ -833,7 +896,7 @@ export const FigureComposer: React.FC = () => {
 
                 {layout.placedLanes.map((lane) => (
                   <text key={lane.id} transform={`translate(${lane.x}, ${lane.y}) rotate(${lane.angleDeg})`} fontSize={settings.laneLabelSizePt} fontWeight={lane.bold ? 700 : 400} fontStyle={lane.italic ? 'italic' : 'normal'} fill={lane.color} textAnchor={lane.anchor}>
-                    {lane.text}
+                    {renderRichJsxContent(lane.text, lane.runs, settings.laneLabelSizePt, lane.bold, lane.italic)}
                   </text>
                 ))}
 
@@ -841,7 +904,7 @@ export const FigureComposer: React.FC = () => {
                   <g key={g.id}>
                     {g.showLine && <line x1={g.lineX1} y1={g.lineY} x2={g.lineX2} y2={g.lineY} stroke={g.color} strokeWidth={Math.max(0.85, settings.borderWidthPt * 0.9)} />}
                     <text x={g.textX} y={g.textY} fontSize={settings.groupLabelSizePt} fontWeight={g.bold ? 700 : 400} fill={g.color} textAnchor="middle">
-                      {g.label}
+                      {renderRichJsxContent(g.label, g.runs, settings.groupLabelSizePt, g.bold, false)}
                     </text>
                   </g>
                 ))}
@@ -888,14 +951,21 @@ export const FigureComposer: React.FC = () => {
                       fill={prim.color}
                       textAnchor={prim.anchor}
                     >
-                      {prim.text}
+                      {renderRichJsxContent(prim.text, prim.runs, prim.fontSizePt, prim.bold, prim.italic)}
                     </text>
                   );
                 })}
 
                 {layout.placedFooter.map((line, i) => (
-                  <text key={i} x={line.x} y={line.y} fontSize={settings.fontSizePt} fill="#000000" textAnchor={line.align === 'center' ? 'middle' : 'start'}>
-                    {line.text}
+                  <text
+                    key={i}
+                    x={line.x}
+                    y={line.y}
+                    fontSize={settings.fontSizePt}
+                    fill="#000000"
+                    textAnchor={line.align === 'center' ? 'middle' : 'start'}
+                  >
+                    {renderRichJsxContent(line.text, line.runs, settings.fontSizePt, false, false)}
                   </text>
                 ))}
               </svg>
@@ -1442,8 +1512,66 @@ export const FigureComposer: React.FC = () => {
           </section>
 
           <section className="space-y-2 pt-3 border-t border-[var(--border)]">
-            <h3 className="text-[10px] font-semibold uppercase tracking-wider text-[var(--fg-muted)]">Footer / Caption</h3>
-            <textarea rows={3} value={settings.footerText} onChange={(e) => updateFigureSettings({ footerText: e.target.value })} placeholder="Optional caption lines" className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded-md p-2 text-xs text-[var(--fg)] placeholder:text-[var(--fg-muted)] placeholder:opacity-60 resize-none focus:outline-none focus:border-[var(--accent)]" />
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-[10px] font-semibold uppercase tracking-wider text-[var(--fg-muted)]">Footer / Caption</h3>
+              <div className="flex items-center gap-0.5">
+                <button
+                  type="button"
+                  title="Bold (**text**) — ⌘/Ctrl+B"
+                  onClick={() => wrapFooterSelection('**', '**', 'bold')}
+                  className="px-1.5 py-0.5 rounded text-[10.5px] font-bold bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-[var(--fg)]"
+                >
+                  B
+                </button>
+                <button
+                  type="button"
+                  title="Italic (*text* or _text_) — ⌘/Ctrl+I"
+                  onClick={() => wrapFooterSelection('*', '*', 'italic')}
+                  className="px-1.5 py-0.5 rounded text-[10.5px] italic font-serif bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-[var(--fg)]"
+                >
+                  I
+                </button>
+                <button
+                  type="button"
+                  title="Superscript (^text^)"
+                  onClick={() => wrapFooterSelection('^', '^', '2')}
+                  className="px-1.5 py-0.5 rounded text-[10px] bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-[var(--fg)]"
+                >
+                  x<sup>2</sup>
+                </button>
+                <button
+                  type="button"
+                  title="Subscript (~text~)"
+                  onClick={() => wrapFooterSelection('~', '~', '2')}
+                  className="px-1.5 py-0.5 rounded text-[10px] bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-[var(--fg)]"
+                >
+                  x<sub>2</sub>
+                </button>
+              </div>
+            </div>
+            <textarea
+              ref={footerTextareaRef}
+              rows={3}
+              value={settings.footerText}
+              onChange={(e) => updateFigureSettings({ footerText: e.target.value })}
+              onKeyDown={(e) => {
+                if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey) {
+                  const key = e.key.toLowerCase();
+                  if (key === 'b') {
+                    e.preventDefault();
+                    wrapFooterSelection('**', '**', 'bold');
+                  } else if (key === 'i') {
+                    e.preventDefault();
+                    wrapFooterSelection('*', '*', 'italic');
+                  }
+                }
+              }}
+              placeholder="Optional caption lines"
+              className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded-md p-2 text-xs text-[var(--fg)] placeholder:text-[var(--fg-muted)] placeholder:opacity-60 resize-none focus:outline-none focus:border-[var(--accent)]"
+            />
+            <div className="text-[10px] text-[var(--fg-muted)] leading-snug">
+              Supports <code className="text-[var(--code-fg)]">**bold**</code>, <code className="text-[var(--code-fg)]">*italic*</code> / <code className="text-[var(--code-fg)]">_italic_</code>, <code className="text-[var(--code-fg)]">^sup^</code>, <code className="text-[var(--code-fg)]">~sub~</code>
+            </div>
             <div className="flex gap-1">
               {(['left', 'center'] as const).map((al) => (
                 <button key={al} onClick={() => updateFigureSettings({ footerAlign: al })} className={`flex-1 py-1 rounded text-[11px] capitalize border ${settings.footerAlign === al ? 'bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--accent-text)] font-medium' : 'bg-[var(--bg-card)] border-[var(--border)] text-[var(--fg-secondary)]'}`}>

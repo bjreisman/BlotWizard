@@ -21,6 +21,7 @@ import type { BlotStrip, ProjectData } from '../types/project';
 import { computeFigureLayout } from './figureLayout';
 import { type FontBytesBundle, embedFigureFontSets, pickSafePdfFont } from './fontLoader';
 import { canvasToPngBytes, renderStripFullBlotCanvas, resampleCanvasForTargetDpi } from './imageRenderer';
+import type { RichTextRun } from './richText';
 
 export interface PdfExportOptions {
   /** 'full' embeds the entire uncropped rotated blot inside the vector clipping mask. */
@@ -214,38 +215,78 @@ export async function exportLayeredVectorPdf(
     });
   }
 
-  // 2. Lane labels (angled or horizontal, styled color/bold/italic)
+function drawRichPdfText(
+  page: ReturnType<PDFDocument['addPage']>,
+  fontSets: Awaited<ReturnType<typeof embedFigureFontSets>>,
+  opts: {
+    text: string;
+    runs?: RichTextRun[];
+    x: number;
+    yPdf: number;
+    fontSizePt: number;
+    angleDeg: number;
+    color: ReturnType<typeof rgb>;
+    anchor: 'start' | 'middle' | 'end';
+    baseBold: boolean;
+    baseItalic: boolean;
+  }
+): void {
+  const runs: RichTextRun[] =
+    opts.runs && opts.runs.length > 0
+      ? opts.runs
+      : opts.text
+        ? [{ text: opts.text, bold: opts.baseBold, italic: opts.baseItalic }]
+        : [];
+  if (runs.length === 0) return;
+
+  const baseSize = opts.fontSizePt;
+  const measured = runs.map((run) => {
+    const font = pickSafePdfFont(fontSets, run.text, run.bold, run.italic);
+    const runSize = run.script ? baseSize * 0.72 : baseSize;
+    const width = font.widthOfTextAtSize(run.text, runSize);
+    const yOffset =
+      run.script === 'sup' ? baseSize * 0.34 : run.script === 'sub' ? -baseSize * 0.2 : 0;
+    return { run, font, runSize, width, yOffset };
+  });
+
+  const totalWidth = measured.reduce((sum, m) => sum + m.width, 0);
+  // Screen/Canvas uses clockwise-positive; PDF uses CCW-positive
+  const pdfAngle = -opts.angleDeg;
+  const hasAngle = Math.abs(pdfAngle) > 0.5;
+  const radPdf = (pdfAngle * Math.PI) / 180;
+  const cosA = hasAngle ? Math.cos(radPdf) : 1;
+  const sinA = hasAngle ? Math.sin(radPdf) : 0;
+
+  let sCur =
+    opts.anchor === 'middle' ? -totalWidth / 2 : opts.anchor === 'end' ? -totalWidth : 0;
+  for (const m of measured) {
+    const runX = opts.x + sCur * cosA - m.yOffset * sinA;
+    const runY = opts.yPdf + sCur * sinA + m.yOffset * cosA;
+    page.drawText(m.run.text, {
+      x: runX,
+      y: runY,
+      size: m.runSize,
+      font: m.font,
+      color: opts.color,
+      rotate: hasAngle ? degrees(pdfAngle) : undefined,
+    });
+    sCur += m.width;
+  }
+}
+
+  // 2. Lane labels (angled or horizontal, styled color/bold/italic + rich inline runs)
   for (const lane of layout.placedLanes) {
-    const font = pickSafePdfFont(fontSets, lane.text, lane.bold, lane.italic);
-    const size = s.laneLabelSizePt;
-    const tw = font.widthOfTextAtSize(lane.text, size);
-    // Screen/Canvas uses clockwise-positive; PDF uses CCW-positive
-    const pdfAngle = -lane.angleDeg;
-    const yPdf = H - lane.y;
-    let drawX = lane.x;
-    let drawY = yPdf;
-
-    if (Math.abs(pdfAngle) > 0.5) {
-      const radPdf = (pdfAngle * Math.PI) / 180;
-      if (lane.anchor === 'end') {
-        drawX = lane.x - tw * Math.cos(radPdf);
-        drawY = yPdf - tw * Math.sin(radPdf);
-      } else if (lane.anchor === 'middle') {
-        drawX = lane.x - (tw / 2) * Math.cos(radPdf);
-        drawY = yPdf - (tw / 2) * Math.sin(radPdf);
-      }
-    } else {
-      if (lane.anchor === 'middle') drawX = lane.x - tw / 2;
-      else if (lane.anchor === 'end') drawX = lane.x - tw;
-    }
-
-    page.drawText(lane.text, {
-      x: drawX,
-      y: drawY,
-      size,
-      font,
+    drawRichPdfText(page, fontSets, {
+      text: lane.text,
+      runs: lane.runs,
+      x: lane.x,
+      yPdf: H - lane.y,
+      fontSizePt: s.laneLabelSizePt,
+      angleDeg: lane.angleDeg,
       color: hexToRgb(lane.color),
-      rotate: degrees(pdfAngle),
+      anchor: lane.anchor,
+      baseBold: lane.bold,
+      baseItalic: lane.italic,
     });
   }
 
@@ -261,15 +302,17 @@ export async function exportLayeredVectorPdf(
         color: col,
       });
     }
-    const font = pickSafePdfFont(fontSets, g.label, g.bold, false);
-    const size = s.groupLabelSizePt;
-    const tw = font.widthOfTextAtSize(g.label, size);
-    page.drawText(g.label, {
-      x: g.textX - tw / 2,
-      y: H - g.textY,
-      size,
-      font,
+    drawRichPdfText(page, fontSets, {
+      text: g.label,
+      runs: g.runs,
+      x: g.textX,
+      yPdf: H - g.textY,
+      fontSizePt: s.groupLabelSizePt,
+      angleDeg: 0,
       color: col,
+      anchor: 'middle',
+      baseBold: g.bold,
+      baseItalic: false,
     });
   }
 
@@ -302,51 +345,34 @@ export async function exportLayeredVectorPdf(
       ops.push(popGraphicsState());
       page.pushOperators(...ops);
     } else {
-      const font = pickSafePdfFont(fontSets, prim.text, prim.bold, prim.italic);
-      const size = prim.fontSizePt;
-      const tw = font.widthOfTextAtSize(prim.text, size);
-      const pdfAngle = -prim.angleDeg;
-      const yPdf = H - prim.y;
-      let drawX = prim.x;
-      let drawY = yPdf;
-
-      if (Math.abs(pdfAngle) > 0.5) {
-        const radPdf = (pdfAngle * Math.PI) / 180;
-        if (prim.anchor === 'end') {
-          drawX = prim.x - tw * Math.cos(radPdf);
-          drawY = yPdf - tw * Math.sin(radPdf);
-        } else if (prim.anchor === 'middle') {
-          drawX = prim.x - (tw / 2) * Math.cos(radPdf);
-          drawY = yPdf - (tw / 2) * Math.sin(radPdf);
-        }
-      } else {
-        if (prim.anchor === 'middle') drawX = prim.x - tw / 2;
-        else if (prim.anchor === 'end') drawX = prim.x - tw;
-      }
-
-      page.drawText(prim.text, {
-        x: drawX,
-        y: drawY,
-        size,
-        font,
+      drawRichPdfText(page, fontSets, {
+        text: prim.text,
+        runs: prim.runs,
+        x: prim.x,
+        yPdf: H - prim.y,
+        fontSizePt: prim.fontSizePt,
+        angleDeg: prim.angleDeg,
         color: hexToRgb(prim.color),
-        rotate: Math.abs(pdfAngle) > 0.5 ? degrees(pdfAngle) : undefined,
+        anchor: prim.anchor,
+        baseBold: prim.bold,
+        baseItalic: prim.italic,
       });
     }
   }
 
-  // 4. Footer / caption block
+  // 4. Footer / caption block (supports rich inline runs: bold, italic, superscript, subscript)
   for (const line of layout.placedFooter) {
-    const font = pickSafePdfFont(fontSets, line.text, false, false);
-    const size = s.fontSizePt;
-    const tw = font.widthOfTextAtSize(line.text, size);
-    const x = line.align === 'center' ? line.x - tw / 2 : line.x;
-    page.drawText(line.text, {
-      x,
-      y: H - line.y,
-      size,
-      font,
+    drawRichPdfText(page, fontSets, {
+      text: line.text,
+      runs: line.runs,
+      x: line.x,
+      yPdf: H - line.y,
+      fontSizePt: s.fontSizePt,
+      angleDeg: 0,
       color: rgb(0, 0, 0),
+      anchor: line.align === 'center' ? 'middle' : 'start',
+      baseBold: false,
+      baseItalic: false,
     });
   }
 

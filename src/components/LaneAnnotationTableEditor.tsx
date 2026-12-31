@@ -547,6 +547,12 @@ export const LaneAnnotationTableEditor: React.FC<LaneAnnotationTableEditorProps>
             <Table2 className="w-3.5 h-3.5 text-[var(--accent-text)]" />
             Nested Label Table
           </span>
+          <span
+            className="text-[9.5px] text-[var(--fg-muted)] mr-1.5 hidden xl:inline"
+            title="Supports inline formatting in cells, group spans, and row headers"
+          >
+            (<code className="text-[var(--code-fg)]">^-/-^</code>, <code className="text-[var(--code-fg)]">~sub~</code>, <code className="text-[var(--code-fg)]">*i*</code>, <code className="text-[var(--code-fg)]">**b**</code>)
+          </span>
           <button
             type="button"
             onClick={() => addAnnotationRow('group', 'top')}

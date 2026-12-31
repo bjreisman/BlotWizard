@@ -1,5 +1,6 @@
 import { type ProjectData, getFigureFontCssStack } from '../types/project';
 import { computeFigureLayout } from './figureLayout';
+import type { RichTextRun } from './richText';
 
 function escapeXml(s: string): string {
   return s
@@ -8,6 +9,41 @@ function escapeXml(s: string): string {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&apos;');
+}
+
+function renderRichSvgContent(
+  text: string,
+  runs: RichTextRun[] | undefined,
+  baseSize: number,
+  baseBold: boolean,
+  baseItalic: boolean
+): string {
+  if (
+    !runs ||
+    runs.length === 0 ||
+    (runs.length === 1 &&
+      !runs[0].script &&
+      runs[0].bold === baseBold &&
+      runs[0].italic === baseItalic)
+  ) {
+    return escapeXml(text);
+  }
+  let currentOffset = 0;
+  return runs
+    .map((run) => {
+      const targetOffset =
+        run.script === 'sup' ? -baseSize * 0.34 : run.script === 'sub' ? baseSize * 0.2 : 0;
+      const dy = targetOffset - currentOffset;
+      currentOffset = targetOffset;
+      const attrs: string[] = [];
+      if (run.bold !== baseBold) attrs.push(`font-weight="${run.bold ? 700 : 400}"`);
+      if (run.italic !== baseItalic) attrs.push(`font-style="${run.italic ? 'italic' : 'normal'}"`);
+      if (run.script) attrs.push(`font-size="${(baseSize * 0.72).toFixed(2)}"`);
+      if (Math.abs(dy) > 0.01) attrs.push(`dy="${dy.toFixed(2)}"`);
+      const attrStr = attrs.length > 0 ? ' ' + attrs.join(' ') : '';
+      return `<tspan${attrStr}>${escapeXml(run.text)}</tspan>`;
+    })
+    .join('');
 }
 
 export function stripSafeFileName(index: number, name: string): string {
@@ -95,8 +131,15 @@ export function exportLinkedSvg(
   }
 
   for (const lane of layout.placedLanes) {
+    const content = renderRichSvgContent(
+      lane.text,
+      lane.runs,
+      s.laneLabelSizePt,
+      lane.bold,
+      lane.italic
+    );
     lines.push(
-      `  <text transform="translate(${lane.x.toFixed(2)}, ${lane.y.toFixed(2)}) rotate(${lane.angleDeg})" font-size="${s.laneLabelSizePt}" font-weight="${lane.bold ? 700 : 400}" font-style="${lane.italic ? 'italic' : 'normal'}" fill="${escapeXml(lane.color)}" text-anchor="${lane.anchor}">${escapeXml(lane.text)}</text>`
+      `  <text transform="translate(${lane.x.toFixed(2)}, ${lane.y.toFixed(2)}) rotate(${lane.angleDeg})" font-size="${s.laneLabelSizePt}" font-weight="${lane.bold ? 700 : 400}" font-style="${lane.italic ? 'italic' : 'normal'}" fill="${escapeXml(lane.color)}" text-anchor="${lane.anchor}">${content}</text>`
     );
   }
 
@@ -106,8 +149,9 @@ export function exportLinkedSvg(
         `  <line x1="${g.lineX1.toFixed(2)}" y1="${g.lineY.toFixed(2)}" x2="${g.lineX2.toFixed(2)}" y2="${g.lineY.toFixed(2)}" stroke="${escapeXml(g.color)}" stroke-width="${Math.max(0.85, s.borderWidthPt * 0.9).toFixed(2)}" />`
       );
     }
+    const gContent = renderRichSvgContent(g.label, g.runs, s.groupLabelSizePt, g.bold, false);
     lines.push(
-      `  <text x="${g.textX.toFixed(2)}" y="${g.textY.toFixed(2)}" font-size="${s.groupLabelSizePt}" font-weight="${g.bold ? 700 : 400}" fill="${escapeXml(g.color)}" text-anchor="middle">${escapeXml(g.label)}</text>`
+      `  <text x="${g.textX.toFixed(2)}" y="${g.textY.toFixed(2)}" font-size="${s.groupLabelSizePt}" font-weight="${g.bold ? 700 : 400}" fill="${escapeXml(g.color)}" text-anchor="middle">${gContent}</text>`
     );
   }
 
@@ -130,8 +174,15 @@ export function exportLinkedSvg(
           Math.abs(prim.angleDeg) > 0.5
             ? ` transform="translate(${prim.x.toFixed(2)}, ${prim.y.toFixed(2)}) rotate(${prim.angleDeg})"`
             : ` x="${prim.x.toFixed(2)}" y="${prim.y.toFixed(2)}"`;
+        const pContent = renderRichSvgContent(
+          prim.text,
+          prim.runs,
+          prim.fontSizePt,
+          prim.bold,
+          prim.italic
+        );
         lines.push(
-          `    <text${transformAttr} font-size="${prim.fontSizePt}" font-weight="${prim.bold ? 700 : 400}" font-style="${prim.italic ? 'italic' : 'normal'}" fill="${escapeXml(prim.color)}" text-anchor="${prim.anchor}">${escapeXml(prim.text)}</text>`
+          `    <text${transformAttr} font-size="${prim.fontSizePt}" font-weight="${prim.bold ? 700 : 400}" font-style="${prim.italic ? 'italic' : 'normal'}" fill="${escapeXml(prim.color)}" text-anchor="${prim.anchor}">${pContent}</text>`
         );
       }
     }
@@ -140,8 +191,9 @@ export function exportLinkedSvg(
 
   for (const line of layout.placedFooter) {
     const anchor = line.align === 'center' ? 'middle' : 'start';
+    const content = renderRichSvgContent(line.text, line.runs, s.fontSizePt, false, false);
     lines.push(
-      `  <text x="${line.x.toFixed(2)}" y="${line.y.toFixed(2)}" font-size="${s.fontSizePt}" fill="#000000" text-anchor="${anchor}">${escapeXml(line.text)}</text>`
+      `  <text x="${line.x.toFixed(2)}" y="${line.y.toFixed(2)}" font-size="${s.fontSizePt}" fill="#000000" text-anchor="${anchor}">${content}</text>`
     );
   }
 

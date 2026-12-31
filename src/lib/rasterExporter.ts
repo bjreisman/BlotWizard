@@ -1,6 +1,7 @@
 import { type ProjectData, getFigureFontCssStack } from '../types/project';
 import { computeFigureLayout } from './figureLayout';
 import { renderStripFullBlotCanvas, resampleCanvasForTargetDpi } from './imageRenderer';
+import type { RichTextRun } from './richText';
 import { encodeTiffFromRgba } from './tiffEncoder';
 
 const PNG_SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10];
@@ -163,27 +164,80 @@ export function renderFigureToHighDpiCanvas(project: ProjectData, dpi?: number):
     ctx.fillText(layout.mwHeader.text, layout.mwHeader.x, layout.mwHeader.y);
   }
 
-  // 2. Lane labels
+function drawRichCanvasText(
+  ctx: CanvasRenderingContext2D,
+  fontStack: string,
+  opts: {
+    text: string;
+    runs?: RichTextRun[];
+    x: number;
+    y: number;
+    fontSizePt: number;
+    angleDeg: number;
+    color: string;
+    anchor: 'start' | 'middle' | 'end';
+    baseBold: boolean;
+    baseItalic: boolean;
+  }
+): void {
+  const runs: RichTextRun[] =
+    opts.runs && opts.runs.length > 0
+      ? opts.runs
+      : opts.text
+        ? [{ text: opts.text, bold: opts.baseBold, italic: opts.baseItalic }]
+        : [];
+  if (runs.length === 0) return;
+
+  ctx.save();
+  ctx.translate(opts.x, opts.y);
+  if (Math.abs(opts.angleDeg) > 0.5) {
+    ctx.rotate((opts.angleDeg * Math.PI) / 180);
+  }
+  ctx.fillStyle = opts.color || '#000000';
   ctx.textBaseline = 'alphabetic';
+  ctx.textAlign = 'left';
+
+  const baseSize = opts.fontSizePt;
+  const measured = runs.map((run) => {
+    const runSize = run.script ? baseSize * 0.72 : baseSize;
+    const fontSpec = `${run.italic ? 'italic ' : ''}${run.bold ? 700 : 400} ${runSize}px ${fontStack}`;
+    ctx.font = fontSpec;
+    const width = ctx.measureText(run.text).width;
+    const yOffset =
+      run.script === 'sup' ? -baseSize * 0.34 : run.script === 'sub' ? baseSize * 0.2 : 0;
+    return { run, fontSpec, width, yOffset };
+  });
+
+  const totalWidth = measured.reduce((sum, m) => sum + m.width, 0);
+  let cursorX =
+    opts.anchor === 'middle' ? -totalWidth / 2 : opts.anchor === 'end' ? -totalWidth : 0;
+  for (const m of measured) {
+    ctx.font = m.fontSpec;
+    ctx.fillText(m.run.text, cursorX, m.yOffset);
+    cursorX += m.width;
+  }
+  ctx.restore();
+}
+
+  // 2. Lane labels
   for (const lane of layout.placedLanes) {
-    const weight = lane.bold ? '700' : '400';
-    const style = lane.italic ? 'italic' : 'normal';
-    ctx.save();
-    ctx.translate(lane.x, lane.y);
-    if (Math.abs(lane.angleDeg) > 0.5) {
-      ctx.rotate((lane.angleDeg * Math.PI) / 180);
-    }
-    ctx.font = `${style} ${weight} ${s.laneLabelSizePt}px ${FONT_STACK}`;
-    ctx.fillStyle = lane.color || '#000000';
-    ctx.textAlign = lane.anchor === 'middle' ? 'center' : lane.anchor === 'end' ? 'right' : 'left';
-    ctx.fillText(lane.text, 0, 0);
-    ctx.restore();
+    drawRichCanvasText(ctx, FONT_STACK, {
+      text: lane.text,
+      runs: lane.runs,
+      x: lane.x,
+      y: lane.y,
+      fontSizePt: s.laneLabelSizePt,
+      angleDeg: lane.angleDeg,
+      color: lane.color || '#000000',
+      anchor: lane.anchor,
+      baseBold: lane.bold,
+      baseItalic: lane.italic,
+    });
   }
 
   // 3. Group brackets
   for (const g of layout.placedGroups) {
     ctx.strokeStyle = g.color || '#000000';
-    ctx.fillStyle = g.color || '#000000';
     ctx.lineWidth = Math.max(0.85, s.borderWidthPt * 0.9);
     if (g.showLine) {
       ctx.beginPath();
@@ -191,10 +245,18 @@ export function renderFigureToHighDpiCanvas(project: ProjectData, dpi?: number):
       ctx.lineTo(g.lineX2, g.lineY);
       ctx.stroke();
     }
-    ctx.font = `${g.bold ? '700' : '400'} ${s.groupLabelSizePt}px ${FONT_STACK}`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'alphabetic';
-    ctx.fillText(g.label, g.textX, g.textY);
+    drawRichCanvasText(ctx, FONT_STACK, {
+      text: g.label,
+      runs: g.runs,
+      x: g.textX,
+      y: g.textY,
+      fontSizePt: s.groupLabelSizePt,
+      angleDeg: 0,
+      color: g.color || '#000000',
+      anchor: 'middle',
+      baseBold: g.bold,
+      baseItalic: false,
+    });
   }
 
   // 3b. Nested multi-tier annotation table primitives
@@ -224,30 +286,35 @@ export function renderFigureToHighDpiCanvas(project: ProjectData, dpi?: number):
         ctx.stroke();
       }
     } else {
-      const weight = prim.bold ? '700' : '400';
-      const style = prim.italic ? 'italic' : 'normal';
-      ctx.save();
-      ctx.translate(prim.x, prim.y);
-      if (Math.abs(prim.angleDeg) > 0.5) {
-        ctx.rotate((prim.angleDeg * Math.PI) / 180);
-      }
-      ctx.font = `${style} ${weight} ${prim.fontSizePt}px ${FONT_STACK}`;
-      ctx.fillStyle = prim.color || '#000000';
-      ctx.textBaseline = 'alphabetic';
-      ctx.textAlign =
-        prim.anchor === 'middle' ? 'center' : prim.anchor === 'end' ? 'right' : 'left';
-      ctx.fillText(prim.text, 0, 0);
-      ctx.restore();
+      drawRichCanvasText(ctx, FONT_STACK, {
+        text: prim.text,
+        runs: prim.runs,
+        x: prim.x,
+        y: prim.y,
+        fontSizePt: prim.fontSizePt,
+        angleDeg: prim.angleDeg,
+        color: prim.color || '#000000',
+        anchor: prim.anchor,
+        baseBold: prim.bold,
+        baseItalic: prim.italic,
+      });
     }
   }
 
-  // 4. Footer lines
-  ctx.fillStyle = '#000000';
-  ctx.font = `400 ${s.fontSizePt}px ${FONT_STACK}`;
-  ctx.textBaseline = 'alphabetic';
+  // 4. Footer lines (supports rich inline runs: bold, italic, superscript, subscript)
   for (const line of layout.placedFooter) {
-    ctx.textAlign = line.align === 'center' ? 'center' : 'left';
-    ctx.fillText(line.text, line.x, line.y);
+    drawRichCanvasText(ctx, FONT_STACK, {
+      text: line.text,
+      runs: line.runs,
+      x: line.x,
+      y: line.y,
+      fontSizePt: s.fontSizePt,
+      angleDeg: 0,
+      color: '#000000',
+      anchor: line.align === 'center' ? 'middle' : 'start',
+      baseBold: false,
+      baseItalic: false,
+    });
   }
 
   return canvas;
