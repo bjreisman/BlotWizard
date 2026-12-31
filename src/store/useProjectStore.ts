@@ -1,26 +1,66 @@
 import { create } from 'zustand';
 import {
+  type AntibodyRecord,
   type BlotAsset,
   type BlotStrip,
   type CropRect,
+  type DualChannelSettings,
+  type DualColorScheme,
   type ExperimentMetadata,
   type FigureSettings,
   type GroupBracket,
   type LaneItem,
   type LevelsSettings,
+  type MetadataSuggestions,
   type MwMarker,
   type ProjectData,
+  type StripDisplayMode,
   createDefaultAntibody,
   createDefaultFigureSettings,
   createDefaultMetadata,
   makeId,
+  parseFilenameSuggestions,
 } from '../types/project';
+import { importExcelMetadataBytes } from '../lib/excelMetadata';
 import { computeAutoLevels, getRotatedDimensions } from '../lib/imageRenderer';
 import { importBlotFile } from '../lib/licorParser';
 import { exportProjectBundle, importProjectBundle } from '../lib/projectBundle';
+import {
+  checkLocalFsAvailable,
+  localFileToFile,
+  pickLocalFilesWithPaths,
+  pickWorkspaceFolder,
+  suggestWorkspaceDir,
+} from '../lib/workspaceFs';
+import { saveWorkspaceFolder } from '../lib/workspaceSaver';
 
-export type WorkspaceTab = 'blots' | 'figure' | 'notebook';
+export type WorkspaceTab = 'import' | 'blots' | 'figure' | 'export';
 export type EditorTool = 'crop' | 'horizon' | 'mw';
+export type StudioTheme = 'light' | 'dark';
+
+function readInitialTheme(): StudioTheme {
+  if (typeof window === 'undefined') return 'light';
+  try {
+    const saved = window.localStorage.getItem('wbstudio_theme');
+    return saved === 'dark' ? 'dark' : 'light';
+  } catch {
+    return 'light';
+  }
+}
+
+function applyThemeToDom(theme: StudioTheme): void {
+  if (typeof document === 'undefined') return;
+  const el = document.documentElement;
+  el.dataset.theme = theme;
+  el.classList.remove('light', 'dark');
+  el.classList.add(theme);
+  el.style.colorScheme = theme;
+  try {
+    window.localStorage.setItem('wbstudio_theme', theme);
+  } catch {
+    // ignore storage errors
+  }
+}
 
 interface Snapshot {
   strips: BlotStrip[];
@@ -36,8 +76,17 @@ interface ProjectStore {
   groups: GroupBracket[];
   figureSettings: FigureSettings;
   metadata: ExperimentMetadata;
+  metadataSuggestions: MetadataSuggestions | null;
+
+  localFsAvailable: boolean;
+  sourceParentDir: string | null;
+  workspaceDirPath: string | null;
+  lastSavedFiles: string[];
+  linkedTiffPaths: Record<string, string>;
+  isSavingWorkspace: boolean;
 
   activeTab: WorkspaceTab;
+  theme: StudioTheme;
   selectedBlotId: string | null;
   selectedStripId: string | null;
   editorTool: EditorTool;
@@ -57,6 +106,9 @@ interface ProjectStore {
   future: Snapshot[];
 
   // Actions
+  initLocalEnv: () => Promise<void>;
+  setTheme: (theme: StudioTheme) => void;
+  toggleTheme: () => void;
   setActiveTab: (tab: WorkspaceTab) => void;
   setSelectedBlotId: (id: string | null) => void;
   setSelectedStripId: (id: string | null) => void;
@@ -75,13 +127,35 @@ interface ProjectStore {
   redo: () => void;
   pushUndoSnapshot: () => void;
 
-  importFiles: (files: FileList | File[]) => Promise<void>;
+  importViaNativeOrFallback: () => Promise<boolean>;
+  importFiles: (files: FileList | File[], sourceHints?: Record<string, { fullPath: string; parentDir: string }>) => Promise<void>;
+  importExcelFile: (file: File) => Promise<void>;
   removeBlot: (blotId: string) => void;
 
-  createStripFromBlot: (blotId: string, channel: string, name?: string, cropOverride?: CropRect) => string;
+  chooseWorkspaceFolder: () => Promise<void>;
+  saveAllToWorkspace: () => Promise<void>;
+
+  applyMetadataSuggestions: () => void;
+  dismissMetadataSuggestions: () => void;
+
+  createStripFromBlot: (
+    blotId: string,
+    channel: string,
+    options?: { name?: string; displayMode?: StripDisplayMode; cropOverride?: CropRect }
+  ) => string;
   duplicateStrip: (stripId: string, targetChannel?: string, offsetY?: number) => string | null;
   updateStrip: (stripId: string, patch: Partial<BlotStrip>, recordUndo?: boolean) => void;
   updateStripLevels: (stripId: string, patch: Partial<LevelsSettings>, recordUndo?: boolean) => void;
+  updateStripAntibody: (stripId: string, patch: Partial<AntibodyRecord>, secondaryChannel?: boolean) => void;
+  setStripDisplayMode: (stripId: string, mode: StripDisplayMode) => void;
+  toggleStripDualChannel: (stripId: string, channelKey: string) => void;
+  updateStripDualLevels: (
+    stripId: string,
+    which: '700' | '800',
+    patch: Partial<LevelsSettings>,
+    recordUndo?: boolean
+  ) => void;
+  setStripDualScheme: (stripId: string, scheme: DualColorScheme) => void;
   updateStripCrop: (stripId: string, crop: CropRect, recordUndo?: boolean) => void;
   removeStrip: (stripId: string) => void;
   moveStrip: (stripId: string, dir: -1 | 1) => void;
@@ -130,6 +204,32 @@ function makeDefaultLanes(count = 3): LaneItem[] {
   }));
 }
 
+function initDualChannels(blot: BlotAsset): DualChannelSettings | undefined {
+  const keys = Object.keys(blot.channels).sort();
+  if (keys.length < 2) return undefined;
+  const ch700Key = keys.includes('700') ? '700' : keys[0];
+  const ch800Key = keys.includes('800') ? '800' : keys.find((k) => k !== ch700Key) ?? keys[1];
+  const l700 = computeAutoLevels(blot.channels[ch700Key], false);
+  const l800 = computeAutoLevels(blot.channels[ch800Key], false);
+  return {
+    ch700Key,
+    ch800Key,
+    show700: true,
+    show800: true,
+    levels700: { ...l700, invert: false, colormap: 'red' },
+    levels800: { ...l800, invert: false, colormap: 'green' },
+  };
+}
+
+function normalizeImportedStrip(strip: BlotStrip): BlotStrip {
+  return {
+    ...strip,
+    displayMode: strip.displayMode ?? 'single',
+    dualColorScheme: strip.dualColorScheme ?? 'red-green',
+    dualInvertBg: strip.dualInvertBg ?? false,
+  };
+}
+
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 
 export const useProjectStore = create<ProjectStore>((set, get) => ({
@@ -139,8 +239,17 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
   groups: [],
   figureSettings: createDefaultFigureSettings(),
   metadata: createDefaultMetadata(),
+  metadataSuggestions: null,
 
-  activeTab: 'blots',
+  localFsAvailable: false,
+  sourceParentDir: null,
+  workspaceDirPath: null,
+  lastSavedFiles: [],
+  linkedTiffPaths: {},
+  isSavingWorkspace: false,
+
+  activeTab: 'import',
+  theme: readInitialTheme(),
   selectedBlotId: null,
   selectedStripId: null,
   editorTool: 'crop',
@@ -158,6 +267,22 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
 
   past: [],
   future: [],
+
+  initLocalEnv: async () => {
+    const status = await checkLocalFsAvailable();
+    set({ localFsAvailable: status.available });
+  },
+
+  setTheme: (theme) => {
+    applyThemeToDom(theme);
+    set({ theme });
+  },
+
+  toggleTheme: () => {
+    const next: StudioTheme = get().theme === 'light' ? 'dark' : 'light';
+    applyThemeToDom(next);
+    set({ theme: next });
+  },
 
   setActiveTab: (activeTab) => set({ activeTab }),
   setSelectedBlotId: (selectedBlotId) => set({ selectedBlotId }),
@@ -180,7 +305,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
   showToast: (msg) => {
     if (toastTimer) clearTimeout(toastTimer);
     set({ toastMessage: msg });
-    toastTimer = setTimeout(() => set({ toastMessage: null }), 3200);
+    toastTimer = setTimeout(() => set({ toastMessage: null }), 3500);
   },
 
   pushUndoSnapshot: () => {
@@ -215,12 +340,30 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
     });
   },
 
-  importFiles: async (fileList) => {
+  importViaNativeOrFallback: async () => {
+    const status = await checkLocalFsAvailable();
+    if (!status.available) return false;
+    try {
+      const picked = await pickLocalFilesWithPaths();
+      if (!picked || picked.length === 0) return true;
+      const files = picked.map(localFileToFile);
+      const hints: Record<string, { fullPath: string; parentDir: string }> = {};
+      for (const p of picked) {
+        hints[p.name] = { fullPath: p.fullPath, parentDir: p.parentDir };
+      }
+      await get().importFiles(files, hints);
+      return true;
+    } catch (err) {
+      set({ importError: err instanceof Error ? err.message : String(err) });
+      return true;
+    }
+  },
+
+  importFiles: async (fileList, sourceHints) => {
     const files = Array.from(fileList);
     if (files.length === 0) return;
     set({ isImporting: true, importError: null });
     try {
-      // Check if user opened a .wbs.zip project bundle
       const bundleFile = files.find((f) => f.name.toLowerCase().endsWith('.wbs.zip'));
       if (bundleFile) {
         await get().loadBundle(bundleFile);
@@ -228,54 +371,141 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
         return;
       }
 
-      const added: BlotAsset[] = [];
-      for (const file of files) {
-        const res = await importBlotFile(file);
-        added.push(...res);
+      const excelFile = files.find((f) => /\.(xlsx|csv)$/i.test(f.name));
+      if (excelFile && files.length === 1) {
+        await get().importExcelFile(excelFile);
+        set({ isImporting: false });
+        return;
       }
+
+      const added: BlotAsset[] = [];
+      let detectedParentDir: string | null = get().sourceParentDir;
+      let suggestionSourceFile = '';
+
+      for (const file of files) {
+        if (/\.(xlsx|csv)$/i.test(file.name)) {
+          await get().importExcelFile(file);
+          continue;
+        }
+        const hint = sourceHints?.[file.name];
+        if (hint && !detectedParentDir) {
+          detectedParentDir = hint.parentDir;
+        }
+        if (!suggestionSourceFile) suggestionSourceFile = file.name;
+
+        const res = await importBlotFile(file);
+        for (const asset of res) {
+          if (hint) asset.sourceFullPath = hint.fullPath;
+          added.push(asset);
+        }
+      }
+
       if (added.length === 0) {
-        throw new Error('No supported blot scans (700/800 nm TIFF or raster images) found.');
+        set({ isImporting: false });
+        return;
       }
 
       const state = get();
       const firstFull = added.find((b) => !b.isPreview) ?? added[0];
       const nextBlots = [...state.blots, ...added];
 
-      // Auto-populate experiment metadata if empty
-      const nextMeta = { ...state.metadata };
-      if (!nextMeta.date && firstFull.acquisition.timestamp) {
-        nextMeta.date = firstFull.acquisition.timestamp.slice(0, 10);
-      }
-      if (nextMeta.title === 'Untitled Western Blot' && firstFull.acquisition.remarks) {
-        nextMeta.title = firstFull.acquisition.remarks;
-      }
+      // Build NON-BINDING filename suggestions (never silently overwrite blank metadata!)
+      const suggestions = parseFilenameSuggestions(
+        suggestionSourceFile || firstFull.sourceFileName,
+        firstFull.acquisition.remarks,
+        firstFull.acquisition.timestamp
+      );
+
+      // Default workspace save folder alongside the original data folder when known
+      const nextWorkspaceDir =
+        state.workspaceDirPath ??
+        suggestWorkspaceDir(detectedParentDir, suggestions.notebookId || suggestions.title);
 
       set({
         blots: nextBlots,
         selectedBlotId: state.selectedBlotId ?? firstFull.id,
-        metadata: nextMeta,
+        sourceParentDir: detectedParentDir,
+        workspaceDirPath: nextWorkspaceDir,
+        metadataSuggestions: suggestions,
         isImporting: false,
       });
-
-      // If no strips exist yet, auto-create one for the primary channel of the first non-preview scan
-      if (state.strips.length === 0) {
-        const chKeys = Object.keys(firstFull.channels);
-        const preferred = chKeys.includes('800') ? '800' : chKeys[0];
-        if (preferred) {
-          get().createStripFromBlot(firstFull.id, preferred, firstFull.acquisition.remarks || 'Band 1');
-        }
-      }
 
       const previewCount = added.filter((b) => b.isPreview).length;
       const fullCount = added.length - previewCount;
       get().showToast(
-        `Imported ${fullCount} scan${fullCount === 1 ? '' : 's'}${previewCount ? ` (+${previewCount} preview${previewCount === 1 ? '' : 's'})` : ''}`
+        `Loaded ${fullCount} scan${fullCount === 1 ? '' : 's'}${previewCount ? ` (+${previewCount} preview${previewCount === 1 ? '' : 's'})` : ''}`
       );
     } catch (err) {
       set({
         isImporting: false,
         importError: err instanceof Error ? err.message : String(err),
       });
+    }
+  },
+
+  importExcelFile: async (file) => {
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const parsed = importExcelMetadataBytes(bytes);
+      get().pushUndoSnapshot();
+
+      set((s) => {
+        const nextMeta = { ...s.metadata };
+        for (const [k, v] of Object.entries(parsed.experiment)) {
+          if (v && v.trim()) {
+            nextMeta[k as keyof ExperimentMetadata] = v;
+          }
+        }
+
+        let nextStrips = s.strips;
+        if (parsed.strips.length > 0 && s.strips.length > 0) {
+          nextStrips = s.strips.map((st, idx) => {
+            const matches = parsed.strips.filter(
+              (row) =>
+                (row.stripOrder !== undefined && row.stripOrder === idx + 1) ||
+                (row.proteinTarget && row.proteinTarget.toLowerCase() === st.name.toLowerCase())
+            );
+            if (matches.length === 0) return st;
+
+            let updated = { ...st };
+            for (const m of matches) {
+              if (
+                st.displayMode === 'dual' &&
+                st.dualChannels &&
+                m.channel &&
+                m.channel === st.dualChannels.ch800Key
+              ) {
+                updated.antibodySecondaryChannel = {
+                  ...createDefaultAntibody(m.proteinTarget),
+                  ...updated.antibodySecondaryChannel,
+                  ...m.antibody,
+                };
+              } else {
+                updated.antibody = {
+                  ...createDefaultAntibody(m.proteinTarget || st.name),
+                  ...updated.antibody,
+                  ...m.antibody,
+                };
+                if (m.proteinTarget && (!updated.name || /^Strip \d+$/.test(updated.name) || /^\d+ nm$/.test(updated.name))) {
+                  updated.name = m.proteinTarget;
+                }
+              }
+            }
+            return updated;
+          });
+        }
+
+        return {
+          metadata: nextMeta,
+          lanes: parsed.lanes && parsed.lanes.length > 0 ? parsed.lanes : s.lanes,
+          groups: parsed.groups && parsed.groups.length > 0 ? parsed.groups : s.groups,
+          strips: nextStrips,
+        };
+      });
+
+      get().showToast(`Imported Excel layout & metadata from ${file.name}`);
+    } catch (err) {
+      set({ importError: err instanceof Error ? err.message : String(err) });
     }
   },
 
@@ -293,35 +523,109 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
     });
   },
 
-  createStripFromBlot: (blotId, channel, name, cropOverride) => {
+  chooseWorkspaceFolder: async () => {
+    try {
+      const chosen = await pickWorkspaceFolder(get().sourceParentDir || get().workspaceDirPath || undefined);
+      if (chosen) {
+        set({ workspaceDirPath: chosen });
+        get().showToast(`Output folder set to ${chosen}`);
+      }
+    } catch (err) {
+      set({ importError: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  saveAllToWorkspace: async () => {
+    const state = get();
+    if (state.strips.length === 0) {
+      set({ importError: 'Add at least one protein strip before saving outputs.' });
+      return;
+    }
+    let dir = state.workspaceDirPath;
+    if (!dir) {
+      dir = await pickWorkspaceFolder(state.sourceParentDir || undefined);
+      if (!dir) return;
+      set({ workspaceDirPath: dir });
+    }
+
+    set({ isSavingWorkspace: true, importError: null });
+    try {
+      const result = await saveWorkspaceFolder(dir, state.getProjectData());
+      set({
+        workspaceDirPath: result.baseDir,
+        lastSavedFiles: result.written,
+        linkedTiffPaths: result.linkedTiffPaths,
+        isSavingWorkspace: false,
+      });
+      get().showToast(`Saved ${result.written.length} files to workspace folder`);
+    } catch (err) {
+      set({
+        isSavingWorkspace: false,
+        importError: err instanceof Error ? err.message : String(err),
+      });
+    }
+  },
+
+  applyMetadataSuggestions: () => {
+    const sug = get().metadataSuggestions;
+    if (!sug) return;
+    set((s) => ({
+      metadata: {
+        ...s.metadata,
+        date: s.metadata.date || sug.date || '',
+        notebookId: s.metadata.notebookId || sug.notebookId || '',
+        title: s.metadata.title || sug.title || '',
+      },
+      metadataSuggestions: null,
+    }));
+    get().showToast('Applied filename suggestions to metadata');
+  },
+
+  dismissMetadataSuggestions: () => set({ metadataSuggestions: null }),
+
+  createStripFromBlot: (blotId, channel, options) => {
     const blot = get().blots.find((b) => b.id === blotId);
-    if (!blot || !blot.channels[channel]) return '';
+    if (!blot) return '';
+    const chKey = blot.channels[channel] ? channel : Object.keys(blot.channels)[0];
+    if (!chKey) return '';
     get().pushUndoSnapshot();
 
-    const ch = blot.channels[channel];
+    const ch = blot.channels[chKey];
     const auto = computeAutoLevels(ch);
-    const otherChannels = Object.keys(blot.channels).filter((k) => k !== channel);
+    const otherChannels = Object.keys(blot.channels).filter((k) => k !== chKey);
     const refChannel =
-      channel === '800' && otherChannels.includes('700')
+      chKey === '800' && otherChannels.includes('700')
         ? '700'
         : otherChannels[0];
 
-    const defaultCrop: CropRect = cropOverride ?? {
+    const defaultCrop: CropRect = options?.cropOverride ?? {
       x: Math.round(ch.width * 0.05),
       y: Math.round(ch.height * 0.25),
       width: Math.round(ch.width * 0.9),
       height: Math.max(24, Math.round(ch.height * 0.28)),
     };
 
+    const dualChannels = initDualChannels(blot);
+    const displayMode: StripDisplayMode =
+      options?.displayMode === 'dual' && dualChannels ? 'dual' : 'single';
+
     const refAuto = refChannel ? computeAutoLevels(blot.channels[refChannel]) : undefined;
     const stripId = makeId('strip');
-    const defaultName = name ?? `${channel === 'gray' ? 'Target' : `${channel} nm`} ${get().strips.length + 1}`;
+    const defaultName =
+      options?.name ??
+      (displayMode === 'dual' && dualChannels
+        ? `Strip ${get().strips.length + 1}`
+        : `${chKey === 'gray' ? `Strip ${get().strips.length + 1}` : `${chKey} nm`}`);
 
     const strip: BlotStrip = {
       id: stripId,
       name: defaultName,
       blotId,
-      channel,
+      channel: chKey,
+      displayMode,
+      dualColorScheme: 'red-green',
+      dualInvertBg: false,
+      dualChannels,
       referenceChannel: refChannel,
       showReferenceOverlay: false,
       referenceOpacity: 0.45,
@@ -335,7 +639,8 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
       mwMarkers: [],
       visibleInFigure: true,
       xOffsetPt: 0,
-      antibody: createDefaultAntibody(defaultName),
+      antibody: createDefaultAntibody(''),
+      antibodySecondaryChannel: dualChannels ? createDefaultAntibody('') : undefined,
     };
 
     set((s) => ({
@@ -372,11 +677,13 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
       id: newId,
       name: newName,
       channel: chKey,
+      displayMode: chKey !== src.channel ? 'single' : src.displayMode,
       referenceChannel: refChannel,
       showReferenceOverlay: false,
       levels,
       crop: { ...src.crop, y: newY },
-      antibody: createDefaultAntibody(newName),
+      antibody: createDefaultAntibody(''),
+      antibodySecondaryChannel: src.dualChannels ? createDefaultAntibody('') : undefined,
     };
 
     set((s) => {
@@ -387,7 +694,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
     });
     get().showToast(
       chKey !== src.channel
-        ? `Duplicated geometry & markers to ${chKey} nm`
+        ? `Duplicated crop & markers to ${chKey} nm`
         : `Duplicated strip "${src.name}"`
     );
     return newId;
@@ -406,6 +713,136 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
       strips: s.strips.map((st) =>
         st.id === stripId ? { ...st, levels: { ...st.levels, ...patch } } : st
       ),
+    }));
+  },
+
+  updateStripAntibody: (stripId, patch, secondaryChannel = false) => {
+    set((s) => ({
+      strips: s.strips.map((st) => {
+        if (st.id !== stripId) return st;
+        if (secondaryChannel) {
+          return {
+            ...st,
+            antibodySecondaryChannel: {
+              ...createDefaultAntibody(''),
+              ...st.antibodySecondaryChannel,
+              ...patch,
+            },
+          };
+        }
+        return {
+          ...st,
+          antibody: { ...st.antibody, ...patch },
+        };
+      }),
+    }));
+  },
+
+  setStripDisplayMode: (stripId, mode) => {
+    const strip = get().strips.find((s) => s.id === stripId);
+    const blot = strip ? get().blots.find((b) => b.id === strip.blotId) : null;
+    if (!strip || !blot) return;
+    get().pushUndoSnapshot();
+
+    if (mode === 'dual') {
+      const dc = strip.dualChannels ?? initDualChannels(blot);
+      if (!dc) return;
+      set((s) => ({
+        strips: s.strips.map((st) =>
+          st.id === stripId
+            ? {
+                ...st,
+                displayMode: 'dual',
+                dualChannels: { ...dc, show700: true, show800: true },
+                antibodySecondaryChannel: st.antibodySecondaryChannel ?? createDefaultAntibody(''),
+              }
+            : st
+        ),
+      }));
+    } else {
+      set((s) => ({
+        strips: s.strips.map((st) => (st.id === stripId ? { ...st, displayMode: 'single' } : st)),
+      }));
+    }
+  },
+
+  toggleStripDualChannel: (stripId, channelKey) => {
+    const strip = get().strips.find((s) => s.id === stripId);
+    const blot = strip ? get().blots.find((b) => b.id === strip.blotId) : null;
+    if (!strip || !blot) return;
+    const dc = strip.dualChannels ?? initDualChannels(blot);
+    if (!dc) {
+      // Single-channel blot — just ensure that channel is selected
+      return;
+    }
+
+    get().pushUndoSnapshot();
+    const is700 = channelKey === dc.ch700Key;
+    const curShow700 = strip.displayMode === 'dual' ? dc.show700 : strip.channel === dc.ch700Key;
+    const curShow800 = strip.displayMode === 'dual' ? dc.show800 : strip.channel === dc.ch800Key;
+
+    let next700 = is700 ? !curShow700 : curShow700;
+    let next800 = !is700 ? !curShow800 : curShow800;
+
+    // Never leave both channels OFF
+    if (!next700 && !next800) {
+      if (is700) next700 = true;
+      else next800 = true;
+    }
+
+    if (next700 && next800) {
+      set((s) => ({
+        strips: s.strips.map((st) =>
+          st.id === stripId
+            ? {
+                ...st,
+                displayMode: 'dual',
+                dualChannels: { ...dc, show700: true, show800: true },
+                antibodySecondaryChannel: st.antibodySecondaryChannel ?? createDefaultAntibody(''),
+              }
+            : st
+        ),
+      }));
+    } else {
+      const activeKey = next700 ? dc.ch700Key : dc.ch800Key;
+      const auto = computeAutoLevels(blot.channels[activeKey]);
+      set((s) => ({
+        strips: s.strips.map((st) =>
+          st.id === stripId
+            ? {
+                ...st,
+                displayMode: 'single',
+                channel: activeKey,
+                levels: st.channel === activeKey ? st.levels : auto,
+                referenceChannel: next700 ? dc.ch800Key : dc.ch700Key,
+                dualChannels: { ...dc, show700: next700, show800: next800 },
+              }
+            : st
+        ),
+      }));
+    }
+  },
+
+  updateStripDualLevels: (stripId, which, patch, recordUndo = false) => {
+    if (recordUndo) get().pushUndoSnapshot();
+    set((s) => ({
+      strips: s.strips.map((st) => {
+        if (st.id !== stripId || !st.dualChannels) return st;
+        const field = which === '700' ? 'levels700' : 'levels800';
+        return {
+          ...st,
+          dualChannels: {
+            ...st.dualChannels,
+            [field]: { ...st.dualChannels[field], ...patch },
+          },
+        };
+      }),
+    }));
+  },
+
+  setStripDualScheme: (stripId, scheme) => {
+    set((s) => ({
+      strips: s.strips.map((st) => (st.id === stripId ? { ...st, dualColorScheme: scheme } : st)),
     }));
   },
 
@@ -604,15 +1041,17 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
   loadBundle: async (file) => {
     const bytes = new Uint8Array(await file.arrayBuffer());
     const data = await importProjectBundle(bytes);
+    const strips = data.strips.map(normalizeImportedStrip);
     set({
       blots: data.blots,
-      strips: data.strips,
+      strips,
       lanes: data.lanes,
       groups: data.groups,
       figureSettings: data.figureSettings,
       metadata: data.metadata,
       selectedBlotId: data.blots[0]?.id ?? null,
-      selectedStripId: data.strips[0]?.id ?? null,
+      selectedStripId: strips[0]?.id ?? null,
+      activeTab: strips.length > 0 ? 'blots' : 'import',
       past: [],
       future: [],
     });

@@ -2,6 +2,7 @@ import type {
   BlotAsset,
   BlotStrip,
   ChannelColormap,
+  DualColorScheme,
   LevelsSettings,
   RawChannelBuffer,
   ReferenceColor,
@@ -18,7 +19,7 @@ export interface HistogramData {
  * Compute smart initial display levels for a channel.
  * Fluorescence images (dark background, bright bands) default to inverted black-on-white.
  */
-export function computeAutoLevels(channel: RawChannelBuffer): LevelsSettings {
+export function computeAutoLevels(channel: RawChannelBuffer, invertOverride?: boolean): LevelsSettings {
   const isBrightBg =
     channel.sampleFormat === 1 && channel.bitDepth === 8 && channel.p50 > (channel.min + channel.max) * 0.5;
 
@@ -27,19 +28,18 @@ export function computeAutoLevels(channel: RawChannelBuffer): LevelsSettings {
       min: Number(channel.p01.toPrecision(4)),
       max: Number(channel.p999.toPrecision(4)),
       gamma: 1.0,
-      invert: false,
+      invert: invertOverride ?? false,
       colormap: 'grayscale',
     };
   }
 
-  // For LI-COR fluorescence, use robust background-to-band range so bands pop cleanly on white
   const lo = Math.max(channel.min, channel.p15);
   const hi = Math.max(lo + 1e-4, channel.p996);
   return {
     min: Number(lo.toPrecision(4)),
     max: Number(hi.toPrecision(4)),
     gamma: 1.0,
-    invert: true,
+    invert: invertOverride ?? true,
     colormap: 'grayscale',
   };
 }
@@ -76,7 +76,6 @@ export function computeHistogram(
     }
   }
 
-  // Use log-scaled max count for visibility of rare bright band peaks alongside huge background peak
   const logBins = bins.map((c) => (c > 0 ? Math.log1p(c) : 0));
   const maxCount = Math.max(1, ...logBins);
   return { bins: logBins, domainMin: dMin, domainMax: dMax, maxCount };
@@ -102,7 +101,24 @@ export function getRotatedDimensions(width: number, height: number, rotationDeg:
   };
 }
 
-function colormapRgb(t: number, cmap: ChannelColormap): [number, number, number] {
+function colormapRgb(t: number, cmap: ChannelColormap, invert: boolean): [number, number, number] {
+  if (cmap === 'grayscale') {
+    const v = Math.round((invert ? 1 - t : t) * 255);
+    return [v, v, v];
+  }
+  if (invert) {
+    // Tinted signal on crisp white background
+    switch (cmap) {
+      case 'red':
+        return [255, Math.round((1 - t) * 255), Math.round((1 - t) * 255)];
+      case 'green':
+        return [Math.round((1 - t) * 255), 255, Math.round((1 - t) * 255)];
+      case 'cyan':
+        return [Math.round((1 - t) * 255), 255, 255];
+      case 'magenta':
+        return [255, Math.round((1 - t) * 255), 255];
+    }
+  }
   const v = Math.round(t * 255);
   switch (cmap) {
     case 'red':
@@ -113,16 +129,13 @@ function colormapRgb(t: number, cmap: ChannelColormap): [number, number, number]
       return [0, v, v];
     case 'magenta':
       return [v, 0, v];
-    case 'grayscale':
-    default:
-      return [v, v, v];
   }
 }
 
 export function renderChannelToImageData(
   channel: RawChannelBuffer,
   levels: LevelsSettings,
-  options?: { showSaturation?: boolean; transparentWhite?: boolean }
+  options?: { showSaturation?: boolean }
 ): ImageData {
   const { width, height, data } = channel;
   const out = new Uint8ClampedArray(width * height * 4);
@@ -139,8 +152,8 @@ export function renderChannelToImageData(
     const p = i * 4;
     if (showSat && v >= levels.max) {
       out[p] = 255;
-      out[p + 1] = 0;
-      out[p + 2] = 180;
+      out[p + 1] = 255;
+      out[p + 2] = 0;
       out[p + 3] = 255;
       continue;
     }
@@ -148,9 +161,8 @@ export function renderChannelToImageData(
     if (t <= 0) t = 0;
     else if (t >= 1) t = 1;
     if (gamma !== 1) t = Math.pow(t, invGamma);
-    if (invert) t = 1 - t;
 
-    const [r, g, b] = colormapRgb(t, cmap);
+    const [r, g, b] = colormapRgb(t, cmap, invert);
     out[p] = r;
     out[p + 1] = g;
     out[p + 2] = b;
@@ -160,9 +172,138 @@ export function renderChannelToImageData(
   return new ImageData(out, width, height);
 }
 
-// Simple LRU cache for rendered rotated blot canvases
+/**
+ * Pure pixel mixer for Dual-Channel fluorescence blots (e.g. LI-COR 700 nm Red + 800 nm Green).
+ * Works cleanly in both browser Canvas2D and headless Node tests.
+ */
+export function mixDualChannelRgba(
+  data700: Float32Array,
+  levels700: LevelsSettings,
+  show700: boolean,
+  data800: Float32Array,
+  levels800: LevelsSettings,
+  show800: boolean,
+  scheme: DualColorScheme,
+  invertBg: boolean,
+  showSaturation = false
+): Uint8ClampedArray {
+  const len = Math.min(data700.length, data800.length);
+  const out = new Uint8ClampedArray(len * 4);
+
+  const lo1 = levels700.min;
+  const invR1 = 1 / Math.max(1e-6, levels700.max - lo1);
+  const invG1 = 1 / Math.max(0.1, Math.min(5, levels700.gamma || 1));
+
+  const lo2 = levels800.min;
+  const invR2 = 1 / Math.max(1e-6, levels800.max - lo2);
+  const invG2 = 1 / Math.max(0.1, Math.min(5, levels800.gamma || 1));
+
+  for (let i = 0; i < len; i++) {
+    const v1 = data700[i];
+    const v2 = data800[i];
+    const p = i * 4;
+
+    if (showSaturation && ((show700 && v1 >= levels700.max) || (show800 && v2 >= levels800.max))) {
+      out[p] = 255;
+      out[p + 1] = 255;
+      out[p + 2] = 0;
+      out[p + 3] = 255;
+      continue;
+    }
+
+    let t1 = 0;
+    if (show700) {
+      t1 = (v1 - lo1) * invR1;
+      if (t1 <= 0) t1 = 0;
+      else if (t1 >= 1) t1 = 1;
+      if (invG1 !== 1) t1 = Math.pow(t1, invG1);
+    }
+
+    let t2 = 0;
+    if (show800) {
+      t2 = (v2 - lo2) * invR2;
+      if (t2 <= 0) t2 = 0;
+      else if (t2 >= 1) t2 = 1;
+      if (invG2 !== 1) t2 = Math.pow(t2, invG2);
+    }
+
+    let r = 0;
+    let g = 0;
+    let b = 0;
+
+    if (!invertBg) {
+      // Classic fluorescence additive blend on black background
+      if (scheme === 'red-green') {
+        r = t1;
+        g = t2;
+        b = 0;
+      } else if (scheme === 'magenta-green') {
+        r = t1;
+        g = t2;
+        b = t1;
+      } else {
+        // cyan-magenta: 700 = magenta, 800 = cyan
+        r = t1;
+        g = t2;
+        b = Math.min(1, t1 + t2);
+      }
+    } else {
+      // Subtractive ink-like blend on crisp white background for print
+      if (scheme === 'red-green') {
+        // 700 = red ink (absorbs G,B), 800 = green ink (absorbs R,B)
+        r = 1 - t2;
+        g = 1 - t1;
+        b = 1 - Math.min(1, t1 + t2);
+      } else if (scheme === 'magenta-green') {
+        // 700 = magenta ink (absorbs G), 800 = green ink (absorbs R,B)
+        r = 1 - t2;
+        g = 1 - t1;
+        b = 1 - t2;
+      } else {
+        // cyan-magenta: 700 = magenta ink (absorbs G), 800 = cyan ink (absorbs R)
+        r = 1 - t2;
+        g = 1 - t1;
+        b = 1;
+      }
+    }
+
+    out[p] = Math.round(Math.max(0, Math.min(1, r)) * 255);
+    out[p + 1] = Math.round(Math.max(0, Math.min(1, g)) * 255);
+    out[p + 2] = Math.round(Math.max(0, Math.min(1, b)) * 255);
+    out[p + 3] = 255;
+  }
+
+  return out;
+}
+
+export function renderDualChannelToImageData(
+  ch700: RawChannelBuffer,
+  levels700: LevelsSettings,
+  show700: boolean,
+  ch800: RawChannelBuffer,
+  levels800: LevelsSettings,
+  show800: boolean,
+  scheme: DualColorScheme,
+  invertBg: boolean,
+  options?: { showSaturation?: boolean }
+): ImageData {
+  const rgba = mixDualChannelRgba(
+    ch700.data,
+    levels700,
+    show700,
+    ch800.data,
+    levels800,
+    show800,
+    scheme,
+    invertBg,
+    Boolean(options?.showSaturation)
+  );
+  return new ImageData(new Uint8ClampedArray(rgba), ch700.width, ch700.height);
+}
+
+// LRU cache for rendered rotated blot canvases
 const canvasCache = new Map<string, HTMLCanvasElement>();
-const MAX_CACHE_ENTRIES = 28;
+const MAX_CACHE_ENTRIES = 32;
 
 function cacheGet(key: string): HTMLCanvasElement | undefined {
   const hit = canvasCache.get(key);
@@ -204,6 +345,33 @@ export function renderChannelToCanvas(
   return canvas;
 }
 
+function rotateCanvas(
+  base: HTMLCanvasElement,
+  rotationDeg: number,
+  flipH: boolean,
+  flipV: boolean,
+  bgColor: string
+): HTMLCanvasElement {
+  if (Math.abs(rotationDeg) < 1e-4 && !flipH && !flipV) {
+    return base;
+  }
+  const dims = getRotatedDimensions(base.width, base.height, rotationDeg);
+  const canvas = document.createElement('canvas');
+  canvas.width = dims.width;
+  canvas.height = dims.height;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = bgColor;
+  ctx.fillRect(0, 0, dims.width, dims.height);
+
+  ctx.save();
+  ctx.translate(dims.width / 2, dims.height / 2);
+  ctx.rotate((rotationDeg * Math.PI) / 180);
+  ctx.scale(flipH ? -1 : 1, flipV ? -1 : 1);
+  ctx.drawImage(base, -base.width / 2, -base.height / 2);
+  ctx.restore();
+  return canvas;
+}
+
 export function renderRotatedBlotCanvas(
   channel: RawChannelBuffer,
   levels: LevelsSettings,
@@ -218,29 +386,71 @@ export function renderRotatedBlotCanvas(
   if (cached) return cached;
 
   const base = renderChannelToCanvas(channel, levels, { showSaturation: showSat });
-  const dims = getRotatedDimensions(channel.width, channel.height, rotationDeg);
+  const canvas = rotateCanvas(base, rotationDeg, flipH, flipV, levels.invert ? '#ffffff' : '#000000');
+  if (canvas !== base) cacheSet(key, canvas);
+  return canvas;
+}
 
-  if (Math.abs(rotationDeg) < 1e-4 && !flipH && !flipV) {
-    return base;
+/**
+ * Unified strip renderer used by Blot Editor, Figure Composer, PDF Exporter,
+ * Raster PNG/TIFF Exporter, SVG+TIFF Workspace Saver, and Source-Data Supplement PDF.
+ */
+export function renderStripFullBlotCanvas(
+  strip: BlotStrip,
+  blot: BlotAsset,
+  options?: { showSaturation?: boolean }
+): HTMLCanvasElement {
+  const showSat = Boolean(options?.showSaturation);
+
+  if (strip.displayMode === 'dual' && strip.dualChannels) {
+    const dc = strip.dualChannels;
+    const ch700 = blot.channels[dc.ch700Key];
+    const ch800 = blot.channels[dc.ch800Key];
+    if (ch700 && ch800) {
+      const key = `dual:${ch700.sha256}:${ch800.sha256}:${dc.show700 ? 1 : 0}:${dc.show800 ? 1 : 0}:${dc.levels700.min.toFixed(4)}:${dc.levels700.max.toFixed(4)}:${dc.levels700.gamma.toFixed(2)}:${dc.levels800.min.toFixed(4)}:${dc.levels800.max.toFixed(4)}:${dc.levels800.gamma.toFixed(2)}:${strip.dualColorScheme}:${strip.dualInvertBg ? 1 : 0}:${showSat ? 1 : 0}:${strip.rotationDeg.toFixed(2)}:${strip.flipH ? 1 : 0}:${strip.flipV ? 1 : 0}`;
+      const cached = cacheGet(key);
+      if (cached) return cached;
+
+      const base = document.createElement('canvas');
+      base.width = ch700.width;
+      base.height = ch700.height;
+      const ctx = base.getContext('2d')!;
+      ctx.putImageData(
+        renderDualChannelToImageData(
+          ch700,
+          dc.levels700,
+          dc.show700,
+          ch800,
+          dc.levels800,
+          dc.show800,
+          strip.dualColorScheme,
+          strip.dualInvertBg,
+          { showSaturation: showSat }
+        ),
+        0,
+        0
+      );
+      const canvas = rotateCanvas(
+        base,
+        strip.rotationDeg,
+        strip.flipH,
+        strip.flipV,
+        strip.dualInvertBg ? '#ffffff' : '#000000'
+      );
+      cacheSet(key, canvas);
+      return canvas;
+    }
   }
 
-  const canvas = document.createElement('canvas');
-  canvas.width = dims.width;
-  canvas.height = dims.height;
-  const ctx = canvas.getContext('2d')!;
-  // Fill with white if inverted (publication blot), black otherwise
-  ctx.fillStyle = levels.invert ? '#ffffff' : '#000000';
-  ctx.fillRect(0, 0, dims.width, dims.height);
-
-  ctx.save();
-  ctx.translate(dims.width / 2, dims.height / 2);
-  ctx.rotate((rotationDeg * Math.PI) / 180);
-  ctx.scale(flipH ? -1 : 1, flipV ? -1 : 1);
-  ctx.drawImage(base, -channel.width / 2, -channel.height / 2);
-  ctx.restore();
-
-  cacheSet(key, canvas);
-  return canvas;
+  const primary = blot.channels[strip.channel] ?? Object.values(blot.channels)[0];
+  return renderRotatedBlotCanvas(
+    primary,
+    strip.levels,
+    strip.rotationDeg,
+    strip.flipH,
+    strip.flipV,
+    { showSaturation: showSat }
+  );
 }
 
 function tintColor(color: ReferenceColor): [number, number, number] {
@@ -257,25 +467,23 @@ function tintColor(color: ReferenceColor): [number, number, number] {
 }
 
 /**
- * Render primary channel with optional tinted cross-channel MW reference overlay
- * aligned at exact pixel registration for the Blot Editor.
+ * Render strip preview for the Blot Editor.
+ * In dual-channel mode returns the live Red/Green (or Magenta/Green) merge.
+ * In single-channel mode optionally overlays a tinted cross-channel MW ladder peek.
  */
 export function renderCompositePreviewCanvas(
   strip: BlotStrip,
   blot: BlotAsset,
   options?: { showSaturation?: boolean }
 ): HTMLCanvasElement {
-  const primary = blot.channels[strip.channel];
-  const baseCanvas = renderRotatedBlotCanvas(
-    primary,
-    strip.levels,
-    strip.rotationDeg,
-    strip.flipH,
-    strip.flipV,
-    options
-  );
+  const baseCanvas = renderStripFullBlotCanvas(strip, blot, options);
 
-  if (!strip.showReferenceOverlay || !strip.referenceChannel || strip.referenceChannel === strip.channel) {
+  if (
+    strip.displayMode === 'dual' ||
+    !strip.showReferenceOverlay ||
+    !strip.referenceChannel ||
+    strip.referenceChannel === strip.channel
+  ) {
     return baseCanvas;
   }
 
@@ -288,11 +496,9 @@ export function renderCompositePreviewCanvas(
     colormap: 'grayscale',
   };
 
-  // Render reference channel as intensity mask (bright bands = high alpha tint)
-  const refRenderLevels: LevelsSettings = { ...refLevels, invert: false, colormap: 'grayscale' };
   const refCanvas = renderRotatedBlotCanvas(
     refChannel,
-    refRenderLevels,
+    { ...refLevels, invert: false, colormap: 'grayscale' },
     strip.rotationDeg,
     strip.flipH,
     strip.flipV
@@ -304,7 +510,6 @@ export function renderCompositePreviewCanvas(
   const ctx = out.getContext('2d')!;
   ctx.drawImage(baseCanvas, 0, 0);
 
-  // Build tinted overlay where strong signal becomes colored alpha
   const refCtx = refCanvas.getContext('2d')!;
   const refImg = refCtx.getImageData(0, 0, refCanvas.width, refCanvas.height);
   const rd = refImg.data;
@@ -333,9 +538,6 @@ export function renderCompositePreviewCanvas(
   return out;
 }
 
-/**
- * Render a rotated blot canvas to lossless PNG Uint8Array (for PDF embedding).
- */
 export async function canvasToPngBytes(canvas: HTMLCanvasElement): Promise<Uint8Array> {
   return new Promise<Uint8Array>((resolve, reject) => {
     canvas.toBlob((blob) => {

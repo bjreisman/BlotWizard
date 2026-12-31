@@ -1,0 +1,90 @@
+import { describe, expect, it } from 'vitest';
+import {
+  type ProjectData,
+  createDefaultAntibody,
+  createDefaultFigureSettings,
+  createDefaultMetadata,
+  parseFilenameSuggestions,
+} from '../../types/project';
+import { mixDualChannelRgba } from '../imageRenderer';
+import { parseLicorZipBytes } from '../licorParser';
+import { exportLinkedSvg } from '../svgLinkedExporter';
+import { buildSyntheticLicorZip } from './syntheticLicorFixture';
+
+describe('Dual-channel mixer, linked SVG, blank defaults & filename suggestions', () => {
+  it('mixes 700 nm red and 800 nm green accurately on black and white backgrounds', () => {
+    const ch700 = new Float32Array([0, 100, 0, 100]);
+    const ch800 = new Float32Array([0, 0, 100, 100]);
+    const l = { min: 0, max: 100, gamma: 1, invert: false, colormap: 'grayscale' as const };
+
+    // Classic dark fluorescence background
+    const dark = mixDualChannelRgba(ch700, l, true, ch800, l, true, 'red-green', false);
+    expect(Array.from(dark.slice(0, 4))).toEqual([0, 0, 0, 255]); // bg black
+    expect(Array.from(dark.slice(4, 8))).toEqual([255, 0, 0, 255]); // 700 only = red
+    expect(Array.from(dark.slice(8, 12))).toEqual([0, 255, 0, 255]); // 800 only = green
+    expect(Array.from(dark.slice(12, 16))).toEqual([255, 255, 0, 255]); // overlap = yellow
+
+    // Subtractive white print background
+    const white = mixDualChannelRgba(ch700, l, true, ch800, l, true, 'red-green', true);
+    expect(Array.from(white.slice(0, 4))).toEqual([255, 255, 255, 255]); // bg white
+    expect(Array.from(white.slice(4, 8))).toEqual([255, 0, 0, 255]); // 700 = red ink
+    expect(Array.from(white.slice(8, 12))).toEqual([0, 255, 0, 255]); // 800 = green ink
+  });
+
+  it('defaults experiment and antibody metadata to strictly blank strings', () => {
+    const meta = createDefaultMetadata();
+    expect(Object.values(meta).every((v) => v === '')).toBe(true);
+    const ab = createDefaultAntibody('');
+    expect(Object.values(ab).every((v) => v === '')).toBe(true);
+  });
+
+  it('extracts optional filename suggestions without polluting blanks', () => {
+    const s = parseFilenameSuggestions('20261020_NB12345_Blots.zip', 'NB12345-Target', '2026-10-20 11:00:00');
+    expect(s.date).toBe('2026-10-20');
+    expect(s.notebookId).toBe('NB12345');
+    expect(s.title).toBe('NB12345-Target');
+  });
+
+  it('generates linked SVG with <clipPath> and relative ../strips/*.tif references', async () => {
+    const zipBytes = await buildSyntheticLicorZip();
+    const blots = await parseLicorZipBytes(zipBytes, 'demo.zip');
+    const scan = blots.find((b) => !b.isPreview)!;
+
+    const project: ProjectData = {
+      schemaVersion: 1,
+      blots: [scan],
+      strips: [
+        {
+          id: 'st_dual',
+          name: 'Dual Target',
+          blotId: scan.id,
+          channel: '800',
+          displayMode: 'dual',
+          dualColorScheme: 'red-green',
+          dualInvertBg: false,
+          showReferenceOverlay: false,
+          referenceOpacity: 0.45,
+          referenceColor: 'red',
+          levels: { min: 1, max: 10, gamma: 1, invert: true, colormap: 'grayscale' },
+          rotationDeg: 0,
+          flipH: false,
+          flipV: false,
+          crop: { x: 20, y: 20, width: 120, height: 40 },
+          mwMarkers: [{ id: 'mw1', kDa: 50, yPx: 34, visible: true }],
+          visibleInFigure: true,
+          xOffsetPt: 0,
+          antibody: createDefaultAntibody(''),
+        },
+      ],
+      lanes: [{ id: 'l1', label: 'Ctrl', isSpacer: false, color: '#000000', bold: false, italic: false }],
+      groups: [],
+      figureSettings: createDefaultFigureSettings(),
+      metadata: createDefaultMetadata(),
+    };
+
+    const svg = exportLinkedSvg(project, { st_dual: '../strips/01_Dual_Target_full.tif' });
+    expect(svg).toContain('<clipPath id="clip_st_dual">');
+    expect(svg).toContain('href="../strips/01_Dual_Target_full.tif"');
+    expect(svg).toContain('Dual Target');
+  });
+});

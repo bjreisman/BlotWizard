@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowRight,
   Crop,
   Grid,
   Maximize2,
@@ -40,6 +41,7 @@ export const BlotEditorCanvas: React.FC = () => {
   const updateStripCrop = useProjectStore((s) => s.updateStripCrop);
   const addMwMarker = useProjectStore((s) => s.addMwMarker);
   const importFiles = useProjectStore((s) => s.importFiles);
+  const setActiveTab = useProjectStore((s) => s.setActiveTab);
   const showToast = useProjectStore((s) => s.showToast);
 
   const strip = strips.find((s) => s.id === selectedStripId) ?? null;
@@ -51,11 +53,22 @@ export const BlotEditorCanvas: React.FC = () => {
   const [hoverY, setHoverY] = useState<number | null>(null);
 
   const rotatedCanvas = useMemo(() => {
-    if (!strip || !blot || !blot.channels[strip.channel]) return null;
+    if (!strip || !blot) return null;
     return renderCompositePreviewCanvas(strip, blot, { showSaturation });
   }, [
     strip?.id,
     strip?.channel,
+    strip?.displayMode,
+    strip?.dualColorScheme,
+    strip?.dualInvertBg,
+    strip?.dualChannels?.show700,
+    strip?.dualChannels?.show800,
+    strip?.dualChannels?.levels700.min,
+    strip?.dualChannels?.levels700.max,
+    strip?.dualChannels?.levels700.gamma,
+    strip?.dualChannels?.levels800.min,
+    strip?.dualChannels?.levels800.max,
+    strip?.dualChannels?.levels800.gamma,
     strip?.levels.min,
     strip?.levels.max,
     strip?.levels.gamma,
@@ -75,12 +88,11 @@ export const BlotEditorCanvas: React.FC = () => {
   ]);
 
   const imgDims = useMemo(() => {
-    if (!strip || !blot || !blot.channels[strip.channel]) return { width: 1, height: 1 };
-    const ch = blot.channels[strip.channel];
+    if (!strip || !blot) return { width: 1, height: 1 };
+    const ch = blot.channels[strip.channel] ?? Object.values(blot.channels)[0];
     return getRotatedDimensions(ch.width, ch.height, strip.rotationDeg);
   }, [strip?.channel, strip?.rotationDeg, blot]);
 
-  // Fit blot inside viewport on strip change
   const fitToView = () => {
     const el = containerRef.current;
     if (!el || !strip || !blot) return;
@@ -96,7 +108,6 @@ export const BlotEditorCanvas: React.FC = () => {
     fitToView();
   }, [strip?.id, blot?.id]);
 
-  // Paint rendered canvas into display canvas
   useEffect(() => {
     const dst = canvasRef.current;
     if (!dst || !rotatedCanvas) return;
@@ -145,7 +156,6 @@ export const BlotEditorCanvas: React.FC = () => {
       return;
     }
 
-    // Crop move if clicked inside crop box
     const c = strip.crop;
     if (pt.x >= c.x && pt.x <= c.x + c.width && pt.y >= c.y && pt.y <= c.y + c.height) {
       setDrag({ kind: 'move', startX: pt.x, startY: pt.y, origCrop: { ...c } });
@@ -164,11 +174,8 @@ export const BlotEditorCanvas: React.FC = () => {
   const handlePointerMove = (e: React.PointerEvent) => {
     if (!strip) return;
     const pt = clientToImg(e.clientX, e.clientY);
-    if (editorTool === 'mw') {
-      setHoverY(Math.max(0, Math.min(imgDims.height, pt.y)));
-    } else {
-      setHoverY(null);
-    }
+    if (editorTool === 'mw') setHoverY(Math.max(0, Math.min(imgDims.height, pt.y)));
+    else setHoverY(null);
 
     if (!drag) return;
     if (drag.kind === 'pan') {
@@ -242,9 +249,7 @@ export const BlotEditorCanvas: React.FC = () => {
 
   const handleDrop = (e: React.DragEvent) => {
     e.preventDefault();
-    if (e.dataTransfer.files?.length) {
-      void importFiles(e.dataTransfer.files);
-    }
+    if (e.dataTransfer.files?.length) void importFiles(e.dataTransfer.files);
   };
 
   if (!strip || !blot) {
@@ -252,18 +257,13 @@ export const BlotEditorCanvas: React.FC = () => {
       <main
         onDragOver={(e) => e.preventDefault()}
         onDrop={handleDrop}
-        className="flex-1 bg-[#0B0D12] flex items-center justify-center p-8"
+        className="flex-1 bg-[var(--bg-viewport)] flex items-center justify-center p-8"
       >
-        <div className="max-w-md text-center border border-dashed border-[#2A3244] rounded-2xl p-10 bg-[#12161F]/60">
-          <div className="w-12 h-12 rounded-xl bg-cyan-500/10 border border-cyan-500/20 flex items-center justify-center mx-auto mb-4">
-            <Sparkles className="w-6 h-6 text-cyan-400" />
-          </div>
-          <h2 className="text-base font-semibold text-slate-100">Drop LI-COR scans to begin</h2>
-          <p className="text-xs text-slate-400 mt-2 leading-relaxed">
-            Import a LI-COR Image Studio <code className="text-cyan-300">.zip</code> archive (700/800 nm float16 TIFFs + metadata), standalone <code className="text-cyan-300">.tif</code>, or <code className="text-cyan-300">.png</code> blots. All processing runs 100% locally in your browser.
-          </p>
-          <p className="text-[11px] text-slate-500 mt-4">
-            Use the <span className="text-slate-300">Import Blot</span> button in the top bar or drag files anywhere onto this window.
+        <div className="max-w-md text-center border border-dashed border-[var(--border-strong)] rounded-2xl p-10 bg-[var(--bg-card)] shadow-xs">
+          <Sparkles className="w-6 h-6 text-[var(--accent-text)] mx-auto mb-3" />
+          <h2 className="text-sm font-semibold text-[var(--fg)]">Add a strip to start processing</h2>
+          <p className="text-xs text-[var(--fg-muted)] mt-2 leading-relaxed">
+            Pick a <span className="text-[var(--ch700-fg)] font-semibold">700</span>, <span className="text-[var(--ch800-fg)] font-semibold">800</span>, or <span className="text-[var(--warn-fg)] font-semibold">Dual R/G</span> button in the left panel (or go back to Step 1 to load files).
           </p>
         </div>
       </main>
@@ -271,92 +271,93 @@ export const BlotEditorCanvas: React.FC = () => {
   }
 
   const c = strip.crop;
-  const cursorClass =
-    editorTool === 'mw'
-      ? 'cursor-crosshair'
-      : editorTool === 'horizon'
-        ? 'cursor-crosshair'
-        : 'cursor-default';
+  const cursorClass = editorTool === 'mw' || editorTool === 'horizon' ? 'cursor-crosshair' : 'cursor-default';
 
   return (
-    <main className="flex-1 bg-[#0B0D12] flex flex-col min-w-0 relative overflow-hidden">
+    <main className="flex-1 bg-[var(--bg-viewport)] flex flex-col min-w-0 relative overflow-hidden">
+      {/* Guided Mini-Step Banner */}
+      <div className="h-9 shrink-0 bg-[var(--bg-panel)] border-b border-[var(--border)] px-3 flex items-center justify-between gap-2 text-[11px] select-none">
+        <div className="flex items-center gap-2 text-[var(--fg-secondary)] min-w-0 truncate">
+          <span className="font-semibold text-[var(--fg)] truncate max-w-[140px]">{strip.name}</span>
+          <span className="opacity-40">·</span>
+          <span className="text-[var(--fg-muted)] hidden lg:inline">
+            <strong className="text-[var(--accent-text)]">①</strong> Channel →{' '}
+            <strong className="text-[var(--accent-text)]">②</strong> Levels →{' '}
+            <strong className="text-[var(--accent-text)]">③</strong> Crop/MW →{' '}
+            <strong className="text-[var(--accent-text)]">④</strong> Antibody
+          </span>
+        </div>
+        <button
+          onClick={() => setActiveTab('figure')}
+          className="px-2.5 py-1 rounded bg-[var(--accent-soft)] hover:opacity-90 border border-[var(--accent-border)] text-[var(--accent-text)] font-medium flex items-center gap-1 shrink-0"
+        >
+          <span>Next: Compose Figure</span>
+          <ArrowRight className="w-3 h-3" />
+        </button>
+      </div>
+
       {/* Editor Toolbar */}
-      <div className="h-10 shrink-0 bg-[#11141D] border-b border-[#252B38] px-3 flex items-center justify-between gap-3 select-none">
+      <div className="h-9 shrink-0 bg-[var(--bg-panel-bar)] border-b border-[var(--border)] px-3 flex items-center justify-between gap-3 select-none">
         <div className="flex items-center gap-1">
           <button
             onClick={() => setEditorTool('crop')}
-            className={`px-2.5 py-1 rounded text-xs font-medium flex items-center gap-1.5 border transition-colors ${
+            className={`px-2 py-1 rounded text-[11px] font-medium flex items-center gap-1 border ${
               editorTool === 'crop'
-                ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/40'
-                : 'text-slate-400 border-transparent hover:text-slate-200 hover:bg-[#1B2130]'
+                ? 'bg-[var(--bg-card)] text-[var(--accent-text)] border-[var(--accent-border)] shadow-xs'
+                : 'text-[var(--fg-muted)] border-transparent hover:text-[var(--fg)] hover:bg-[var(--bg-hover)]'
             }`}
           >
-            <Crop className="w-3.5 h-3.5" />
-            <span>Crop Mask</span>
+            <Crop className="w-3 h-3" /> Crop
           </button>
           <button
             onClick={() => setEditorTool('horizon')}
-            className={`px-2.5 py-1 rounded text-xs font-medium flex items-center gap-1.5 border transition-colors ${
+            className={`px-2 py-1 rounded text-[11px] font-medium flex items-center gap-1 border ${
               editorTool === 'horizon'
-                ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/40'
-                : 'text-slate-400 border-transparent hover:text-slate-200 hover:bg-[#1B2130]'
+                ? 'bg-[var(--bg-card)] text-[var(--accent-text)] border-[var(--accent-border)] shadow-xs'
+                : 'text-[var(--fg-muted)] border-transparent hover:text-[var(--fg)] hover:bg-[var(--bg-hover)]'
             }`}
-            title="Click and drag along a tilted band to auto-level rotation"
           >
-            <Ruler className="w-3.5 h-3.5" />
-            <span>Level Horizon</span>
+            <Ruler className="w-3 h-3" /> Level
           </button>
           <button
             onClick={() => setEditorTool('mw')}
-            className={`px-2.5 py-1 rounded text-xs font-medium flex items-center gap-1.5 border transition-colors ${
+            className={`px-2 py-1 rounded text-[11px] font-medium flex items-center gap-1 border ${
               editorTool === 'mw'
-                ? 'bg-amber-500/15 text-amber-300 border-amber-500/40'
-                : 'text-slate-400 border-transparent hover:text-slate-200 hover:bg-[#1B2130]'
+                ? 'bg-[var(--warn-bg)] text-[var(--warn-fg)] border-[var(--warn-border)] shadow-xs'
+                : 'text-[var(--fg-muted)] border-transparent hover:text-[var(--fg)] hover:bg-[var(--bg-hover)]'
             }`}
-            title="Click on a ladder band to place a molecular weight marker"
           >
-            <Tag className="w-3.5 h-3.5" />
-            <span>Pick MW ({activeMwKda} kDa)</span>
+            <Tag className="w-3 h-3" /> MW ({activeMwKda} kDa)
           </button>
         </div>
 
-        <div className="flex items-center gap-2 text-xs">
+        <div className="flex items-center gap-2 text-[11px]">
           <button
             onClick={() => setShowLaneGuides(!showLaneGuides)}
-            className={`px-2 py-1 rounded flex items-center gap-1 border text-[11px] ${
-              showLaneGuides
-                ? 'border-cyan-500/30 bg-cyan-500/10 text-cyan-300'
-                : 'border-transparent text-slate-400 hover:text-slate-200'
+            className={`px-2 py-0.5 rounded flex items-center gap-1 border ${
+              showLaneGuides ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)]' : 'border-transparent text-[var(--fg-muted)]'
             }`}
-            title="Toggle lane guide overlay"
           >
-            <Grid className="w-3 h-3" />
-            <span>Lanes</span>
+            <Grid className="w-3 h-3" /> Lanes
           </button>
           <button
             onClick={() => setShowSaturation(!showSaturation)}
-            className={`px-2 py-1 rounded border text-[11px] ${
-              showSaturation
-                ? 'border-fuchsia-500/40 bg-fuchsia-500/15 text-fuchsia-300'
-                : 'border-transparent text-slate-400 hover:text-slate-200'
+            className={`px-2 py-0.5 rounded border ${
+              showSaturation ? 'border-[var(--warn-border)] bg-[var(--warn-bg)] text-[var(--warn-fg)]' : 'border-transparent text-[var(--fg-muted)]'
             }`}
-            title="Highlight clipped/saturated pixels in magenta"
+            title="Highlight saturated pixels in yellow"
           >
             Sat
           </button>
-
-          <div className="h-4 w-px bg-[#252B38]" />
-
-          <button onClick={() => setZoom((z) => Math.max(0.2, z * 0.85))} className="p-1 text-slate-400 hover:text-slate-100">
+          <div className="h-3.5 w-px bg-[var(--border-strong)]" />
+          <button onClick={() => setZoom((z) => Math.max(0.2, z * 0.85))} className="p-0.5 text-[var(--fg-muted)] hover:text-[var(--fg)]">
             <Minus className="w-3.5 h-3.5" />
           </button>
-          <span className="w-11 text-center text-[11px] tabular-nums text-slate-300">
-            {Math.round(zoom * 100)}%
-          </span>
-          <button onClick={() => setZoom((z) => Math.min(8, z * 1.18))} className="p-1 text-slate-400 hover:text-slate-100">
+          <span className="w-10 text-center tabular-nums text-[var(--fg-secondary)]">{Math.round(zoom * 100)}%</span>
+          <button onClick={() => setZoom((z) => Math.min(8, z * 1.18))} className="p-0.5 text-[var(--fg-muted)] hover:text-[var(--fg)]">
             <Plus className="w-3.5 h-3.5" />
           </button>
-          <button onClick={fitToView} title="Fit blot to view" className="p-1 text-slate-400 hover:text-slate-100">
+          <button onClick={fitToView} title="Fit to view" className="p-0.5 text-[var(--fg-muted)] hover:text-[var(--fg)]">
             <Maximize2 className="w-3.5 h-3.5" />
           </button>
         </div>
@@ -377,8 +378,7 @@ export const BlotEditorCanvas: React.FC = () => {
         onDragOver={(e) => e.preventDefault()}
         onDrop={handleDrop}
         style={{
-          backgroundImage:
-            'radial-gradient(circle at 1px 1px, rgba(148,163,184,0.12) 1px, transparent 0)',
+          backgroundImage: 'radial-gradient(circle at 1px 1px, var(--viewport-dot) 1px, transparent 0)',
           backgroundSize: '20px 20px',
         }}
       >
@@ -392,38 +392,33 @@ export const BlotEditorCanvas: React.FC = () => {
         >
           <canvas
             ref={canvasRef}
-            className="block shadow-2xl shadow-black/70 select-none pointer-events-none"
+            className="block shadow-xl shadow-black/25 select-none pointer-events-none"
             style={{ imageRendering: zoom >= 2 ? 'pixelated' : 'auto' }}
           />
 
-          {/* Interactive SVG Overlay */}
           <svg
             width={imgDims.width}
             height={imgDims.height}
             viewBox={`0 0 ${imgDims.width} ${imgDims.height}`}
             className="absolute inset-0 overflow-visible"
           >
-            {/* Dimmed outer mask */}
             <path
               fillRule="evenodd"
-              fill="rgba(7, 10, 16, 0.58)"
+              fill="var(--crop-mask)"
               d={`M0,0 H${imgDims.width} V${imgDims.height} H0 Z M${c.x},${c.y} H${c.x + c.width} V${c.y + c.height} H${c.x} Z`}
               className="pointer-events-none"
             />
-
-            {/* Crop border */}
             <rect
               x={c.x}
               y={c.y}
               width={c.width}
               height={c.height}
               fill="transparent"
-              stroke="#22d3ee"
+              stroke="var(--crop-stroke)"
               strokeWidth={1.6 / zoom}
               className="pointer-events-none"
             />
 
-            {/* Lane guides */}
             {showLaneGuides &&
               lanes.map((lane, i) => {
                 if (i === 0) return null;
@@ -435,7 +430,8 @@ export const BlotEditorCanvas: React.FC = () => {
                     y1={c.y}
                     x2={gx}
                     y2={c.y + c.height}
-                    stroke="rgba(34,211,238,0.38)"
+                    stroke="var(--crop-stroke)"
+                    strokeOpacity={0.45}
                     strokeWidth={1 / zoom}
                     strokeDasharray={`${4 / zoom},${3 / zoom}`}
                     className="pointer-events-none"
@@ -443,7 +439,6 @@ export const BlotEditorCanvas: React.FC = () => {
                 );
               })}
 
-            {/* Placed MW Marker Lines */}
             {strip.mwMarkers.map((m) => (
               <g key={m.id} className="pointer-events-none">
                 <line
@@ -451,24 +446,24 @@ export const BlotEditorCanvas: React.FC = () => {
                   y1={m.yPx}
                   x2={imgDims.width}
                   y2={m.yPx}
-                  stroke={m.visible ? '#fbbf24' : '#64748b'}
+                  stroke={m.visible ? '#d97706' : '#64748b'}
                   strokeWidth={1.2 / zoom}
                   strokeDasharray={m.visible ? `${5 / zoom},${3 / zoom}` : `${2 / zoom},${4 / zoom}`}
                 />
                 <rect
-                  x={Math.max(2, c.x - 44 / zoom)}
+                  x={Math.max(2, c.x - 42 / zoom)}
                   y={m.yPx - 8 / zoom}
-                  width={40 / zoom}
+                  width={38 / zoom}
                   height={16 / zoom}
                   rx={3 / zoom}
-                  fill="#fbbf24"
+                  fill="#f59e0b"
                 />
                 <text
-                  x={Math.max(2, c.x - 44 / zoom) + 20 / zoom}
+                  x={Math.max(2, c.x - 42 / zoom) + 19 / zoom}
                   y={m.yPx + 3.5 / zoom}
                   fontSize={10 / zoom}
                   fontWeight={700}
-                  fill="#0b0e14"
+                  fill="#0b0e12"
                   textAnchor="middle"
                 >
                   {m.kDa}
@@ -476,44 +471,19 @@ export const BlotEditorCanvas: React.FC = () => {
               </g>
             ))}
 
-            {/* MW Hover Hairline */}
             {editorTool === 'mw' && hoverY !== null && (
               <g className="pointer-events-none">
-                <line
-                  x1={0}
-                  y1={hoverY}
-                  x2={imgDims.width}
-                  y2={hoverY}
-                  stroke="#f59e0b"
-                  strokeWidth={1.2 / zoom}
-                />
-                <text
-                  x={Math.max(6 / zoom, c.x + 6 / zoom)}
-                  y={hoverY - 5 / zoom}
-                  fontSize={11 / zoom}
-                  fontWeight={700}
-                  fill="#fbbf24"
-                >
+                <line x1={0} y1={hoverY} x2={imgDims.width} y2={hoverY} stroke="#d97706" strokeWidth={1.2 / zoom} />
+                <text x={Math.max(6 / zoom, c.x + 6 / zoom)} y={hoverY - 5 / zoom} fontSize={11 / zoom} fontWeight={700} fill="#d97706">
                   Click: {activeMwKda} kDa
                 </text>
               </g>
             )}
 
-            {/* Horizon Leveling Line */}
             {drag?.kind === 'horizon' && (
-              <line
-                x1={drag.x1}
-                y1={drag.y1}
-                x2={drag.x2}
-                y2={drag.y2}
-                stroke="#34d399"
-                strokeWidth={2 / zoom}
-                strokeDasharray={`${6 / zoom},${4 / zoom}`}
-                className="pointer-events-none"
-              />
+              <line x1={drag.x1} y1={drag.y1} x2={drag.x2} y2={drag.y2} stroke="#16a34a" strokeWidth={2 / zoom} strokeDasharray={`${6 / zoom},${4 / zoom}`} className="pointer-events-none" />
             )}
 
-            {/* Resize Handles (only in Crop tool) */}
             {editorTool === 'crop' &&
               [
                 { id: 'nw', x: c.x, y: c.y, cursor: 'nwse-resize' },
@@ -532,8 +502,8 @@ export const BlotEditorCanvas: React.FC = () => {
                   width={10 / zoom}
                   height={10 / zoom}
                   rx={2 / zoom}
-                  fill="#0f172a"
-                  stroke="#22d3ee"
+                  fill="var(--bg-card)"
+                  stroke="var(--crop-stroke)"
                   strokeWidth={1.6 / zoom}
                   style={{ cursor: h.cursor }}
                   onPointerDown={handleHandleDown(h.id)}
@@ -542,17 +512,14 @@ export const BlotEditorCanvas: React.FC = () => {
           </svg>
         </div>
 
-        {/* Bottom Status Hint */}
-        <div className="absolute bottom-3 left-1/2 -translate-x-1/2 bg-[#141720]/90 backdrop-blur border border-[#252B38] rounded-full px-3.5 py-1 text-[11px] text-slate-300 pointer-events-none flex items-center gap-3">
+        <div className="absolute bottom-3 left-1/2 -translate-x-1/2 bg-[var(--bg-card)]/95 backdrop-blur border border-[var(--border-strong)] rounded-full px-3.5 py-1 text-[10.5px] text-[var(--fg-secondary)] shadow-md pointer-events-none flex items-center gap-3">
           <span>
-            {editorTool === 'crop' && 'Drag box or handles to crop · Alt+Drag or scroll wheel to pan/zoom'}
-            {editorTool === 'horizon' && 'Click and drag along a band to level rotation horizontally'}
-            {editorTool === 'mw' && `Click directly on the ${activeMwKda} kDa ladder band (turn on 700 nm overlay if needed)`}
+            {editorTool === 'crop' && 'Drag crop box or handles · Alt+Drag / scroll to pan & zoom'}
+            {editorTool === 'horizon' && 'Drag along a tilted band to auto-level rotation'}
+            {editorTool === 'mw' && `Click the ${activeMwKda} kDa ladder band`}
           </span>
-          <span className="text-slate-500">|</span>
-          <span className="tabular-nums text-cyan-300">
-            Crop {c.width}×{c.height} px
-          </span>
+          <span className="opacity-35">|</span>
+          <span className="tabular-nums font-medium text-[var(--accent-text)]">{c.width}×{c.height} px</span>
         </div>
       </div>
     </main>

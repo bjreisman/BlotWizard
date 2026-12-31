@@ -1,5 +1,7 @@
 export type ChannelColormap = 'grayscale' | 'red' | 'green' | 'cyan' | 'magenta';
 export type ReferenceColor = 'red' | 'cyan' | 'magenta' | 'green';
+export type StripDisplayMode = 'single' | 'dual';
+export type DualColorScheme = 'red-green' | 'magenta-green' | 'cyan-magenta';
 
 export interface DefaultLevels {
   min: number;
@@ -45,6 +47,7 @@ export interface BlotAsset {
   id: string;
   name: string;
   sourceFileName: string;
+  sourceFullPath?: string;
   isPreview: boolean;
   width: number;
   height: number;
@@ -58,6 +61,15 @@ export interface LevelsSettings {
   gamma: number;
   invert: boolean;
   colormap: ChannelColormap;
+}
+
+export interface DualChannelSettings {
+  ch700Key: string;
+  ch800Key: string;
+  show700: boolean;
+  show800: boolean;
+  levels700: LevelsSettings;
+  levels800: LevelsSettings;
 }
 
 export interface CropRect {
@@ -93,6 +105,10 @@ export interface BlotStrip {
   subLabel?: string;
   blotId: string;
   channel: string;
+  displayMode: StripDisplayMode;
+  dualColorScheme: DualColorScheme;
+  dualInvertBg: boolean;
+  dualChannels?: DualChannelSettings;
   mergeChannel?: string;
   referenceChannel?: string;
   showReferenceOverlay: boolean;
@@ -109,6 +125,7 @@ export interface BlotStrip {
   customHeightPt?: number;
   xOffsetPt: number;
   antibody: AntibodyRecord;
+  antibodySecondaryChannel?: AntibodyRecord;
 }
 
 export interface LaneItem {
@@ -172,6 +189,13 @@ export interface ExperimentMetadata {
   notesMarkdown: string;
 }
 
+export interface MetadataSuggestions {
+  date?: string;
+  notebookId?: string;
+  title?: string;
+  sourceHint?: string;
+}
+
 export interface ProjectData {
   schemaVersion: 1;
   blots: BlotAsset[];
@@ -205,16 +229,20 @@ export const LADDER_PRESETS: Record<string, { name: string; kDas: number[]; note
   },
 };
 
+/**
+ * Returns a clean, intentionally blank antibody record.
+ * Example hints live strictly in UI placeholders, never in saved data.
+ */
 export function createDefaultAntibody(target = ''): AntibodyRecord {
   return {
     target,
     primaryVendor: '',
     primaryCatalog: '',
     primaryHost: '',
-    primaryDilution: '1:1000',
-    primaryIncubation: 'Overnight at 4°C',
+    primaryDilution: '',
+    primaryIncubation: '',
     secondaryAb: '',
-    secondaryDilution: '1:10000',
+    secondaryDilution: '',
     notes: '',
   };
 }
@@ -243,25 +271,98 @@ export function createDefaultFigureSettings(): FigureSettings {
   };
 }
 
+/**
+ * Returns a clean, intentionally blank experiment metadata record.
+ * Users fill fields themselves, apply optional filename suggestions, or import from Excel.
+ */
 export function createDefaultMetadata(): ExperimentMetadata {
   return {
-    title: 'Untitled Western Blot',
+    title: '',
     notebookId: '',
-    date: new Date().toISOString().slice(0, 10),
+    date: '',
     researcher: '',
     cellLines: '',
     treatment: '',
     timepoint: '',
-    lysisBuffer: 'RIPA + protease/phosphatase inhibitors',
-    proteinLoadUg: '20',
-    gelType: '4–12% Bis-Tris',
-    membrane: 'Nitrocellulose (0.2 μm)',
-    blockingBuffer: 'LI-COR Intercept (TBS)',
-    transferConditions: 'Semi-dry / wet transfer',
+    lysisBuffer: '',
+    proteinLoadUg: '',
+    gelType: '',
+    membrane: '',
+    blockingBuffer: '',
+    transferConditions: '',
     notesMarkdown: '',
   };
 }
 
+/**
+ * Extracts non-binding suggestions from filenames and LI-COR metadata.
+ * E.g. `20261020_NB00123_Blots.zip` -> date `2026-10-20`, notebookId `NB00123`.
+ */
+export function parseFilenameSuggestions(
+  fileName: string,
+  remarks?: string,
+  timestamp?: string
+): MetadataSuggestions {
+  const suggestions: MetadataSuggestions = { sourceHint: fileName };
+
+  // Date: YYYYMMDD or YYYY-MM-DD in filename, else LI-COR timestamp
+  const dateCompact = fileName.match(/\b(20\d{2})(\d{2})(\d{2})\b/);
+  const dateDash = fileName.match(/\b(20\d{2})-(\d{2})-(\d{2})\b/);
+  if (dateCompact) {
+    suggestions.date = `${dateCompact[1]}-${dateCompact[2]}-${dateCompact[3]}`;
+  } else if (dateDash) {
+    suggestions.date = `${dateDash[1]}-${dateDash[2]}-${dateDash[3]}`;
+  } else if (timestamp && /^\d{4}-\d{2}-\d{2}/.test(timestamp)) {
+    suggestions.date = timestamp.slice(0, 10);
+  }
+
+  // Notebook ID: e.g. NB00123, ELN-03-042, NB123, ELN-042
+  const nbMatch = (remarks || fileName).match(/\b([A-Z]{2,5}[-_]?\d{2,4}[-_]?\d{2,4})\b/);
+  if (nbMatch) {
+    suggestions.notebookId = nbMatch[1];
+  } else {
+    const nbInFile = fileName.match(/\b([A-Z]{2,5}\d{3,6})\b/);
+    if (nbInFile) suggestions.notebookId = nbInFile[1];
+  }
+
+  if (remarks && remarks.trim()) {
+    suggestions.title = remarks.trim();
+  } else {
+    const cleaned = fileName
+      .replace(/\.(zip|tiff?|png|jpe?g|webp)$/i, '')
+      .replace(/^\d{8}[_-]?/, '')
+      .replace(/[_-]?blots?$/i, '')
+      .replace(/^[_-]+|[_-]+$/g, '')
+      .trim();
+    if (cleaned) suggestions.title = cleaned;
+  }
+
+  return suggestions;
+}
+
 export function makeId(prefix = 'id'): string {
   return `${prefix}_${Math.random().toString(36).slice(2, 9)}${Date.now().toString(36).slice(-4)}`;
+}
+
+/**
+ * Helper to format strip channel description for tables, audit logs, and badges.
+ */
+export function formatStripChannelLabel(strip: BlotStrip): string {
+  if (strip.displayMode === 'dual' && strip.dualChannels) {
+    const active: string[] = [];
+    if (strip.dualChannels.show700) active.push(strip.dualChannels.ch700Key);
+    if (strip.dualChannels.show800) active.push(strip.dualChannels.ch800Key);
+    if (active.length === 2) return `${active[0]}+${active[1]} nm (${strip.dualColorScheme})`;
+    if (active.length === 1) return `${active[0]} nm`;
+  }
+  return strip.channel === 'gray' ? 'Gray' : `${strip.channel} nm`;
+}
+
+export function isStripLinear(strip: BlotStrip): boolean {
+  if (strip.displayMode === 'dual' && strip.dualChannels) {
+    const ok700 = !strip.dualChannels.show700 || Math.abs(strip.dualChannels.levels700.gamma - 1) < 0.01;
+    const ok800 = !strip.dualChannels.show800 || Math.abs(strip.dualChannels.levels800.gamma - 1) < 0.01;
+    return ok700 && ok800;
+  }
+  return Math.abs(strip.levels.gamma - 1) < 0.01;
 }

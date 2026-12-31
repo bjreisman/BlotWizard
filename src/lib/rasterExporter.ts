@@ -1,6 +1,6 @@
 import type { ProjectData } from '../types/project';
 import { computeFigureLayout } from './figureLayout';
-import { renderRotatedBlotCanvas } from './imageRenderer';
+import { renderStripFullBlotCanvas } from './imageRenderer';
 import { encodeTiffFromRgba } from './tiffEncoder';
 
 const FONT_STACK = '"Liberation Sans", "Helvetica Neue", Arial, Helvetica, sans-serif';
@@ -31,14 +31,7 @@ export function renderFigureToHighDpiCanvas(project: ProjectData, dpi = 300): HT
 
   // 1. Clipped blot strips
   for (const ps of layout.placedStrips) {
-    const ch = ps.blot.channels[ps.strip.channel];
-    const fullCanvas = renderRotatedBlotCanvas(
-      ch,
-      ps.strip.levels,
-      ps.strip.rotationDeg,
-      ps.strip.flipH,
-      ps.strip.flipV
-    );
+    const fullCanvas = renderStripFullBlotCanvas(ps.strip, ps.blot);
 
     ctx.save();
     ctx.beginPath();

@@ -2,11 +2,14 @@ import React, { useState } from 'react';
 import {
   FileArchive,
   FileImage,
+  FileSpreadsheet,
   FileText,
+  FolderOutput,
   Loader2,
   ShieldCheck,
   X,
 } from 'lucide-react';
+import { exportAuditExcelBytes } from '../lib/excelMetadata';
 import { exportLayeredVectorPdf } from '../lib/pdfExporter';
 import { exportFlattenedPng, exportFlattenedTiff, triggerDownload } from '../lib/rasterExporter';
 import { exportSupplementPdf } from '../lib/supplementPdfExporter';
@@ -17,6 +20,8 @@ export const ExportModal: React.FC = () => {
   const setOpen = useProjectStore((s) => s.setExportModalOpen);
   const getProjectData = useProjectStore((s) => s.getProjectData);
   const saveBundle = useProjectStore((s) => s.saveBundle);
+  const saveAllToWorkspace = useProjectStore((s) => s.saveAllToWorkspace);
+  const linkedTiffPaths = useProjectStore((s) => s.linkedTiffPaths);
   const metadata = useProjectStore((s) => s.metadata);
   const showToast = useProjectStore((s) => s.showToast);
 
@@ -26,10 +31,11 @@ export const ExportModal: React.FC = () => {
 
   if (!open) return null;
 
-  const baseName = (metadata.notebookId || metadata.title || 'wbstudio_figure')
-    .replace(/[^a-zA-Z0-9_-]+/g, '_')
-    .replace(/^_+|_+$/g, '')
-    .slice(0, 48) || 'wbstudio_figure';
+  const baseName =
+    (metadata.notebookId || metadata.title || 'wbstudio_figure')
+      .replace(/[^a-zA-Z0-9_-]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 48) || 'wbstudio_figure';
 
   const runExport = async (key: string, fn: () => Promise<void>) => {
     setBusy(key);
@@ -44,182 +50,76 @@ export const ExportModal: React.FC = () => {
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
-      onClick={() => !busy && setOpen(false)}
-    >
-      <div
-        className="w-full max-w-lg bg-[#141720] border border-[#2A3244] rounded-2xl shadow-2xl overflow-hidden"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="px-5 py-4 border-b border-[#252B38] flex items-center justify-between">
+    <div className="fixed inset-0 z-50 bg-black/45 backdrop-blur-xs flex items-center justify-center p-4" onClick={() => !busy && setOpen(false)}>
+      <div className="w-full max-w-lg bg-[var(--bg-card)] border border-[var(--border-strong)] rounded-2xl shadow-2xl overflow-hidden" onClick={(e) => e.stopPropagation()}>
+        <div className="px-5 py-4 border-b border-[var(--border)] bg-[var(--bg-panel)] flex items-center justify-between">
           <div>
-            <h2 className="text-sm font-semibold text-slate-100">Export Publication Deliverables</h2>
-            <p className="text-[11px] text-slate-400 mt-0.5">
-              Base filename: <code className="text-cyan-300">{baseName}</code>
+            <h2 className="text-sm font-semibold text-[var(--fg)]">Quick Export</h2>
+            <p className="text-[11px] text-[var(--fg-muted)] mt-0.5">
+              Base name: <code className="text-[var(--code-fg)]">{baseName}</code>
             </p>
           </div>
-          <button
-            onClick={() => setOpen(false)}
-            disabled={Boolean(busy)}
-            className="p-1 rounded text-slate-400 hover:text-white"
-          >
+          <button onClick={() => setOpen(false)} disabled={Boolean(busy)} className="p-1 rounded text-[var(--fg-muted)] hover:text-[var(--fg)]">
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="p-5 space-y-3">
+        <div className="p-5 space-y-2.5">
           {error && (
-            <div className="text-xs text-rose-300 bg-rose-500/10 border border-rose-500/30 rounded-lg p-3">
-              {error}
-            </div>
+            <div className="text-xs text-[var(--danger-fg)] bg-[var(--danger-bg)] border border-[var(--danger-border)] rounded-lg p-3">{error}</div>
           )}
 
-          {/* 1. Layered Vector PDF */}
           <button
             disabled={Boolean(busy)}
-            onClick={() =>
-              void runExport('pdf', async () => {
-                const bytes = await exportLayeredVectorPdf(getProjectData(), { clipMode: 'full' });
-                triggerDownload(bytes, `${baseName}.pdf`, 'application/pdf');
-                showToast('Exported layered vector PDF with clipping masks');
-              })
-            }
-            className="w-full text-left p-3.5 rounded-xl bg-[#191E2A] hover:bg-[#1F2636] border border-cyan-500/35 hover:border-cyan-400/60 flex items-start gap-3 transition-colors"
+            onClick={() => void runExport('ws', async () => { await saveAllToWorkspace(); setOpen(false); })}
+            className="w-full text-left p-3 rounded-xl bg-[var(--accent-soft)] hover:opacity-90 border border-[var(--accent-border)] flex items-center gap-3"
           >
-            <div className="w-9 h-9 rounded-lg bg-cyan-500/15 flex items-center justify-center shrink-0">
-              {busy === 'pdf' ? (
-                <Loader2 className="w-4 h-4 text-cyan-300 animate-spin" />
-              ) : (
-                <FileText className="w-4 h-4 text-cyan-300" />
-              )}
-            </div>
-            <div className="min-w-0">
-              <div className="text-xs font-semibold text-slate-100 flex items-center gap-2">
-                <span>Layered Vector PDF (Affinity / Illustrator Ready)</span>
-                <span className="text-[9px] px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-300 uppercase">
-                  Recommended
-                </span>
-              </div>
-              <p className="text-[11px] text-slate-400 mt-0.5 leading-relaxed">
-                Embeds full uncropped rotated blot images inside native PDF clipping masks with editable Unicode text (Liberation Sans) and vector borders.
-              </p>
-            </div>
-          </button>
-
-          {/* 2. Journal Source-Data Supplement PDF */}
-          <button
-            disabled={Boolean(busy)}
-            onClick={() =>
-              void runExport('supp', async () => {
-                const bytes = await exportSupplementPdf(getProjectData());
-                triggerDownload(bytes, `${baseName}_SourceData_Audit.pdf`, 'application/pdf');
-                showToast('Exported Journal Source-Data Supplement PDF');
-              })
-            }
-            className="w-full text-left p-3.5 rounded-xl bg-[#191E2A] hover:bg-[#1F2636] border border-[#2C3548] hover:border-emerald-500/50 flex items-start gap-3 transition-colors"
-          >
-            <div className="w-9 h-9 rounded-lg bg-emerald-500/15 flex items-center justify-center shrink-0">
-              {busy === 'supp' ? (
-                <Loader2 className="w-4 h-4 text-emerald-300 animate-spin" />
-              ) : (
-                <ShieldCheck className="w-4 h-4 text-emerald-300" />
-              )}
-            </div>
-            <div className="min-w-0">
-              <div className="text-xs font-semibold text-slate-100">
-                Journal Source-Data & Audit Supplement PDF
-              </div>
-              <p className="text-[11px] text-slate-400 mt-0.5 leading-relaxed">
-                Multi-page PDF with metadata, antibody table, SHA-256 provenance, and full uncropped original blots showing red dashed crop boxes.
-              </p>
-            </div>
-          </button>
-
-          {/* 3. High-DPI Flattened PNG / TIFF */}
-          <div className="p-3.5 rounded-xl bg-[#191E2A] border border-[#2C3548] space-y-2.5">
-            <div className="flex items-start justify-between gap-2">
-              <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-lg bg-slate-600/20 flex items-center justify-center shrink-0">
-                  <FileImage className="w-4 h-4 text-slate-300" />
-                </div>
-                <div>
-                  <div className="text-xs font-semibold text-slate-100">High-DPI Flattened Image</div>
-                  <p className="text-[11px] text-slate-400">For slides, drafts, or direct journal submission</p>
-                </div>
-              </div>
-              <div className="flex bg-[#0E1118] border border-[#2A3140] rounded-md p-0.5 text-[10px]">
-                {([300, 600] as const).map((val) => (
-                  <button
-                    key={val}
-                    onClick={() => setDpi(val)}
-                    className={`px-2 py-0.5 rounded ${
-                      dpi === val ? 'bg-cyan-500/25 text-cyan-200 font-semibold' : 'text-slate-400'
-                    }`}
-                  >
-                    {val} DPI
-                  </button>
-                ))}
-              </div>
-            </div>
-            <div className="flex gap-2 pl-11">
-              <button
-                disabled={Boolean(busy)}
-                onClick={() =>
-                  void runExport('png', async () => {
-                    const blob = await exportFlattenedPng(getProjectData(), dpi);
-                    triggerDownload(blob, `${baseName}_${dpi}dpi.png`, 'image/png');
-                    showToast(`Exported ${dpi} DPI PNG`);
-                  })
-                }
-                className="flex-1 py-1.5 rounded-lg bg-[#232A3B] hover:bg-[#2C354A] border border-[#343E54] text-xs text-slate-100 flex items-center justify-center gap-1.5"
-              >
-                {busy === 'png' && <Loader2 className="w-3 h-3 animate-spin" />}
-                <span>Download PNG</span>
-              </button>
-              <button
-                disabled={Boolean(busy)}
-                onClick={() =>
-                  void runExport('tiff', async () => {
-                    const bytes = exportFlattenedTiff(getProjectData(), dpi);
-                    triggerDownload(bytes, `${baseName}_${dpi}dpi.tif`, 'image/tiff');
-                    showToast(`Exported uncompressed ${dpi} DPI TIFF`);
-                  })
-                }
-                className="flex-1 py-1.5 rounded-lg bg-[#232A3B] hover:bg-[#2C354A] border border-[#343E54] text-xs text-slate-100 flex items-center justify-center gap-1.5"
-              >
-                {busy === 'tiff' && <Loader2 className="w-3 h-3 animate-spin" />}
-                <span>Download TIFF</span>
-              </button>
-            </div>
-          </div>
-
-          {/* 4. Portable Project Bundle */}
-          <button
-            disabled={Boolean(busy)}
-            onClick={() =>
-              void runExport('bundle', async () => {
-                const bytes = await saveBundle();
-                triggerDownload(bytes, `${baseName}.wbs.zip`, 'application/zip');
-                showToast('Saved portable .wbs.zip project bundle');
-              })
-            }
-            className="w-full text-left p-3 rounded-xl bg-[#191E2A] hover:bg-[#1F2636] border border-[#2C3548] flex items-center gap-3 transition-colors"
-          >
-            <div className="w-8 h-8 rounded-lg bg-violet-500/15 flex items-center justify-center shrink-0">
-              {busy === 'bundle' ? (
-                <Loader2 className="w-4 h-4 text-violet-300 animate-spin" />
-              ) : (
-                <FileArchive className="w-4 h-4 text-violet-300" />
-              )}
+            <div className="w-8 h-8 rounded-lg bg-[var(--bg-card)] border border-[var(--accent-border)] flex items-center justify-center shrink-0">
+              {busy === 'ws' ? <Loader2 className="w-4 h-4 text-[var(--accent-text)] animate-spin" /> : <FolderOutput className="w-4 h-4 text-[var(--accent-text)]" />}
             </div>
             <div>
-              <div className="text-xs font-semibold text-slate-100">Save Portable Project (.wbs.zip)</div>
-              <p className="text-[11px] text-slate-400">
-                Packages unmodified raw files + all edits + lab notebook metadata.
-              </p>
+              <div className="text-xs font-semibold text-[var(--fg)]">Save All Files to Output Folder</div>
+              <div className="text-[10.5px] text-[var(--fg-muted)]">Writes linked TIFFs, PDF, linked SVG, Audit PDF, Excel & JSON audit trail.</div>
             </div>
           </button>
+
+          <div className="grid grid-cols-2 gap-2">
+            <button disabled={Boolean(busy)} onClick={() => void runExport('pdf', async () => { const bytes = await exportLayeredVectorPdf(getProjectData(), { clipMode: 'full' }); triggerDownload(bytes, `${baseName}.pdf`, 'application/pdf'); showToast('Exported Layered Vector PDF'); })} className="p-3 rounded-xl bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-left flex items-center gap-2.5">
+              {busy === 'pdf' ? <Loader2 className="w-4 h-4 text-[var(--accent-text)] animate-spin" /> : <FileText className="w-4 h-4 text-[var(--accent-text)] shrink-0" />}
+              <div><div className="text-xs font-semibold text-[var(--fg)]">Layered PDF</div><div className="text-[10px] text-[var(--fg-muted)]">Vector clipping masks</div></div>
+            </button>
+
+            <button disabled={Boolean(busy)} onClick={() => void runExport('supp', async () => { const bytes = await exportSupplementPdf(getProjectData()); triggerDownload(bytes, `${baseName}_SourceData_Audit.pdf`, 'application/pdf'); showToast('Exported Source-Data Audit PDF'); })} className="p-3 rounded-xl bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-left flex items-center gap-2.5">
+              {busy === 'supp' ? <Loader2 className="w-4 h-4 text-[var(--info-fg)] animate-spin" /> : <ShieldCheck className="w-4 h-4 text-[var(--info-fg)] shrink-0" />}
+              <div><div className="text-xs font-semibold text-[var(--fg)]">Audit PDF</div><div className="text-[10px] text-[var(--fg-muted)]">Uncropped blots + SHA</div></div>
+            </button>
+
+            <button disabled={Boolean(busy)} onClick={() => void runExport('xlsx', async () => { const bytes = exportAuditExcelBytes(getProjectData(), linkedTiffPaths); triggerDownload(bytes, `${baseName}_Audit.xlsx`, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'); showToast('Exported 4-sheet Excel workbook'); })} className="p-3 rounded-xl bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-left flex items-center gap-2.5">
+              <FileSpreadsheet className="w-4 h-4 text-[var(--sheet-fg)] shrink-0" />
+              <div><div className="text-xs font-semibold text-[var(--fg)]">Excel Audit (.xlsx)</div><div className="text-[10px] text-[var(--fg-muted)]">Plater-style + trail</div></div>
+            </button>
+
+            <button disabled={Boolean(busy)} onClick={() => void runExport('bundle', async () => { const bytes = await saveBundle(); triggerDownload(bytes, `${baseName}.wbs.zip`, 'application/zip'); showToast('Saved portable .wbs.zip bundle'); })} className="p-3 rounded-xl bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-left flex items-center gap-2.5">
+              <FileArchive className="w-4 h-4 text-[var(--violet-fg)] shrink-0" />
+              <div><div className="text-xs font-semibold text-[var(--fg)]">.wbs.zip Bundle</div><div className="text-[10px] text-[var(--fg-muted)]">Raw scans + edits</div></div>
+            </button>
+          </div>
+
+          <div className="p-3 rounded-xl bg-[var(--bg-surface)] border border-[var(--border)] flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <FileImage className="w-4 h-4 text-[var(--fg-muted)]" />
+              <span className="text-xs text-[var(--fg)]">Flattened Image</span>
+              {([300, 600] as const).map((val) => (
+                <button key={val} onClick={() => setDpi(val)} className={`px-1.5 py-0.5 rounded text-[10px] border ${dpi === val ? 'bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--accent-text)] font-medium' : 'border-[var(--border)] text-[var(--fg-muted)]'}`}>
+                  {val} DPI
+                </button>
+              ))}
+            </div>
+            <div className="flex gap-1.5">
+              <button disabled={Boolean(busy)} onClick={() => void runExport('png', async () => { const blob = await exportFlattenedPng(getProjectData(), dpi); triggerDownload(blob, `${baseName}_${dpi}dpi.png`, 'image/png'); })} className="px-2.5 py-1 rounded bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] text-xs text-[var(--fg)]">PNG</button>
+              <button disabled={Boolean(busy)} onClick={() => void runExport('tiff', async () => { const bytes = exportFlattenedTiff(getProjectData(), dpi); triggerDownload(bytes, `${baseName}_${dpi}dpi.tif`, 'image/tiff'); })} className="px-2.5 py-1 rounded bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] text-xs text-[var(--fg)]">TIFF</button>
+            </div>
+          </div>
         </div>
       </div>
     </div>

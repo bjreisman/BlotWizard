@@ -1,5 +1,11 @@
 import { PDFDocument, rgb } from 'pdf-lib';
-import type { BlotAsset, BlotStrip, ProjectData } from '../types/project';
+import {
+  type BlotAsset,
+  type BlotStrip,
+  type ProjectData,
+  formatStripChannelLabel,
+  isStripLinear,
+} from '../types/project';
 import { type FontBytesBundle, embedFontSet } from './fontLoader';
 import { canvasToPngBytes, computeAutoLevels, renderRotatedBlotCanvas } from './imageRenderer';
 
@@ -16,8 +22,8 @@ export interface SupplementPdfOptions {
 
 /**
  * Generates a Journal Source-Data & Reproducibility Audit Supplement PDF.
- * - Page 1: Experiment metadata, antibody registry, and processing provenance table.
- * - Page 2+: Full uncropped source blots with red dashed boxes marking every strip crop.
+ * - Page 1: Experiment metadata, antibody registry (including dual-channel secondary targets), and provenance table.
+ * - Page 2+: Full uncropped source blots (all channels used, including dual-channel 700 & 800 nm) with red dashed crop boxes.
  */
 export async function exportSupplementPdf(
   project: ProjectData,
@@ -28,11 +34,10 @@ export async function exportSupplementPdf(
   pdfDoc.setCreator('WBStudio (Reproducible Western Blot Figure Builder)');
 
   const fonts = await embedFontSet(pdfDoc, options.fontBytes);
-  const PAGE_W = 612; // US Letter portrait pt
+  const PAGE_W = 612;
   const PAGE_H = 792;
   const M = 40;
 
-  // --- Page 1: Audit Cover Sheet ---
   let page = pdfDoc.addPage([PAGE_W, PAGE_H]);
   let y = PAGE_H - M;
 
@@ -65,7 +70,6 @@ export async function exportSupplementPdf(
   });
   y -= 18;
 
-  // Metadata grid
   const metaRows: [string, string][] = [
     ['Notebook ID', project.metadata.notebookId || '—'],
     ['Date', project.metadata.date || '—'],
@@ -89,8 +93,8 @@ export async function exportSupplementPdf(
   y -= 10;
   drawText('2. Antibody & Probing Registry', M, y, 11, true);
   y -= 14;
-  const abCols = [M, M + 72, M + 195, M + 250, M + 345];
-  drawText('Target', abCols[0], y, 8, true);
+  const abCols = [M, M + 80, M + 205, M + 258, M + 345];
+  drawText('Target (Ch)', abCols[0], y, 8, true);
   drawText('Primary Ab (Vendor / Cat#)', abCols[1], y, 8, true);
   drawText('Dilution', abCols[2], y, 8, true);
   drawText('Incubation', abCols[3], y, 8, true);
@@ -99,37 +103,50 @@ export async function exportSupplementPdf(
   page.drawLine({ start: { x: M, y }, end: { x: PAGE_W - M, y }, thickness: 0.5, color: rgb(0.7, 0.74, 0.78) });
   y -= 11;
 
-  for (const strip of project.strips) {
+  const drawAbRow = (targetLabel: string, ab: BlotStrip['antibody']) => {
     if (y < 90) {
       page = pdfDoc.addPage([PAGE_W, PAGE_H]);
       y = PAGE_H - M;
     }
-    const ab = strip.antibody;
-    const primaryDesc = [ab.primaryVendor, ab.primaryCatalog, ab.primaryHost ? `(${ab.primaryHost})` : '']
-      .filter(Boolean)
-      .join(' ') || '—';
+    const primaryDesc =
+      [ab.primaryVendor, ab.primaryCatalog, ab.primaryHost ? `(${ab.primaryHost})` : '']
+        .filter(Boolean)
+        .join(' ') || '—';
     const secondaryText = ab.secondaryAb
       ? [ab.secondaryAb, ab.secondaryDilution ? `(${ab.secondaryDilution})` : ''].filter(Boolean).join(' ')
       : '—';
-    drawText(strip.name.slice(0, 16), abCols[0], y, 8, true);
+    drawText(targetLabel.slice(0, 18), abCols[0], y, 7.5, true);
     drawText(primaryDesc.slice(0, 28), abCols[1], y, 7.5);
     drawText((ab.primaryDilution || '—').slice(0, 12), abCols[2], y, 7.5);
     drawText((ab.primaryIncubation || '—').slice(0, 20), abCols[3], y, 7.5);
     drawText(secondaryText.slice(0, 40), abCols[4], y, 7.5);
     y -= 12;
+  };
+
+  for (const strip of project.strips) {
+    if (strip.displayMode === 'dual' && strip.dualChannels) {
+      const chA = strip.dualChannels.ch700Key;
+      const chB = strip.dualChannels.ch800Key;
+      drawAbRow(`${strip.antibody.target || strip.name} (${chA})`, strip.antibody);
+      if (strip.antibodySecondaryChannel) {
+        drawAbRow(`${strip.antibodySecondaryChannel.target || strip.name} (${chB})`, strip.antibodySecondaryChannel);
+      }
+    } else {
+      drawAbRow(`${strip.antibody.target || strip.name} (${strip.channel})`, strip.antibody);
+    }
   }
 
   y -= 10;
   drawText('3. Image Processing & Provenance Trail', M, y, 11, true);
   y -= 14;
-  const pCols = [M, M + 74, M + 124, M + 185, M + 280, M + 375, M + 455];
-  drawText('Strip', pCols[0], y, 7.5, true);
-  drawText('Channel', pCols[1], y, 7.5, true);
-  drawText('Rotate / Flip', pCols[2], y, 7.5, true);
-  drawText('Crop (x,y,w,h px)', pCols[3], y, 7.5, true);
-  drawText('Levels (min/max/γ)', pCols[4], y, 7.5, true);
-  drawText('Linear?', pCols[5], y, 7.5, true);
-  drawText('SHA-256 (12)', pCols[6], y, 7.5, true);
+  const pCols = [M, M + 72, M + 150, M + 206, M + 286, M + 402, M + 462];
+  drawText('Strip', pCols[0], y, 7.2, true);
+  drawText('Channel / Mode', pCols[1], y, 7.2, true);
+  drawText('Rot / Flip', pCols[2], y, 7.2, true);
+  drawText('Crop (x,y,w,h)', pCols[3], y, 7.2, true);
+  drawText('Levels (Min/Max/K)', pCols[4], y, 7.2, true);
+  drawText('Linear?', pCols[5], y, 7.2, true);
+  drawText('SHA-256 (12)', pCols[6], y, 7.2, true);
   y -= 4;
   page.drawLine({ start: { x: M, y }, end: { x: PAGE_W - M, y }, thickness: 0.5, color: rgb(0.7, 0.74, 0.78) });
   y -= 11;
@@ -142,32 +159,32 @@ export async function exportSupplementPdf(
     }
     const blot = blotMap.get(strip.blotId);
     const ch = blot?.channels[strip.channel];
-    const isLinear = Math.abs(strip.levels.gamma - 1) < 0.01;
+    const linear = isStripLinear(strip);
     const flips = [strip.flipH ? 'H' : '', strip.flipV ? 'V' : ''].filter(Boolean).join('') || 'none';
-    drawText(strip.name.slice(0, 16), pCols[0], y, 7.5, true);
-    drawText(`${strip.channel} nm`, pCols[1], y, 7.5);
-    drawText(`${strip.rotationDeg.toFixed(1)}° / ${flips}`, pCols[2], y, 7.5);
+    const levelsText =
+      strip.displayMode === 'dual' && strip.dualChannels
+        ? `700:${strip.dualChannels.levels700.min.toPrecision(2)}-${strip.dualChannels.levels700.max.toPrecision(2)} 800:${strip.dualChannels.levels800.min.toPrecision(2)}-${strip.dualChannels.levels800.max.toPrecision(2)}`
+        : `${strip.levels.min.toPrecision(3)} / ${strip.levels.max.toPrecision(3)} / ${strip.levels.gamma.toFixed(2)}`;
+
+    drawText(strip.name.slice(0, 15), pCols[0], y, 7.2, true);
+    drawText(formatStripChannelLabel(strip).slice(0, 19), pCols[1], y, 7.0);
+    drawText(`${strip.rotationDeg.toFixed(1)}°/${flips}`, pCols[2], y, 7.0);
     drawText(
       `${Math.round(strip.crop.x)},${Math.round(strip.crop.y)},${Math.round(strip.crop.width)},${Math.round(strip.crop.height)}`,
       pCols[3],
       y,
-      7.5
+      7.0
     );
+    drawText(levelsText.slice(0, 29), pCols[4], y, 6.8);
     drawText(
-      `${strip.levels.min.toPrecision(3)} / ${strip.levels.max.toPrecision(3)} / ${strip.levels.gamma.toFixed(2)}`,
-      pCols[4],
-      y,
-      7.5
-    );
-    drawText(
-      isLinear ? 'YES (linear)' : 'NO (gamma)',
+      linear ? 'YES (linear)' : 'NO (gamma)',
       pCols[5],
       y,
-      7.5,
+      7.0,
       true,
-      isLinear ? rgb(0.05, 0.45, 0.25) : rgb(0.75, 0.35, 0.0)
+      linear ? rgb(0.05, 0.45, 0.25) : rgb(0.75, 0.35, 0.0)
     );
-    drawText(ch ? ch.sha256.slice(0, 12) : '—', pCols[6], y, 7.5);
+    drawText(ch ? ch.sha256.slice(0, 12) : '—', pCols[6], y, 7.0);
     y -= 12;
   }
 
@@ -190,16 +207,29 @@ export async function exportSupplementPdf(
     }
   }
 
-  // --- Pages 2+: Uncropped Full Source Blots with Red Dashed Crop Boxes ---
+  // --- Pages 2+: Uncropped Full Source Blots (include both channels for dual-channel strips!) ---
   const groups = new Map<string, { blot: BlotAsset; channel: string; strips: BlotStrip[] }>();
+  const addToGroup = (blot: BlotAsset, channel: string, strip: BlotStrip) => {
+    if (!blot.channels[channel]) return;
+    const key = `${blot.id}::${channel}`;
+    if (!groups.has(key)) {
+      groups.set(key, { blot, channel, strips: [] });
+    }
+    const g = groups.get(key)!;
+    if (!g.strips.some((s) => s.id === strip.id)) {
+      g.strips.push(strip);
+    }
+  };
+
   for (const strip of project.strips) {
     const blot = blotMap.get(strip.blotId);
-    if (!blot || !blot.channels[strip.channel]) continue;
-    const key = `${strip.blotId}::${strip.channel}`;
-    if (!groups.has(key)) {
-      groups.set(key, { blot, channel: strip.channel, strips: [] });
+    if (!blot) continue;
+    if (strip.displayMode === 'dual' && strip.dualChannels) {
+      if (strip.dualChannels.show700) addToGroup(blot, strip.dualChannels.ch700Key, strip);
+      if (strip.dualChannels.show800) addToGroup(blot, strip.dualChannels.ch800Key, strip);
+    } else {
+      addToGroup(blot, strip.channel, strip);
     }
-    groups.get(key)!.strips.push(strip);
   }
 
   for (const grp of groups.values()) {
@@ -230,7 +260,6 @@ export async function exportSupplementPdf(
     drawText(metaLine, M, py, 7.5, false, rgb(0.35, 0.4, 0.45));
     py -= 14;
 
-    // Render using representative rotation of first strip on this blot/channel
     const rep = grp.strips[0];
     let pngBytes: Uint8Array;
     let imgW: number;
@@ -242,7 +271,12 @@ export async function exportSupplementPdf(
       imgW = res.width;
       imgH = res.height;
     } else {
-      const viewLevels = rep.levels ?? computeAutoLevels(ch);
+      const viewLevels =
+        rep.displayMode === 'dual' && rep.dualChannels
+          ? grp.channel === rep.dualChannels.ch700Key
+            ? { ...rep.dualChannels.levels700, invert: true, colormap: 'grayscale' as const }
+            : { ...rep.dualChannels.levels800, invert: true, colormap: 'grayscale' as const }
+          : rep.levels ?? computeAutoLevels(ch);
       const canvas = renderRotatedBlotCanvas(ch, viewLevels, rep.rotationDeg, rep.flipH, rep.flipV);
       pngBytes = await canvasToPngBytes(canvas);
       imgW = canvas.width;
@@ -268,7 +302,6 @@ export async function exportSupplementPdf(
       borderWidth: 0.75,
     });
 
-    // Red dashed crop boxes for every strip drawn from this blot/channel
     for (const st of grp.strips) {
       const cx = drawX + st.crop.x * scale;
       const cy = drawY + (imgH - (st.crop.y + st.crop.height)) * scale;
@@ -285,7 +318,7 @@ export async function exportSupplementPdf(
         borderDashArray: [5, 3],
       });
 
-      const label = `${st.name} (${st.channel} nm)`;
+      const label = `${st.name} (${grp.channel} nm)`;
       const lw = fonts.bold.widthOfTextAtSize(label, 8) + 6;
       page.drawRectangle({
         x: cx,

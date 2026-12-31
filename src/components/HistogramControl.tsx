@@ -7,9 +7,18 @@ interface Props {
   levels: LevelsSettings;
   onChange: (patch: Partial<LevelsSettings>) => void;
   height?: number;
+  accent?: 'neutral' | 'red' | 'green';
+  title?: string;
 }
 
-export const HistogramControl: React.FC<Props> = ({ channel, levels, onChange, height = 64 }) => {
+export const HistogramControl: React.FC<Props> = ({
+  channel,
+  levels,
+  onChange,
+  height = 56,
+  accent = 'neutral',
+  title,
+}) => {
   const [domainMin, domainMax] = useMemo(
     () => getDisplayDomain(channel, levels),
     [channel, levels.min, levels.max]
@@ -23,25 +32,40 @@ export const HistogramControl: React.FC<Props> = ({ channel, levels, onChange, h
   const w = 240;
   const minPct = Math.max(0, Math.min(100, ((levels.min - domainMin) / (domainMax - domainMin)) * 100));
   const maxPct = Math.max(0, Math.min(100, ((levels.max - domainMin) / (domainMax - domainMin)) * 100));
-
   const barW = w / hist.bins.length;
 
+  const barColor =
+    accent === 'red' ? '#dc2626' : accent === 'green' ? '#16a34a' : '#64748b';
+  const fillTint =
+    accent === 'red'
+      ? 'rgba(220,38,38,0.12)'
+      : accent === 'green'
+        ? 'rgba(22,163,74,0.12)'
+        : 'rgba(29,111,216,0.10)';
+  const labelColor =
+    accent === 'red' ? 'text-[var(--ch700-fg)]' : accent === 'green' ? 'text-[var(--ch800-fg)]' : 'text-[var(--fg-secondary)]';
+
   return (
-    <div className="space-y-2">
+    <div className="space-y-1.5">
+      {title && (
+        <div className={`text-[10px] font-semibold uppercase tracking-wider flex items-center gap-1.5 ${labelColor}`}>
+          <span className="w-2 h-2 rounded-full" style={{ backgroundColor: barColor }} />
+          <span>{title}</span>
+        </div>
+      )}
+
       <svg
         viewBox={`0 0 ${w} ${height}`}
-        className="w-full rounded-md bg-[#0C0E14] border border-[#252B38] overflow-hidden"
+        className="w-full rounded bg-[var(--bg-hist)] border border-[var(--border)] overflow-hidden"
         style={{ height }}
       >
-        {/* Active window highlight */}
         <rect
           x={(minPct / 100) * w}
           y={0}
           width={Math.max(1, ((maxPct - minPct) / 100) * w)}
           height={height}
-          fill="rgba(34, 211, 238, 0.08)"
+          fill={fillTint}
         />
-        {/* Log-scaled histogram bars */}
         {hist.bins.map((val, i) => {
           const h = (val / hist.maxCount) * (height - 4);
           return (
@@ -51,35 +75,18 @@ export const HistogramControl: React.FC<Props> = ({ channel, levels, onChange, h
               y={height - h}
               width={Math.max(1, barW - 0.5)}
               height={h}
-              fill="#475569"
-              opacity={0.75}
+              fill={barColor}
+              opacity={0.72}
             />
           );
         })}
-        {/* Min marker line */}
-        <line
-          x1={(minPct / 100) * w}
-          y1={0}
-          x2={(minPct / 100) * w}
-          y2={height}
-          stroke="#22d3ee"
-          strokeWidth={1.5}
-        />
-        {/* Max marker line */}
-        <line
-          x1={(maxPct / 100) * w}
-          y1={0}
-          x2={(maxPct / 100) * w}
-          y2={height}
-          stroke="#34d399"
-          strokeWidth={1.5}
-        />
+        <line x1={(minPct / 100) * w} y1={0} x2={(minPct / 100) * w} y2={height} stroke="var(--hist-min-line)" strokeWidth={1.25} />
+        <line x1={(maxPct / 100) * w} y1={0} x2={(maxPct / 100) * w} y2={height} stroke={barColor} strokeWidth={1.5} />
       </svg>
 
-      {/* Sliders */}
-      <div className="space-y-1.5 text-[11px]">
+      <div className="space-y-1 text-[10.5px]">
         <div className="flex items-center gap-2">
-          <span className="w-10 text-cyan-300 font-medium">Min</span>
+          <span className="w-8 text-[var(--fg-muted)] font-medium">Min</span>
           <input
             type="range"
             className="studio-slider flex-1"
@@ -94,7 +101,7 @@ export const HistogramControl: React.FC<Props> = ({ channel, levels, onChange, h
           />
           <input
             type="number"
-            className="w-16 bg-[#0E1118] border border-[#2A3140] rounded px-1.5 py-0.5 text-right text-[11px] text-slate-200 tabular-nums"
+            className="w-16 bg-[var(--bg-input)] border border-[var(--border)] rounded px-1.5 py-0.5 text-right text-[10.5px] text-[var(--fg)] tabular-nums"
             value={Number(levels.min.toPrecision(4))}
             onChange={(e) => {
               const v = Number.parseFloat(e.target.value);
@@ -104,7 +111,7 @@ export const HistogramControl: React.FC<Props> = ({ channel, levels, onChange, h
         </div>
 
         <div className="flex items-center gap-2">
-          <span className="w-10 text-emerald-300 font-medium">Max</span>
+          <span className={`w-8 font-medium ${labelColor}`}>Max</span>
           <input
             type="range"
             className="studio-slider flex-1"
@@ -119,7 +126,7 @@ export const HistogramControl: React.FC<Props> = ({ channel, levels, onChange, h
           />
           <input
             type="number"
-            className="w-16 bg-[#0E1118] border border-[#2A3140] rounded px-1.5 py-0.5 text-right text-[11px] text-slate-200 tabular-nums"
+            className="w-16 bg-[var(--bg-input)] border border-[var(--border)] rounded px-1.5 py-0.5 text-right text-[10.5px] text-[var(--fg)] tabular-nums"
             value={Number(levels.max.toPrecision(4))}
             onChange={(e) => {
               const v = Number.parseFloat(e.target.value);
@@ -129,7 +136,9 @@ export const HistogramControl: React.FC<Props> = ({ channel, levels, onChange, h
         </div>
 
         <div className="flex items-center gap-2">
-          <span className="w-10 text-slate-300 font-medium">Gamma</span>
+          <span className="w-8 text-[var(--fg-muted)] font-medium" title="LI-COR K / Gamma value (1.0 = linear)">
+            K (γ)
+          </span>
           <input
             type="range"
             className="studio-slider flex-1"
@@ -142,7 +151,7 @@ export const HistogramControl: React.FC<Props> = ({ channel, levels, onChange, h
           <input
             type="number"
             step={0.05}
-            className="w-16 bg-[#0E1118] border border-[#2A3140] rounded px-1.5 py-0.5 text-right text-[11px] text-slate-200 tabular-nums"
+            className="w-16 bg-[var(--bg-input)] border border-[var(--border)] rounded px-1.5 py-0.5 text-right text-[10.5px] text-[var(--fg)] tabular-nums"
             value={Number(levels.gamma.toFixed(2))}
             onChange={(e) => {
               const v = Number.parseFloat(e.target.value);

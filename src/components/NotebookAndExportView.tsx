@@ -1,0 +1,353 @@
+import React, { useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  FileArchive,
+  FileSpreadsheet,
+  FileText,
+  FolderOpen,
+  FolderOutput,
+  Loader2,
+  Save,
+  ShieldCheck,
+  Sparkles,
+  X,
+} from 'lucide-react';
+import { formatStripChannelLabel, isStripLinear } from '../types/project';
+import { exportAuditExcelBytes, generateExcelTemplateBytes } from '../lib/excelMetadata';
+import { exportLayeredVectorPdf } from '../lib/pdfExporter';
+import { exportFlattenedPng, exportFlattenedTiff, triggerDownload } from '../lib/rasterExporter';
+import { exportSupplementPdf } from '../lib/supplementPdfExporter';
+import { revealPathInFinder } from '../lib/workspaceFs';
+import { useProjectStore } from '../store/useProjectStore';
+
+export const NotebookAndExportView: React.FC = () => {
+  const excelInputRef = useRef<HTMLInputElement>(null);
+
+  const metadata = useProjectStore((s) => s.metadata);
+  const suggestions = useProjectStore((s) => s.metadataSuggestions);
+  const updateMetadata = useProjectStore((s) => s.updateMetadata);
+  const applyMetadataSuggestions = useProjectStore((s) => s.applyMetadataSuggestions);
+  const dismissMetadataSuggestions = useProjectStore((s) => s.dismissMetadataSuggestions);
+  const strips = useProjectStore((s) => s.strips);
+  const blots = useProjectStore((s) => s.blots);
+  const updateStripAntibody = useProjectStore((s) => s.updateStripAntibody);
+  const workspaceDirPath = useProjectStore((s) => s.workspaceDirPath);
+  const localFsAvailable = useProjectStore((s) => s.localFsAvailable);
+  const lastSavedFiles = useProjectStore((s) => s.lastSavedFiles);
+  const linkedTiffPaths = useProjectStore((s) => s.linkedTiffPaths);
+  const isSavingWorkspace = useProjectStore((s) => s.isSavingWorkspace);
+  const chooseWorkspaceFolder = useProjectStore((s) => s.chooseWorkspaceFolder);
+  const saveAllToWorkspace = useProjectStore((s) => s.saveAllToWorkspace);
+  const importExcelFile = useProjectStore((s) => s.importExcelFile);
+  const getProjectData = useProjectStore((s) => s.getProjectData);
+  const saveBundle = useProjectStore((s) => s.saveBundle);
+  const showToast = useProjectStore((s) => s.showToast);
+
+  const [dpi, setDpi] = useState<300 | 600>(300);
+  const [busy, setBusy] = useState<string | null>(null);
+
+  const blotMap = new Map(blots.map((b) => [b.id, b]));
+  const baseName =
+    (metadata.notebookId || metadata.title || 'wbstudio_figure')
+      .replace(/[^a-zA-Z0-9_-]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 48) || 'wbstudio_figure';
+
+  const runDl = async (key: string, fn: () => Promise<void>) => {
+    setBusy(key);
+    try {
+      await fn();
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const field = (label: string, key: keyof typeof metadata, placeholder = '') => (
+    <label className="space-y-1 block">
+      <span className="text-[11px] font-medium text-[var(--fg-muted)]">{label}</span>
+      <input
+        type="text"
+        value={metadata[key]}
+        onChange={(e) => updateMetadata({ [key]: e.target.value })}
+        placeholder={placeholder}
+        className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded px-2.5 py-1.5 text-xs text-[var(--fg)] placeholder:text-[var(--fg-muted)] placeholder:opacity-60 focus:outline-none focus:border-[var(--accent)]"
+      />
+    </label>
+  );
+
+  return (
+    <main className="flex-1 bg-[var(--bg-app)] overflow-y-auto p-6">
+      <div className="max-w-5xl mx-auto space-y-5">
+        {/* ① Output Folder & Export Hub */}
+        <section className="bg-[var(--bg-card)] border border-[var(--accent-border)] rounded-xl p-5 space-y-4 shadow-xs">
+          <div className="flex items-start justify-between gap-4 flex-wrap">
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-lg bg-[var(--warn-bg)] border border-[var(--warn-border)] flex items-center justify-center">
+                <FolderOutput className="w-4 h-4 text-[var(--folder-fg)]" />
+              </div>
+              <div>
+                <h2 className="text-sm font-semibold text-[var(--fg)]">Output Folder — Linked TIFFs, Vector Files & Audit Trail</h2>
+                <p className="text-[11px] text-[var(--fg-muted)]">
+                  Saves physical uncompressed <code className="text-[var(--code-fg)]">strips/*.tif</code>, <code className="text-[var(--code-fg)]">exports/*.pdf</code>, <code className="text-[var(--code-fg)]">exports/*_linked.svg</code>, <code className="text-[var(--code-fg)]">metadata_and_audit.xlsx</code>, and <code className="text-[var(--code-fg)]">audit_trail.json</code> right to disk.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 bg-[var(--bg-surface)] border border-[var(--border)] rounded-lg px-3 py-2.5 flex-wrap">
+            <FolderOpen className="w-4 h-4 text-[var(--folder-fg)] shrink-0" />
+            <div className="flex-1 min-w-[200px] text-xs font-mono text-[var(--fg)] truncate" title={workspaceDirPath || ''}>
+              {workspaceDirPath || 'No output folder chosen yet'}
+            </div>
+            <button onClick={() => void chooseWorkspaceFolder()} className="px-2.5 py-1.5 rounded bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] text-xs text-[var(--fg)]">
+              {workspaceDirPath ? 'Change Folder' : 'Choose Folder'}
+            </button>
+            {workspaceDirPath && localFsAvailable && workspaceDirPath.startsWith('/') && (
+              <button onClick={() => void revealPathInFinder(workspaceDirPath)} className="px-2.5 py-1.5 rounded bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] text-xs text-[var(--fg-secondary)]">
+                Reveal in Finder
+              </button>
+            )}
+            <button
+              onClick={() => void saveAllToWorkspace()}
+              disabled={isSavingWorkspace || strips.length === 0}
+              className="px-3.5 py-1.5 rounded bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-40 text-[var(--accent-fg)] text-xs font-semibold flex items-center gap-1.5"
+            >
+              {isSavingWorkspace ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+              <span>Save All Files to Folder</span>
+            </button>
+          </div>
+
+          {lastSavedFiles.length > 0 && (
+            <div className="bg-[var(--bg-surface)] border border-[var(--border)] rounded-lg p-3 space-y-1.5">
+              <div className="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--success-fg)]">
+                Files Written on Disk ({lastSavedFiles.length})
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-1 font-mono text-[10.5px] text-[var(--fg-secondary)]">
+                {lastSavedFiles.map((fp) => (
+                  <div key={fp} className="flex items-center justify-between gap-2 bg-[var(--bg-card)] border border-[var(--border)] rounded px-2 py-1 truncate">
+                    <span className="truncate" title={fp}>{fp.split('/').slice(-2).join('/')}</span>
+                    {localFsAvailable && fp.startsWith('/') && (
+                      <button onClick={() => void revealPathInFinder(fp)} className="text-[10px] font-sans text-[var(--accent-text)] hover:underline shrink-0">
+                        Reveal
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-2 pt-1">
+            <button disabled={strips.length === 0 || Boolean(busy)} onClick={() => void runDl('pdf', async () => { const bytes = await exportLayeredVectorPdf(getProjectData(), { clipMode: 'full' }); triggerDownload(bytes, `${baseName}.pdf`, 'application/pdf'); showToast('Downloaded Layered Vector PDF'); })} className="p-2.5 rounded-lg bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-left flex items-center gap-2 disabled:opacity-40">
+              {busy === 'pdf' ? <Loader2 className="w-4 h-4 text-[var(--accent-text)] animate-spin" /> : <FileText className="w-4 h-4 text-[var(--accent-text)] shrink-0" />}
+              <div className="text-[11px]">
+                <div className="font-semibold text-[var(--fg)]">Layered PDF</div>
+                <div className="text-[10px] text-[var(--fg-muted)]">Vector masks</div>
+              </div>
+            </button>
+
+            <button disabled={strips.length === 0 || Boolean(busy)} onClick={() => void runDl('supp', async () => { const bytes = await exportSupplementPdf(getProjectData()); triggerDownload(bytes, `${baseName}_SourceData_Audit.pdf`, 'application/pdf'); showToast('Downloaded Audit Supplement PDF'); })} className="p-2.5 rounded-lg bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-left flex items-center gap-2 disabled:opacity-40">
+              {busy === 'supp' ? <Loader2 className="w-4 h-4 text-[var(--info-fg)] animate-spin" /> : <ShieldCheck className="w-4 h-4 text-[var(--info-fg)] shrink-0" />}
+              <div className="text-[11px]">
+                <div className="font-semibold text-[var(--fg)]">Audit PDF</div>
+                <div className="text-[10px] text-[var(--fg-muted)]">Uncropped blots</div>
+              </div>
+            </button>
+
+            <button disabled={strips.length === 0 || Boolean(busy)} onClick={() => void runDl('xlsx', async () => { const bytes = exportAuditExcelBytes(getProjectData(), linkedTiffPaths); triggerDownload(bytes, `${baseName}_Audit.xlsx`, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'); showToast('Downloaded 4-sheet Excel Audit Workbook'); })} className="p-2.5 rounded-lg bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-left flex items-center gap-2 disabled:opacity-40">
+              <FileSpreadsheet className="w-4 h-4 text-[var(--sheet-fg)] shrink-0" />
+              <div className="text-[11px]">
+                <div className="font-semibold text-[var(--fg)]">Excel Audit</div>
+                <div className="text-[10px] text-[var(--fg-muted)]">4-sheet .xlsx</div>
+              </div>
+            </button>
+
+            <button disabled={blots.length === 0 || Boolean(busy)} onClick={() => void runDl('zip', async () => { const bytes = await saveBundle(); triggerDownload(bytes, `${baseName}.wbs.zip`, 'application/zip'); showToast('Downloaded portable .wbs.zip archive'); })} className="p-2.5 rounded-lg bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-left flex items-center gap-2 disabled:opacity-40">
+              <FileArchive className="w-4 h-4 text-[var(--violet-fg)] shrink-0" />
+              <div className="text-[11px]">
+                <div className="font-semibold text-[var(--fg)]">.wbs.zip Bundle</div>
+                <div className="text-[10px] text-[var(--fg-muted)]">Raw + edits</div>
+              </div>
+            </button>
+          </div>
+
+          <div className="flex items-center justify-end gap-2 text-[11px]">
+            <span className="text-[var(--fg-muted)]">Flattened raster:</span>
+            {([300, 600] as const).map((v) => (
+              <button key={v} onClick={() => setDpi(v)} className={`px-1.5 py-0.5 rounded border ${dpi === v ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)] font-medium' : 'border-[var(--border)] text-[var(--fg-muted)]'}`}>
+                {v} DPI
+              </button>
+            ))}
+            <button disabled={strips.length === 0} onClick={() => void runDl('png', async () => { const blob = await exportFlattenedPng(getProjectData(), dpi); triggerDownload(blob, `${baseName}_${dpi}dpi.png`, 'image/png'); })} className="px-2 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-strong)] text-[var(--fg)] disabled:opacity-40">PNG</button>
+            <button disabled={strips.length === 0} onClick={() => void runDl('tiff', async () => { const bytes = exportFlattenedTiff(getProjectData(), dpi); triggerDownload(bytes, `${baseName}_${dpi}dpi.tif`, 'image/tiff'); })} className="px-2 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-strong)] text-[var(--fg)] disabled:opacity-40">TIFF</button>
+          </div>
+        </section>
+
+        {/* ② Experiment Metadata */}
+        <section className="bg-[var(--bg-card)] border border-[var(--border)] rounded-xl p-5 space-y-4 shadow-xs">
+          <div className="flex items-center justify-between flex-wrap gap-2">
+            <div>
+              <h2 className="text-sm font-semibold text-[var(--fg)]">Experiment Metadata (Blank by Default)</h2>
+              <p className="text-xs text-[var(--fg-muted)] mt-0.5">
+                Fill manually or use a <span className="text-[var(--sheet-fg)] font-medium">plater</span>-style Excel workbook for reproducible machine-readable metadata.
+              </p>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button onClick={() => { const bytes = generateExcelTemplateBytes(getProjectData()); triggerDownload(bytes, 'WBStudio_Metadata_Template.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'); showToast('Downloaded Excel template'); }} className="px-2.5 py-1.5 rounded bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] text-xs text-[var(--fg)] flex items-center gap-1.5">
+                <FileSpreadsheet className="w-3.5 h-3.5 text-[var(--sheet-fg)]" />
+                <span>Export Template</span>
+              </button>
+              <input ref={excelInputRef} type="file" accept=".xlsx,.csv" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) void importExcelFile(f); e.target.value = ''; }} />
+              <button onClick={() => excelInputRef.current?.click()} className="px-2.5 py-1.5 rounded bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] text-xs text-[var(--fg)]">
+                Import Excel (.xlsx)
+              </button>
+            </div>
+          </div>
+
+          {suggestions && (suggestions.date || suggestions.notebookId || suggestions.title) && (
+            <div className="bg-[var(--accent-soft)] border border-[var(--accent-border)] rounded-lg px-3 py-2 flex items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2 text-[var(--accent-text)] min-w-0">
+                <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">
+                  Filename suggestions:
+                  {suggestions.date && <strong className="ml-1.5">{suggestions.date}</strong>}
+                  {suggestions.notebookId && <strong className="ml-1.5">{suggestions.notebookId}</strong>}
+                  {suggestions.title && <strong className="ml-1.5">{suggestions.title}</strong>}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button onClick={applyMetadataSuggestions} className="px-2 py-0.5 rounded bg-[var(--accent)] text-[var(--accent-fg)] text-[11px] font-semibold">Apply</button>
+                <button onClick={dismissMetadataSuggestions} className="p-0.5 text-[var(--accent-text)] hover:opacity-75"><X className="w-3.5 h-3.5" /></button>
+              </div>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            {field('Figure / Experiment Title', 'title', 'e.g. Target KO screen')}
+            {field('Notebook Page / ID', 'notebookId', 'e.g. NB-042')}
+            {field('Experiment Date', 'date', 'YYYY-MM-DD')}
+            {field('Researcher', 'researcher', 'Name / Initials')}
+            {field('Cell Lines / Samples', 'cellLines', 'e.g. MOLM-14, MV-411')}
+            {field('Treatment / Timepoint', 'treatment', 'e.g. Drug A 1 μM, 30 min')}
+            {field('Lysis Buffer', 'lysisBuffer', 'e.g. RIPA + inhibitors')}
+            {field('Protein Loaded (μg)', 'proteinLoadUg', 'e.g. 20')}
+            {field('Gel Type', 'gelType', 'e.g. 4–12% Bis-Tris')}
+            {field('Membrane', 'membrane', 'e.g. Nitrocellulose 0.2 μm')}
+            {field('Blocking Buffer', 'blockingBuffer', 'e.g. Intercept TBS')}
+            {field('Transfer Conditions', 'transferConditions', 'e.g. 100V 1h wet')}
+          </div>
+
+          <label className="space-y-1 block">
+            <span className="text-[11px] font-medium text-[var(--fg-muted)]">Protocol & Bench Notes (Markdown)</span>
+            <textarea rows={3} value={metadata.notesMarkdown} onChange={(e) => updateMetadata({ notesMarkdown: e.target.value })} placeholder="Observations, re-probing order, antibody lots, or exclusions..." className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded-md p-2.5 text-xs text-[var(--fg)] placeholder:text-[var(--fg-muted)] placeholder:opacity-60 font-mono focus:outline-none focus:border-[var(--accent)]" />
+          </label>
+        </section>
+
+        {/* ③ Antibody Registry */}
+        <section className="bg-[var(--bg-card)] border border-[var(--border)] rounded-xl p-5 space-y-3 shadow-xs">
+          <div>
+            <h2 className="text-sm font-semibold text-[var(--fg)]">Antibody & Probing Registry</h2>
+            <p className="text-xs text-[var(--fg-muted)] mt-0.5">Synced live with the inline Protein & Antibody fields in Step 2 (Process Strips).</p>
+          </div>
+          {strips.length === 0 ? (
+            <p className="text-xs text-[var(--fg-muted)] py-3">No protein strips created yet.</p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs border-collapse">
+                <thead>
+                  <tr className="border-b border-[var(--border)] text-[10px] uppercase tracking-wider text-[var(--fg-muted)]">
+                    <th className="py-2 pr-2">Strip (Ch)</th>
+                    <th className="py-2 px-1">Target</th>
+                    <th className="py-2 px-1">Vendor</th>
+                    <th className="py-2 px-1">Catalog #</th>
+                    <th className="py-2 px-1">Host</th>
+                    <th className="py-2 px-1">Dilution</th>
+                    <th className="py-2 px-1">Incubation</th>
+                    <th className="py-2 px-1">Secondary Ab</th>
+                    <th className="py-2 pl-1">Sec. Dil.</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--border)]">
+                  {strips.flatMap((st) => {
+                    const rows: { key: string; label: string; ab: typeof st.antibody; isSec: boolean }[] = [];
+                    if (st.displayMode === 'dual' && st.dualChannels) {
+                      rows.push({ key: `${st.id}-a`, label: `${st.name} (${st.dualChannels.ch700Key})`, ab: st.antibody, isSec: false });
+                      if (st.antibodySecondaryChannel) rows.push({ key: `${st.id}-b`, label: `${st.name} (${st.dualChannels.ch800Key})`, ab: st.antibodySecondaryChannel, isSec: true });
+                    } else {
+                      rows.push({ key: st.id, label: `${st.name} (${st.channel})`, ab: st.antibody, isSec: false });
+                    }
+                    return rows.map((row) => (
+                      <tr key={row.key}>
+                        <td className="py-1.5 pr-2 font-medium text-[var(--fg)] whitespace-nowrap text-[11px]">{row.label}</td>
+                        {(['target', 'primaryVendor', 'primaryCatalog', 'primaryHost', 'primaryDilution', 'primaryIncubation', 'secondaryAb', 'secondaryDilution'] as const).map((k) => (
+                          <td key={k} className="py-1 px-1">
+                            <input value={row.ab[k]} onChange={(e) => updateStripAntibody(st.id, { [k]: e.target.value }, row.isSec)} className="w-20 bg-[var(--bg-input)] border border-[var(--border)] rounded px-1.5 py-0.5 text-[11px] text-[var(--fg)]" />
+                          </td>
+                        ))}
+                      </tr>
+                    ));
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+
+        {/* ④ Provenance & Audit Trail */}
+        <section className="bg-[var(--bg-card)] border border-[var(--border)] rounded-xl p-5 space-y-3 shadow-xs">
+          <div className="flex items-center gap-2">
+            <ShieldCheck className="w-4 h-4 text-[var(--success-fg)]" />
+            <div>
+              <h2 className="text-sm font-semibold text-[var(--fg)]">Reproducibility & Raw Data Audit Trail</h2>
+              <p className="text-xs text-[var(--fg-muted)]">Read-only cryptographic provenance from your unmodified raw scan files.</p>
+            </div>
+          </div>
+          {strips.length === 0 ? (
+            <p className="text-xs text-[var(--fg-muted)] py-2">Add strips in Step 2 to inspect provenance.</p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-[11px] border-collapse">
+                <thead>
+                  <tr className="border-b border-[var(--border)] text-[10px] uppercase tracking-wider text-[var(--fg-muted)]">
+                    <th className="py-2 pr-2">Strip</th>
+                    <th className="py-2 px-2">Source</th>
+                    <th className="py-2 px-2">Channel / Mode</th>
+                    <th className="py-2 px-2">Rotate</th>
+                    <th className="py-2 px-2">Crop (px)</th>
+                    <th className="py-2 px-2">Linear?</th>
+                    <th className="py-2 pl-2">SHA-256</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--border)] font-mono text-[10.5px]">
+                  {strips.map((st) => {
+                    const blot = blotMap.get(st.blotId);
+                    const ch = blot?.channels[st.channel];
+                    const linear = isStripLinear(st);
+                    return (
+                      <tr key={st.id} className="text-[var(--fg-secondary)]">
+                        <td className="py-2 pr-2 font-sans font-medium text-[var(--fg)]">{st.name}</td>
+                        <td className="py-2 px-2 font-sans text-[10.5px]">{blot?.name ?? '—'}</td>
+                        <td className="py-2 px-2">{formatStripChannelLabel(st)}</td>
+                        <td className="py-2 px-2">{st.rotationDeg.toFixed(1)}°</td>
+                        <td className="py-2 px-2">{st.crop.x},{st.crop.y},{st.crop.width},{st.crop.height}</td>
+                        <td className="py-2 px-2 font-sans">
+                          {linear ? (
+                            <span className="inline-flex items-center gap-1 text-[var(--success-fg)]"><CheckCircle2 className="w-3 h-3" /> Linear</span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 text-[var(--warn-fg)]"><AlertTriangle className="w-3 h-3" /> K≠1</span>
+                          )}
+                        </td>
+                        <td className="py-2 pl-2 text-[var(--code-fg)]" title={ch?.sha256}>{ch ? ch.sha256.slice(0, 12) + '…' : '—'}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      </div>
+    </main>
+  );
+};

@@ -1,11 +1,24 @@
 <!doctype html>
-<html lang="en" class="dark">
+<html lang="en" data-theme="light" class="light">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>WBStudio — Reproducible Western Blot Figure Builder</title>
+    <script>
+      (function () {
+        try {
+          var t = localStorage.getItem('wbstudio_theme');
+          if (t !== 'dark' && t !== 'light') t = 'light';
+          var el = document.documentElement;
+          el.dataset.theme = t;
+          el.classList.remove('light', 'dark');
+          el.classList.add(t);
+          el.style.colorScheme = t;
+        } catch (e) {}
+      })();
+    </script>
   </head>
-  <body class="bg-[#0F1117] text-slate-100 antialiased selection:bg-cyan-500/30 selection:text-cyan-100">
+  <body class="antialiased">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

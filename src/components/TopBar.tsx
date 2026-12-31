@@ -1,16 +1,19 @@
 import React, { useRef } from 'react';
 import {
-  BookOpen,
+  Check,
   Download,
+  Folder,
   FolderOpen,
   Layers,
   LayoutPanelTop,
+  Moon,
   Redo2,
-  Save,
+  ShieldCheck,
+  Sun,
   Undo2,
   Upload,
 } from 'lucide-react';
-import { triggerDownload } from '../lib/rasterExporter';
+import { revealPathInFinder } from '../lib/workspaceFs';
 import { useProjectStore, type WorkspaceTab } from '../store/useProjectStore';
 
 export const TopBar: React.FC = () => {
@@ -19,99 +22,174 @@ export const TopBar: React.FC = () => {
 
   const activeTab = useProjectStore((s) => s.activeTab);
   const setActiveTab = useProjectStore((s) => s.setActiveTab);
+  const theme = useProjectStore((s) => s.theme);
+  const toggleTheme = useProjectStore((s) => s.toggleTheme);
+  const importViaNativeOrFallback = useProjectStore((s) => s.importViaNativeOrFallback);
   const importFiles = useProjectStore((s) => s.importFiles);
   const loadBundle = useProjectStore((s) => s.loadBundle);
-  const saveBundle = useProjectStore((s) => s.saveBundle);
-  const metadata = useProjectStore((s) => s.metadata);
   const blots = useProjectStore((s) => s.blots);
   const strips = useProjectStore((s) => s.strips);
+  const workspaceDirPath = useProjectStore((s) => s.workspaceDirPath);
+  const localFsAvailable = useProjectStore((s) => s.localFsAvailable);
+  const chooseWorkspaceFolder = useProjectStore((s) => s.chooseWorkspaceFolder);
   const pastLen = useProjectStore((s) => s.past.length);
   const futureLen = useProjectStore((s) => s.future.length);
   const undo = useProjectStore((s) => s.undo);
   const redo = useProjectStore((s) => s.redo);
   const setExportModalOpen = useProjectStore((s) => s.setExportModalOpen);
-  const showToast = useProjectStore((s) => s.showToast);
 
-  const handleSaveBundle = async () => {
-    const bytes = await saveBundle();
-    const safeName = (metadata.notebookId || metadata.title || 'project')
-      .replace(/[^a-zA-Z0-9_-]+/g, '_')
-      .slice(0, 48);
-    triggerDownload(bytes, `${safeName}.wbs.zip`, 'application/zip');
-    showToast('Saved portable .wbs.zip bundle');
+  const handleImportClick = async () => {
+    const handled = await importViaNativeOrFallback();
+    if (!handled) fileInputRef.current?.click();
   };
 
-  const tabs: { id: WorkspaceTab; label: string; icon: React.ReactNode; badge?: number }[] = [
-    { id: 'blots', label: '1. Blots & Strips', icon: <Layers className="w-3.5 h-3.5" />, badge: strips.length || undefined },
-    { id: 'figure', label: '2. Figure Composer', icon: <LayoutPanelTop className="w-3.5 h-3.5" /> },
-    { id: 'notebook', label: '3. Lab Notebook & Audit', icon: <BookOpen className="w-3.5 h-3.5" /> },
+  const folderShort = workspaceDirPath
+    ? workspaceDirPath.split('/').filter(Boolean).pop() || workspaceDirPath
+    : null;
+
+  const isDark = theme === 'dark';
+
+  const steps: { id: WorkspaceTab; num: number; label: string; icon: React.ReactNode; done: boolean; badge?: number }[] = [
+    {
+      id: 'import',
+      num: 1,
+      label: 'Import',
+      icon: <Upload className="w-3 h-3" />,
+      done: blots.length > 0,
+    },
+    {
+      id: 'blots',
+      num: 2,
+      label: 'Process Strips',
+      icon: <Layers className="w-3 h-3" />,
+      done: strips.length > 0,
+      badge: strips.length || undefined,
+    },
+    {
+      id: 'figure',
+      num: 3,
+      label: 'Compose Figure',
+      icon: <LayoutPanelTop className="w-3 h-3" />,
+      done: false,
+    },
+    {
+      id: 'export',
+      num: 4,
+      label: 'Audit & Export',
+      icon: <ShieldCheck className="w-3 h-3" />,
+      done: false,
+    },
   ];
 
   return (
-    <header className="h-12 shrink-0 bg-[#141720] border-b border-[#252B38] px-3 flex items-center justify-between gap-3 select-none">
+    <header className="h-12 shrink-0 bg-[var(--bg-panel)] border-b border-[var(--border)] px-3 flex items-center justify-between gap-2 select-none shadow-[0_1px_2px_rgba(0,0,0,0.04)]">
       {/* Left: Branding */}
-      <div className="flex items-center gap-2.5 min-w-0">
-        <div className="w-7 h-7 rounded-md bg-gradient-to-br from-cyan-500 to-emerald-500 flex items-center justify-center shadow-sm shadow-cyan-500/20">
-          <svg viewBox="0 0 24 24" className="w-4 h-4 text-[#0B0E14]" fill="currentColor">
-            <rect x="3" y="5" width="18" height="2.4" rx="0.8" />
-            <rect x="3" y="10.8" width="13" height="2.4" rx="0.8" />
-            <rect x="3" y="16.6" width="18" height="2.4" rx="0.8" opacity="0.65" />
+      <div className="flex items-center gap-2 min-w-0">
+        <div className="w-7 h-7 rounded bg-gradient-to-br from-rose-500 via-amber-400 to-emerald-500 flex items-center justify-center shadow-sm">
+          <svg viewBox="0 0 24 24" className="w-4 h-4 text-[#0D0F12]" fill="currentColor">
+            <rect x="3" y="5" width="18" height="2.6" rx="0.8" />
+            <rect x="3" y="10.7" width="14" height="2.6" rx="0.8" />
+            <rect x="3" y="16.4" width="18" height="2.6" rx="0.8" opacity="0.7" />
           </svg>
         </div>
         <div className="leading-tight">
-          <div className="text-sm font-semibold tracking-tight text-slate-100">WBStudio</div>
-          <div className="text-[10px] text-slate-400 truncate max-w-[160px]">
-            {metadata.notebookId ? metadata.notebookId : 'Reproducible Western Blots'}
-          </div>
+          <div className="text-[13px] font-semibold tracking-tight text-[var(--fg)]">WBStudio</div>
+          <div className="text-[10px] text-[var(--fg-muted)]">Odyssey Blot Studio</div>
         </div>
       </div>
 
-      {/* Center: 3-Step Workflow Tabs */}
-      <nav className="flex items-center bg-[#0D1017] border border-[#252B38] rounded-lg p-0.5 gap-0.5">
-        {tabs.map((tab) => {
-          const active = activeTab === tab.id;
+      {/* Center: 4-Step Guided Stepper */}
+      <nav className="flex items-center bg-[var(--bg-panel-bar)] border border-[var(--border)] rounded-lg p-0.5 gap-0.5">
+        {steps.map((step, i) => {
+          const active = activeTab === step.id;
           return (
-            <button
-              key={tab.id}
-              onClick={() => setActiveTab(tab.id)}
-              className={`px-3 py-1.5 rounded-md text-xs font-medium flex items-center gap-1.5 transition-colors ${
-                active
-                  ? 'bg-[#1E2433] text-cyan-300 shadow-sm border border-[#2E384D]'
-                  : 'text-slate-400 hover:text-slate-200 hover:bg-[#161B26] border border-transparent'
-              }`}
-            >
-              {tab.icon}
-              <span>{tab.label}</span>
-              {tab.badge !== undefined && (
+            <React.Fragment key={step.id}>
+              <button
+                onClick={() => setActiveTab(step.id)}
+                className={`px-2.5 py-1 rounded-md text-xs font-medium flex items-center gap-1.5 transition-colors ${
+                  active
+                    ? 'bg-[var(--bg-card)] text-[var(--fg)] border border-[var(--border-strong)] shadow-xs'
+                    : 'text-[var(--fg-muted)] hover:text-[var(--fg)] hover:bg-[var(--bg-hover)] border border-transparent'
+                }`}
+              >
                 <span
-                  className={`text-[10px] px-1.5 py-0.2 rounded-full ${
-                    active ? 'bg-cyan-500/20 text-cyan-200' : 'bg-slate-700/60 text-slate-300'
+                  className={`w-4 h-4 rounded-full text-[10px] font-bold flex items-center justify-center ${
+                    active
+                      ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                      : step.done
+                        ? 'bg-[var(--success-bg)] text-[var(--success-fg)] border border-[var(--success-border)]'
+                        : 'bg-[var(--bg-surface)] text-[var(--fg-muted)]'
                   }`}
                 >
-                  {tab.badge}
+                  {step.done && !active ? <Check className="w-2.5 h-2.5" /> : step.num}
                 </span>
-              )}
-            </button>
+                <span>{step.label}</span>
+                {step.badge !== undefined && (
+                  <span className="text-[10px] px-1 rounded bg-[var(--accent-soft)] text-[var(--accent-text)] tabular-nums">
+                    {step.badge}
+                  </span>
+                )}
+              </button>
+              {i < steps.length - 1 && <span className="text-[var(--fg-muted)] opacity-50 text-[10px] px-0.5">›</span>}
+            </React.Fragment>
           );
         })}
       </nav>
 
-      {/* Right: Actions */}
+      {/* Right: Theme Slider + Workspace Folder + Actions */}
       <div className="flex items-center gap-1.5">
-        <div className="flex items-center border-r border-[#252B38] pr-1.5 mr-0.5 gap-0.5">
+        {/* Light / Dark Mode Slider */}
+        <button
+          type="button"
+          role="switch"
+          aria-checked={isDark}
+          aria-label="Toggle dark mode"
+          title={isDark ? 'Switch to Light Mode (Image Studio look)' : 'Switch to Dark Mode'}
+          onClick={toggleTheme}
+          className="relative h-7 w-[54px] rounded-full bg-[var(--bg-panel-bar)] border border-[var(--border-strong)] p-0.5 flex items-center justify-between transition-colors cursor-pointer shrink-0"
+        >
+          <Sun className={`w-3.5 h-3.5 ml-1 z-10 transition-colors ${!isDark ? 'text-amber-600' : 'text-[var(--fg-muted)] opacity-60'}`} />
+          <Moon className={`w-3.5 h-3.5 mr-1 z-10 transition-colors ${isDark ? 'text-sky-300' : 'text-[var(--fg-muted)] opacity-55'}`} />
+          <span
+            className={`absolute top-[2px] left-[2px] w-[22px] h-[22px] rounded-full bg-[var(--bg-card)] border border-[var(--border-strong)] shadow-sm transition-transform duration-200 ${
+              isDark ? 'translate-x-[26px]' : 'translate-x-0'
+            }`}
+          />
+        </button>
+
+        <button
+          onClick={() => {
+            if (workspaceDirPath && localFsAvailable && workspaceDirPath.startsWith('/')) {
+              void revealPathInFinder(workspaceDirPath);
+            } else {
+              void chooseWorkspaceFolder();
+            }
+          }}
+          title={
+            workspaceDirPath
+              ? `Output folder: ${workspaceDirPath} (click to reveal in Finder)`
+              : 'Choose output folder on disk'
+          }
+          className="hidden xl:flex items-center gap-1.5 px-2 py-1 rounded text-[11px] bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-[var(--fg-secondary)] max-w-[155px]"
+        >
+          <Folder className={`w-3.5 h-3.5 shrink-0 ${workspaceDirPath ? 'text-[var(--folder-fg)]' : 'text-[var(--fg-muted)]'}`} />
+          <span className="truncate">{folderShort || 'Set Output Folder'}</span>
+        </button>
+
+        <div className="flex items-center border-r border-[var(--border)] pr-1 mr-0.5 gap-0.5">
           <button
             onClick={undo}
             disabled={pastLen === 0}
-            title="Undo (Ctrl/Cmd+Z)"
-            className="p-1.5 rounded text-slate-400 hover:text-slate-100 hover:bg-[#1E2433] disabled:opacity-30 disabled:pointer-events-none"
+            title="Undo (Cmd/Ctrl+Z)"
+            className="p-1.5 rounded text-[var(--fg-muted)] hover:text-[var(--fg)] hover:bg-[var(--bg-hover)] disabled:opacity-30"
           >
             <Undo2 className="w-3.5 h-3.5" />
           </button>
           <button
             onClick={redo}
             disabled={futureLen === 0}
-            title="Redo (Ctrl/Cmd+Shift+Z)"
-            className="p-1.5 rounded text-slate-400 hover:text-slate-100 hover:bg-[#1E2433] disabled:opacity-30 disabled:pointer-events-none"
+            title="Redo (Cmd/Ctrl+Shift+Z)"
+            className="p-1.5 rounded text-[var(--fg-muted)] hover:text-[var(--fg)] hover:bg-[var(--bg-hover)] disabled:opacity-30"
           >
             <Redo2 className="w-3.5 h-3.5" />
           </button>
@@ -121,7 +199,7 @@ export const TopBar: React.FC = () => {
           ref={fileInputRef}
           type="file"
           multiple
-          accept=".zip,.tif,.tiff,.png,.jpg,.jpeg,.webp"
+          accept=".zip,.tif,.tiff,.png,.jpg,.jpeg,.webp,.xlsx,.csv"
           className="hidden"
           onChange={(e) => {
             if (e.target.files) void importFiles(e.target.files);
@@ -129,11 +207,11 @@ export const TopBar: React.FC = () => {
           }}
         />
         <button
-          onClick={() => fileInputRef.current?.click()}
-          className="px-2.5 py-1.5 rounded-md text-xs font-medium text-slate-200 bg-[#1C2130] hover:bg-[#252C3E] border border-[#2D3548] flex items-center gap-1.5 transition-colors"
+          onClick={() => void handleImportClick()}
+          className="px-2.5 py-1.5 rounded text-xs font-medium text-[var(--fg)] bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] flex items-center gap-1.5"
         >
-          <Upload className="w-3.5 h-3.5 text-cyan-400" />
-          <span>Import Blot</span>
+          <Upload className="w-3.5 h-3.5 text-[var(--accent-text)]" />
+          <span>Import</span>
         </button>
 
         <input
@@ -149,27 +227,19 @@ export const TopBar: React.FC = () => {
         />
         <button
           onClick={() => bundleInputRef.current?.click()}
-          title="Open WBStudio project (.wbs.zip)"
-          className="p-1.5 rounded-md text-slate-300 bg-[#1C2130] hover:bg-[#252C3E] border border-[#2D3548]"
+          title="Open saved project bundle (.wbs.zip)"
+          className="p-1.5 rounded text-[var(--fg-secondary)] bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)]"
         >
           <FolderOpen className="w-3.5 h-3.5" />
-        </button>
-        <button
-          onClick={() => void handleSaveBundle()}
-          disabled={blots.length === 0}
-          title="Save portable project bundle (.wbs.zip)"
-          className="p-1.5 rounded-md text-slate-300 bg-[#1C2130] hover:bg-[#252C3E] border border-[#2D3548] disabled:opacity-40"
-        >
-          <Save className="w-3.5 h-3.5" />
         </button>
 
         <button
           onClick={() => setExportModalOpen(true)}
           disabled={strips.length === 0}
-          className="ml-1 px-3 py-1.5 rounded-md text-xs font-semibold text-[#0B0E14] bg-cyan-400 hover:bg-cyan-300 disabled:opacity-40 disabled:pointer-events-none flex items-center gap-1.5 shadow-sm transition-colors"
+          className="px-2.5 py-1.5 rounded text-xs font-semibold text-[var(--accent-fg)] bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-40 flex items-center gap-1.5"
         >
           <Download className="w-3.5 h-3.5" />
-          <span>Export</span>
+          <span>Quick Export</span>
         </button>
       </div>
     </header>

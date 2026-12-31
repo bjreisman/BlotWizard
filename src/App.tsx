@@ -4,7 +4,8 @@ import { BlotEditorCanvas } from './components/BlotEditorCanvas';
 import { BlotSidebar } from './components/BlotSidebar';
 import { ExportModal } from './components/ExportModal';
 import { FigureComposer } from './components/FigureComposer';
-import { NotebookView } from './components/NotebookView';
+import { ImportSetupView } from './components/ImportSetupView';
+import { NotebookAndExportView } from './components/NotebookAndExportView';
 import { StripInspector } from './components/StripInspector';
 import { TopBar } from './components/TopBar';
 import { useProjectStore } from './store/useProjectStore';
@@ -15,10 +16,14 @@ export const App: React.FC = () => {
   const clearError = useProjectStore((s) => s.clearError);
   const toastMessage = useProjectStore((s) => s.toastMessage);
   const isImporting = useProjectStore((s) => s.isImporting);
+  const initLocalEnv = useProjectStore((s) => s.initLocalEnv);
   const undo = useProjectStore((s) => s.undo);
   const redo = useProjectStore((s) => s.redo);
 
-  // Global keyboard shortcuts (Cmd/Ctrl+Z undo/redo, arrow keys to nudge crop)
+  useEffect(() => {
+    void initLocalEnv();
+  }, [initLocalEnv]);
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -59,28 +64,29 @@ export const App: React.FC = () => {
   }, [undo, redo]);
 
   return (
-    <div className="h-screen w-screen flex flex-col bg-[#0F1117] text-slate-100 overflow-hidden">
+    <div className="h-screen w-screen flex flex-col bg-[var(--bg-app)] text-[var(--fg)] overflow-hidden transition-colors duration-150">
       <TopBar />
 
       {importError && (
-        <div className="bg-rose-500/15 border-b border-rose-500/40 px-4 py-2 flex items-center justify-between text-xs text-rose-200">
+        <div className="bg-[var(--danger-bg)] border-b border-[var(--danger-border)] px-4 py-2 flex items-center justify-between text-xs text-[var(--danger-fg)]">
           <div className="flex items-center gap-2">
-            <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+            <AlertCircle className="w-4 h-4 shrink-0" />
             <span>{importError}</span>
           </div>
-          <button onClick={clearError} className="p-0.5 hover:text-white">
+          <button onClick={clearError} className="p-0.5 hover:opacity-75">
             <X className="w-3.5 h-3.5" />
           </button>
         </div>
       )}
 
       {isImporting && (
-        <div className="bg-cyan-500/10 border-b border-cyan-500/30 px-4 py-1.5 text-xs text-cyan-200 text-center">
+        <div className="bg-[var(--accent-soft)] border-b border-[var(--accent-border)] px-4 py-1.5 text-xs text-[var(--accent-text)] text-center">
           Decoding raw blot data…
         </div>
       )}
 
       <div className="flex-1 flex min-h-0 overflow-hidden">
+        {activeTab === 'import' && <ImportSetupView />}
         {activeTab === 'blots' && (
           <>
             <BlotSidebar />
@@ -89,13 +95,13 @@ export const App: React.FC = () => {
           </>
         )}
         {activeTab === 'figure' && <FigureComposer />}
-        {activeTab === 'notebook' && <NotebookView />}
+        {activeTab === 'export' && <NotebookAndExportView />}
       </div>
 
       <ExportModal />
 
       {toastMessage && (
-        <div className="fixed bottom-4 right-4 z-50 bg-[#1B2230] border border-cyan-500/40 text-slate-100 text-xs px-3.5 py-2 rounded-lg shadow-xl">
+        <div className="fixed bottom-4 right-4 z-50 bg-[var(--bg-card)] border border-[var(--accent-border)] text-[var(--fg)] text-xs px-3.5 py-2 rounded-lg shadow-xl">
           {toastMessage}
         </div>
       )}

@@ -1,31 +1,23 @@
 # WBStudio
 
-**WBStudio** is a local-first, reproducible Western blot figure builder for turning raw **LI-COR Odyssey** scans (and standard TIFF/PNG blots) into publication-grade, non-destructively clipped vector PDF figures — with full provenance tracking, cross-channel molecular weight ladder alignment, and built-in journal source-data supplement generation.
+**WBStudio** is a local-first, reproducible Western blot figure builder inspired by **LI-COR Image Studio** — designed to turn raw **LI-COR Odyssey** scans (and standard TIFF/PNG blots) into publication-grade, non-destructively clipped vector PDF figures with full provenance tracking, dual-channel Red/Green support, physical output folders, and `plater`-style Excel metadata templates.
 
-Everything runs **100% locally in your browser** (no servers, no uploads, zero-install via GitHub Pages) or as an optional **Electron desktop app**.
+Everything runs **100% locally** — either via the one-click macOS launcher (`Launch WBStudio.command`, with native folder picking & Finder reveal) or zero-install in any browser via GitHub Pages.
 
 ---
 
-## Features
+## 4-Step Guided Workflow
 
-- **Native LI-COR Odyssey Support (`.zip`)**: Directly decodes tiled IEEE `float16` 700 nm / 800 nm TIFFs and `*_acq.txt` metadata (`InstrumentModel`, `InstrumentName`, `AcqResolution`, `TimeStamp`, `Remarks`, saved `ChannelSettings`). Automatically flags low-resolution `preview` scans.
-- **Cross-Channel Ladder Reference Overlay**: Overlay your 700 nm MW ladder directly onto your 800 nm target blot (tinted red/cyan/magenta/green with adjustable opacity and independent contrast) to place journal-accurate kDa markers effortlessly.
-- **Non-Destructive Blot Processing**:
-  - Pan/zoom viewport with interactive **Crop Mask**, **Horizon Leveling Tool** (click-drag along a tilted band to auto-straighten), and **Click-to-Place MW Markers** (with Bio-Rad Dual Color, LI-COR Chameleon Duo, PageRuler Plus, and custom kDa presets).
-  - Live log-scaled intensity **Histogram** with numeric Min / Max / Gamma sliders, Auto Levels, LI-COR Default reset, saturation warning highlight, and a **Linear (Journal Compliant)** vs **Non-Linear γ** indicator.
-  - One-click **Duplicate crop & markers to other channel** for multi-protein membranes.
-- **Publication Figure Composer**:
-  - True-to-print live artboard driven by a single deterministic layout engine shared with the PDF and raster exporters.
-  - Paste lane labels from Excel/notebooks (`tab`, `comma`, or newline), mark blank **spacer / ladder gaps**, style individual lanes (**color**, **bold**, **italic**), rotate lane labels (`0°`, `-45°`, `-60°`, `-90°`), and add multi-tier top/bottom **group brackets**.
-  - **Show Clipping Overflow** toggle to preview the uncropped raw blots hidden behind each mask.
-- **Lab Notebook & Auditability**:
-  - Record notebook page ID, date, cell lines, treatments, lysis buffer, protein load, gel/membrane/transfer conditions, Markdown notes, and a structured **Antibody & Probing Registry**.
-  - Automatic read-only provenance table with **SHA-256** checksums computed from the unmodified raw scan bytes.
-- **Non-Vendor-Locked Exports**:
-  1. **Layered Vector PDF** — embeds full uncropped rotated blot images inside native PDF vector clipping masks (`re W n`), with crisp borders, MW ticks, group bars, and editable Unicode text (bundled **Liberation Sans** TTF supporting `β`, `μ`, `°`). Opens cleanly in **Affinity Designer**, **Adobe Illustrator**, and **Inkscape**.
-  2. **Journal Source-Data & Audit Supplement PDF** — multi-page PDF with experiment metadata, antibody registry, linear-compliance provenance table, and full uncropped original blots showing red dashed crop boxes.
-  3. **High-DPI Flattened PNG / Uncompressed TIFF** (300 or 600 DPI with proper DPI resolution metadata).
-  4. **Portable Project Bundle (`.wbs.zip`)** — saves unmodified raw files, all strip settings, layout, and lab notebook notes in one shareable archive.
+1. **Import**: Load raw LI-COR `.zip` archives (tiled IEEE `float16` 700/800 nm TIFFs + `*_acq.txt`), standalone `.tif`, or `.png` scans. Choose a physical **Output Folder** (defaults alongside your loaded scan folder in local mode). Experiment metadata starts **strictly blank** — apply optional filename suggestions, type fields manually, or import a `plater`-style `.xlsx` template.
+2. **Process Strips** *(repeat per target)*: Add strips as **`700`** (Red), **`800`** (Green), or **`Dual R/G`** (`700+800` merge). Familiar LI-COR Display LUT controls (`Min`, `Max`, `K`) show stacked Red and Green histograms in Dual-Channel mode, with Red/Green, Magenta/Green (colorblind-safe), or Magenta/Cyan schemes and an optional White Background print blend. Rotate (`Level Horizon`), crop, click-to-place MW markers (with temporary 700 nm ladder peek in single-channel mode), and enter inline **Protein & Antibody** info per strip.
+3. **Compose Figure**: Order strips, paste or **import lanes & group brackets from Excel**, style lane colors/bold/italic/spacer gaps, angle labels (`0°`, `-45°`, `-60°`, `-90°`), toggle **Show Clipping Overflow**, and tune typography on a live print artboard.
+4. **Audit & Export**: One-click **Save All Files to Folder** writes directly to disk:
+   - `strips/<idx>_<name>_full.tif` — uncompressed 8-bit RGB TIFF for every strip's full rotated blot
+   - `exports/<name>.pdf` — **Layered Vector PDF** with native clipping masks (`re W n`) and editable Unicode Liberation Sans text (`β`, `μ`, `°`)
+   - `exports/<name>_linked.svg` — vector SVG with `<clipPath>` linked directly to `../strips/*.tif`
+   - `exports/<name>_SourceData_Audit.pdf` — multi-page **Journal Source-Data & Audit Supplement PDF** showing full uncropped blots with red dashed crop boxes
+   - `metadata_and_audit.xlsx` — 4-sheet Excel workbook (`Experiment`, `Lanes`, `Strips_Antibodies`, `Audit_Trail`)
+   - `audit_trail.json` & `project.wbs.json` — structured machine-readable provenance logs (including SHA-256 checksums and linear `K=1.0` compliance)
 
 ---
 
@@ -40,26 +32,24 @@ npm install
 npm run dev
 ```
 
-Open the local URL shown by Vite and drag-and-drop a LI-COR `.zip` export (or `.tif` / `.png` files) onto the window.
-
 ### Scripts
 
 | Command | Description |
 | --- | --- |
-| `npm run dev` | Start Vite development server |
+| `npm run dev` | Start Vite development server (includes local macOS folder/file picker middleware) |
 | `npm run typecheck` | Run TypeScript strict type checking |
 | `npm run test` | Run Vitest unit & integration test suite |
 | `npm run build` | Production build to `dist/` |
 | `npm run electron:dev` | Launch the optional Electron desktop wrapper |
 | `npm run electron:build` | Package desktop installers via `electron-builder` |
 
-> **Note on Electron behind corporate/institutional TLS proxies:** If `npm install` fails during Electron's binary download, install with `ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm install` for web development and GitHub Pages builds.
+> **Note on Electron behind corporate/institutional TLS proxies:** If `npm install` fails during Electron's binary download, install with `ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm install`.
 
 ---
 
 ## Deploying to GitHub Pages
 
-This repository includes `.github/workflows/pages.yml`, which automatically runs `typecheck`, `test`, `build`, and deploys `dist/` to GitHub Pages on pushes to `main`. Simply enable **Settings → Pages → Source: GitHub Actions** in your GitHub repository.
+This repository includes `.github/workflows/pages.yml`, which automatically runs `typecheck`, `test`, `build`, and deploys `dist/` to GitHub Pages on pushes to `main`. Enable **Settings → Pages → Source: GitHub Actions** in your repository settings.
 
 ---
 

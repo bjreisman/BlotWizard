@@ -11,7 +11,7 @@ import {
 import type { BlotStrip, ProjectData } from '../types/project';
 import { computeFigureLayout } from './figureLayout';
 import { type FontBytesBundle, embedFontSet, pickFont } from './fontLoader';
-import { canvasToPngBytes, renderRotatedBlotCanvas } from './imageRenderer';
+import { canvasToPngBytes, renderStripFullBlotCanvas } from './imageRenderer';
 
 export interface PdfExportOptions {
   /** 'full' embeds the entire uncropped rotated blot inside the vector clipping mask. */
@@ -91,14 +91,7 @@ export async function exportLayeredVectorPdf(
       const res = await options.renderStripPng(ps.strip, project);
       pngBytes = res.pngBytes;
     } else {
-      const ch = ps.blot.channels[ps.strip.channel];
-      const fullCanvas = renderRotatedBlotCanvas(
-        ch,
-        ps.strip.levels,
-        ps.strip.rotationDeg,
-        ps.strip.flipH,
-        ps.strip.flipV
-      );
+      const fullCanvas = renderStripFullBlotCanvas(ps.strip, ps.blot);
       pngBytes = await canvasToPngBytes(fullCanvas);
     }
 

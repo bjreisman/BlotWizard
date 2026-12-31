@@ -2,6 +2,7 @@ import React from 'react';
 import {
   ArrowDown,
   ArrowUp,
+  CheckCircle2,
   Copy,
   Eye,
   EyeOff,
@@ -9,6 +10,7 @@ import {
   Plus,
   Trash2,
 } from 'lucide-react';
+import { formatStripChannelLabel, isStripLinear } from '../types/project';
 import { useProjectStore } from '../store/useProjectStore';
 
 export const BlotSidebar: React.FC = () => {
@@ -30,6 +32,33 @@ export const BlotSidebar: React.FC = () => {
 
   const previewCount = blots.filter((b) => b.isPreview).length;
   const visibleBlots = showPreviews ? blots : blots.filter((b) => !b.isPreview);
+  const targetBlot =
+    blots.find((b) => b.id === selectedBlotId) ??
+    blots.find((b) => !b.isPreview) ??
+    blots[0] ??
+    null;
+  const targetChannels = targetBlot ? Object.keys(targetBlot.channels).sort() : [];
+  const targetIsDual = targetChannels.length >= 2;
+  const defaultChannel = targetChannels.includes('800') ? '800' : targetChannels[0] ?? 'gray';
+
+  const handleAddStrip = (channel: string, displayMode: 'single' | 'dual' = 'single') => {
+    if (!targetBlot) return;
+    const existingOnBlot = strips.filter((s) => s.blotId === targetBlot.id);
+    const ch = targetBlot.channels[channel] ?? Object.values(targetBlot.channels)[0];
+    let cropOverride;
+    if (existingOnBlot.length > 0 && ch) {
+      const h = Math.max(24, Math.round(ch.height * 0.25));
+      const yStep = Math.round(h * 0.85);
+      const y = (Math.round(ch.height * 0.15) + existingOnBlot.length * yStep) % Math.max(1, ch.height - h);
+      cropOverride = {
+        x: Math.round(ch.width * 0.05),
+        y,
+        width: Math.round(ch.width * 0.9),
+        height: h,
+      };
+    }
+    createStripFromBlot(targetBlot.id, channel, { displayMode, cropOverride });
+  };
 
   const handleDrop = (e: React.DragEvent) => {
     e.preventDefault();
@@ -42,64 +71,65 @@ export const BlotSidebar: React.FC = () => {
     <aside
       onDragOver={(e) => e.preventDefault()}
       onDrop={handleDrop}
-      className="w-72 shrink-0 bg-[#141720] border-r border-[#252B38] flex flex-col overflow-hidden"
+      className="w-72 shrink-0 bg-[var(--bg-panel)] border-r border-[var(--border)] flex flex-col overflow-hidden"
     >
-      {/* Imported Raw Blots Section */}
-      <div className="p-3 border-b border-[#252B38] flex flex-col min-h-0 max-h-[48%]">
+      {/* Source Blots */}
+      <div className="p-3 border-b border-[var(--border)] flex flex-col min-h-0 max-h-[46%]">
         <div className="flex items-center justify-between mb-2">
-          <h2 className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-            Source Blots ({visibleBlots.length})
+          <h2 className="text-[10px] font-semibold uppercase tracking-wider text-[var(--fg-muted)]">
+            Images ({visibleBlots.length}) — Add Strip
           </h2>
           {previewCount > 0 && (
             <button
               onClick={() => setShowPreviews(!showPreviews)}
-              className={`text-[10px] px-1.5 py-0.5 rounded border transition-colors ${
+              className={`text-[10px] px-1.5 py-0.5 rounded border ${
                 showPreviews
-                  ? 'border-cyan-500/40 bg-cyan-500/15 text-cyan-300'
-                  : 'border-[#2D3548] text-slate-400 hover:text-slate-200'
+                  ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                  : 'border-[var(--border)] text-[var(--fg-muted)] hover:text-[var(--fg)]'
               }`}
             >
-              {showPreviews ? 'Hide' : 'Show'} {previewCount} preview{previewCount === 1 ? '' : 's'}
+              {showPreviews ? 'Hide' : 'Show'} {previewCount} prev
             </button>
           )}
         </div>
 
         <div className="overflow-y-auto space-y-1.5 pr-1">
           {visibleBlots.length === 0 ? (
-            <div className="border border-dashed border-[#2F374A] rounded-lg p-4 text-center">
-              <FileArchive className="w-5 h-5 text-slate-500 mx-auto mb-1.5" />
-              <p className="text-xs text-slate-400">
-                Drop a LI-COR <span className="text-cyan-400 font-medium">.zip</span> archive or TIFF/PNG files here
+            <div className="border border-dashed border-[var(--border-strong)] bg-[var(--bg-card)] rounded-lg p-4 text-center">
+              <FileArchive className="w-5 h-5 text-[var(--fg-muted)] mx-auto mb-1.5" />
+              <p className="text-xs text-[var(--fg-muted)]">
+                Drop LI-COR <span className="text-[var(--code-fg)] font-semibold">.zip</span> or TIFFs here
               </p>
             </div>
           ) : (
             visibleBlots.map((blot) => {
               const selected = blot.id === selectedBlotId;
               const channels = Object.keys(blot.channels).sort();
+              const isDual = channels.length >= 2;
               return (
                 <div
                   key={blot.id}
                   onClick={() => setSelectedBlotId(blot.id)}
-                  className={`rounded-lg p-2 border cursor-pointer transition-colors ${
+                  className={`rounded-md p-2 border cursor-pointer transition-colors ${
                     selected
-                      ? 'bg-[#1B2230] border-cyan-500/50'
-                      : 'bg-[#181C26] border-[#252B38] hover:border-[#343E52]'
+                      ? 'bg-[var(--bg-card)] border-[var(--accent)] shadow-xs'
+                      : 'bg-[var(--bg-card)] border-[var(--border)] hover:border-[var(--border-strong)]'
                   }`}
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <div className="text-xs font-medium text-slate-100 truncate" title={blot.name}>
+                      <div className="text-xs font-medium text-[var(--fg)] truncate" title={blot.name}>
                         {blot.name}
                       </div>
-                      <div className="text-[10px] text-slate-400 mt-0.5 flex items-center gap-1.5 flex-wrap">
-                        <span>{blot.width}×{blot.height} px</span>
+                      <div className="text-[10px] text-[var(--fg-muted)] mt-0.5 flex items-center gap-1.5 flex-wrap">
+                        <span>{blot.width}×{blot.height}</span>
                         {blot.acquisition.resolution && (
-                          <span className="px-1 rounded bg-[#232A38] text-slate-300">
+                          <span className="px-1 rounded bg-[var(--bg-surface)] text-[var(--fg-secondary)]">
                             {blot.acquisition.resolution}
                           </span>
                         )}
                         {blot.isPreview && (
-                          <span className="px-1 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                          <span className="px-1 rounded bg-[var(--warn-bg)] text-[var(--warn-fg)] border border-[var(--warn-border)]">
                             preview
                           </span>
                         )}
@@ -111,33 +141,46 @@ export const BlotSidebar: React.FC = () => {
                         removeBlot(blot.id);
                       }}
                       title="Remove blot"
-                      className="p-0.5 rounded text-slate-500 hover:text-rose-400"
+                      className="p-0.5 rounded text-[var(--fg-muted)] hover:text-[var(--danger-fg)]"
                     >
                       <Trash2 className="w-3 h-3" />
                     </button>
                   </div>
 
-                  {/* Quick-create strip buttons per channel */}
-                  <div className="flex items-center gap-1.5 mt-2 flex-wrap">
+                  {/* LI-COR Channel Quick-Add Pills */}
+                  <div className="flex items-center gap-1 mt-2 flex-wrap">
                     {channels.map((ch) => (
                       <button
                         key={ch}
                         onClick={(e) => {
                           e.stopPropagation();
-                          createStripFromBlot(blot.id, ch);
+                          createStripFromBlot(blot.id, ch, { displayMode: 'single' });
                         }}
-                        className={`text-[10px] font-medium px-2 py-0.5 rounded flex items-center gap-1 border transition-colors ${
+                        className={`text-[10px] font-semibold px-2 py-0.5 rounded flex items-center gap-1 border transition-opacity hover:opacity-85 ${
                           ch === '700'
-                            ? 'bg-rose-500/15 text-rose-300 border-rose-500/30 hover:bg-rose-500/25'
+                            ? 'bg-[var(--ch700-bg)] text-[var(--ch700-fg)] border-[var(--ch700-border)]'
                             : ch === '800'
-                              ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30 hover:bg-emerald-500/25'
-                              : 'bg-slate-600/20 text-slate-200 border-slate-500/30 hover:bg-slate-600/35'
+                              ? 'bg-[var(--ch800-bg)] text-[var(--ch800-fg)] border-[var(--ch800-border)]'
+                              : 'bg-[var(--bg-surface)] text-[var(--fg-secondary)] border-[var(--border)]'
                         }`}
                       >
                         <Plus className="w-2.5 h-2.5" />
-                        <span>{ch === 'gray' ? 'Strip' : `${ch} nm`}</span>
+                        <span>{ch === 'gray' ? 'Strip' : ch}</span>
                       </button>
                     ))}
+                    {isDual && (
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          createStripFromBlot(blot.id, '800', { displayMode: 'dual' });
+                        }}
+                        className="text-[10px] font-semibold px-2 py-0.5 rounded flex items-center gap-1 border bg-[var(--warn-bg)] text-[var(--warn-fg)] border-[var(--warn-border)] hover:opacity-85"
+                        title="Create dual-channel Red/Green strip"
+                      >
+                        <Plus className="w-2.5 h-2.5" />
+                        <span>Dual R/G</span>
+                      </button>
+                    )}
                   </div>
                 </div>
               );
@@ -146,98 +189,140 @@ export const BlotSidebar: React.FC = () => {
         </div>
       </div>
 
-      {/* Created Strips Section */}
+      {/* Dedicated + New Strip Action Bar */}
+      <div className="p-2.5 bg-[var(--bg-panel-bar)] border-b border-[var(--border)] space-y-1.5 shrink-0">
+        <button
+          onClick={() => handleAddStrip(defaultChannel, 'single')}
+          disabled={!targetBlot}
+          className="w-full py-2 px-3 rounded-md bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-40 disabled:pointer-events-none text-[var(--accent-fg)] text-xs font-semibold flex items-center justify-center gap-1.5 shadow-xs transition-colors"
+        >
+          <Plus className="w-4 h-4 stroke-[2.5]" />
+          <span>New Strip</span>
+        </button>
+
+        {targetBlot ? (
+          <div className="space-y-1">
+            <div className="text-[10px] text-[var(--fg-muted)] truncate text-center" title={targetBlot.name}>
+              From: <span className="font-medium text-[var(--fg-secondary)]">{targetBlot.name}</span>
+            </div>
+            <div className="flex items-center justify-center gap-1 flex-wrap">
+              {targetChannels.map((ch) => (
+                <button
+                  key={ch}
+                  onClick={() => handleAddStrip(ch, 'single')}
+                  className={`text-[10px] font-semibold px-2 py-0.5 rounded flex items-center gap-0.5 border transition-opacity hover:opacity-85 ${
+                    ch === '700'
+                      ? 'bg-[var(--ch700-bg)] text-[var(--ch700-fg)] border-[var(--ch700-border)]'
+                      : ch === '800'
+                        ? 'bg-[var(--ch800-bg)] text-[var(--ch800-fg)] border-[var(--ch800-border)]'
+                        : 'bg-[var(--bg-card)] text-[var(--fg-secondary)] border-[var(--border)]'
+                  }`}
+                >
+                  <Plus className="w-2.5 h-2.5" />
+                  <span>{ch === 'gray' ? 'Strip' : `${ch} nm`}</span>
+                </button>
+              ))}
+              {targetIsDual && (
+                <button
+                  onClick={() => handleAddStrip('800', 'dual')}
+                  className="text-[10px] font-semibold px-2 py-0.5 rounded flex items-center gap-0.5 border bg-[var(--warn-bg)] text-[var(--warn-fg)] border-[var(--warn-border)] hover:opacity-85"
+                >
+                  <Plus className="w-2.5 h-2.5" />
+                  <span>Dual R/G</span>
+                </button>
+              )}
+            </div>
+          </div>
+        ) : (
+          <div className="text-[10px] text-[var(--fg-muted)] text-center">
+            Import a blot image first
+          </div>
+        )}
+      </div>
+
+      {/* Created Strips Checklist */}
       <div className="p-3 flex-1 flex flex-col min-h-0">
         <div className="flex items-center justify-between mb-2">
-          <h2 className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-            Protein Strips ({strips.length})
+          <h2 className="text-[10px] font-semibold uppercase tracking-wider text-[var(--fg-muted)]">
+            Strips ({strips.length}) — Repeat Per Target
           </h2>
         </div>
 
         <div className="overflow-y-auto space-y-1.5 pr-1 flex-1">
           {strips.length === 0 ? (
-            <p className="text-xs text-slate-500 py-4 text-center">
-              Click a channel pill above to add a protein strip.
+            <p className="text-xs text-[var(--fg-muted)] py-4 text-center">
+              Click <strong className="text-[var(--accent-text)]">+ New Strip</strong> above to add your first protein strip.
             </p>
           ) : (
             strips.map((strip, idx) => {
               const selected = strip.id === selectedStripId;
-              const isLinear = Math.abs(strip.levels.gamma - 1) < 0.01;
+              const linear = isStripLinear(strip);
+              const hasTarget = Boolean(strip.antibody.target.trim() || (strip.name && !/^Strip \d+$/.test(strip.name)));
+              const hasAb = Boolean(strip.antibody.primaryVendor.trim() || strip.antibody.primaryCatalog.trim());
+              const hasMw = strip.mwMarkers.length > 0;
               return (
                 <div
                   key={strip.id}
                   onClick={() => setSelectedStripId(strip.id)}
-                  className={`rounded-lg p-2 border cursor-pointer transition-colors ${
+                  className={`rounded-md p-2 border cursor-pointer transition-colors ${
                     selected
-                      ? 'bg-[#1D2535] border-cyan-400/60 shadow-sm shadow-cyan-500/10'
-                      : 'bg-[#181C26] border-[#252B38] hover:border-[#343E52]'
+                      ? 'bg-[var(--bg-card)] border-[var(--accent)] ring-1 ring-[var(--accent-border)] shadow-xs'
+                      : 'bg-[var(--bg-card)] border-[var(--border)] hover:border-[var(--border-strong)]'
                   }`}
                 >
                   <div className="flex items-center justify-between gap-1.5">
                     <div className="flex items-center gap-1.5 min-w-0">
-                      <span
-                        className={`w-2 h-2 rounded-full shrink-0 ${
-                          strip.channel === '700'
-                            ? 'bg-rose-400'
-                            : strip.channel === '800'
-                              ? 'bg-emerald-400'
-                              : 'bg-slate-400'
-                        }`}
-                      />
-                      <span className="text-xs font-medium text-slate-100 truncate">
-                        {strip.name}
-                      </span>
+                      {strip.displayMode === 'dual' ? (
+                        <span className="flex -space-x-1 shrink-0">
+                          <span className="w-2 h-2 rounded-full bg-rose-500 ring-1 ring-[var(--bg-card)]" />
+                          <span className="w-2 h-2 rounded-full bg-emerald-500 ring-1 ring-[var(--bg-card)]" />
+                        </span>
+                      ) : (
+                        <span
+                          className={`w-2 h-2 rounded-full shrink-0 ${
+                            strip.channel === '700'
+                              ? 'bg-rose-500'
+                              : strip.channel === '800'
+                                ? 'bg-emerald-500'
+                                : 'bg-slate-400'
+                          }`}
+                        />
+                      )}
+                      <span className="text-xs font-medium text-[var(--fg)] truncate">{strip.name}</span>
                     </div>
-                    <span className="text-[10px] text-slate-400 shrink-0">
-                      {strip.channel === 'gray' ? 'gray' : `${strip.channel}`}
+                    <span className="text-[9.5px] text-[var(--fg-muted)] shrink-0 truncate max-w-[78px]">
+                      {strip.displayMode === 'dual' ? 'Dual' : formatStripChannelLabel(strip)}
                     </span>
                   </div>
 
                   <div className="flex items-center justify-between mt-1.5">
-                    <div className="flex items-center gap-1 text-[10px] text-slate-400">
-                      <span>{strip.mwMarkers.length} MW</span>
-                      <span>·</span>
-                      <span className={isLinear ? 'text-emerald-400' : 'text-amber-400'}>
-                        {isLinear ? 'linear' : `γ=${strip.levels.gamma.toFixed(2)}`}
+                    <div className="flex items-center gap-1 text-[9.5px]">
+                      <span className={`px-1 rounded ${hasTarget ? 'bg-[var(--success-bg)] text-[var(--success-fg)]' : 'bg-[var(--bg-surface)] text-[var(--fg-muted)]'}`}>
+                        Name
                       </span>
+                      <span className={`px-1 rounded ${hasMw ? 'bg-[var(--warn-bg)] text-[var(--warn-fg)]' : 'bg-[var(--bg-surface)] text-[var(--fg-muted)]'}`}>
+                        MW {strip.mwMarkers.length}
+                      </span>
+                      <span className={`px-1 rounded ${hasAb ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]' : 'bg-[var(--bg-surface)] text-[var(--fg-muted)]'}`}>
+                        Ab
+                      </span>
+                      {linear && <CheckCircle2 className="w-2.5 h-2.5 text-[var(--success-fg)]" />}
                     </div>
 
                     <div className="flex items-center gap-0.5" onClick={(e) => e.stopPropagation()}>
-                      <button
-                        onClick={() => moveStrip(strip.id, -1)}
-                        disabled={idx === 0}
-                        title="Move up"
-                        className="p-0.5 rounded text-slate-400 hover:text-slate-100 disabled:opacity-25"
-                      >
+                      <button onClick={() => moveStrip(strip.id, -1)} disabled={idx === 0} title="Move up" className="p-0.5 rounded text-[var(--fg-muted)] hover:text-[var(--fg)] disabled:opacity-25">
                         <ArrowUp className="w-3 h-3" />
                       </button>
-                      <button
-                        onClick={() => moveStrip(strip.id, 1)}
-                        disabled={idx === strips.length - 1}
-                        title="Move down"
-                        className="p-0.5 rounded text-slate-400 hover:text-slate-100 disabled:opacity-25"
-                      >
+                      <button onClick={() => moveStrip(strip.id, 1)} disabled={idx === strips.length - 1} title="Move down" className="p-0.5 rounded text-[var(--fg-muted)] hover:text-[var(--fg)] disabled:opacity-25">
                         <ArrowDown className="w-3 h-3" />
                       </button>
-                      <button
-                        onClick={() => duplicateStrip(strip.id)}
-                        title="Duplicate strip"
-                        className="p-0.5 rounded text-slate-400 hover:text-cyan-300"
-                      >
+                      <button onClick={() => duplicateStrip(strip.id)} title="Duplicate strip" className="p-0.5 rounded text-[var(--fg-muted)] hover:text-[var(--accent-text)]">
                         <Copy className="w-3 h-3" />
                       </button>
-                      <button
-                        onClick={() => updateStrip(strip.id, { visibleInFigure: !strip.visibleInFigure })}
-                        title={strip.visibleInFigure ? 'Hide from figure' : 'Show in figure'}
-                        className="p-0.5 rounded text-slate-400 hover:text-slate-100"
-                      >
-                        {strip.visibleInFigure ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3 text-slate-600" />}
+                      <button onClick={() => updateStrip(strip.id, { visibleInFigure: !strip.visibleInFigure })} title={strip.visibleInFigure ? 'Hide from figure' : 'Show in figure'} className="p-0.5 rounded text-[var(--fg-muted)] hover:text-[var(--fg)]">
+                        {strip.visibleInFigure ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3 opacity-45" />}
                       </button>
-                      <button
-                        onClick={() => removeStrip(strip.id)}
-                        title="Delete strip"
-                        className="p-0.5 rounded text-slate-400 hover:text-rose-400"
-                      >
+                      <button onClick={() => removeStrip(strip.id)} title="Delete strip" className="p-0.5 rounded text-[var(--fg-muted)] hover:text-[var(--danger-fg)]">
                         <Trash2 className="w-3 h-3" />
                       </button>
                     </div>
