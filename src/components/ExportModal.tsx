@@ -96,7 +96,7 @@ export const ExportModal: React.FC = () => {
 
             <button disabled={Boolean(busy)} onClick={() => void runExport('xlsx', async () => { const bytes = exportAuditExcelBytes(getProjectData(), linkedTiffPaths); triggerDownload(bytes, `${baseName}_Audit.xlsx`, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'); showToast('Exported 4-sheet Excel workbook'); })} className="p-3 rounded-xl bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-left flex items-center gap-2.5">
               <FileSpreadsheet className="w-4 h-4 text-[var(--sheet-fg)] shrink-0" />
-              <div><div className="text-xs font-semibold text-[var(--fg)]">Excel Audit (.xlsx)</div><div className="text-[10px] text-[var(--fg-muted)]">Plater-style + trail</div></div>
+              <div><div className="text-xs font-semibold text-[var(--fg)]">Excel Audit (.xlsx)</div><div className="text-[10px] text-[var(--fg-muted)]">Metadata + audit trail</div></div>
             </button>
 
             <button disabled={Boolean(busy)} onClick={() => void runExport('bundle', async () => { const bytes = await saveBundle(); triggerDownload(bytes, `${baseName}.bwz.zip`, 'application/zip'); showToast('Saved portable .bwz.zip bundle'); })} className="p-3 rounded-xl bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-left flex items-center gap-2.5">

@@ -12,7 +12,7 @@ import {
   importExcelMetadataBytes,
 } from '../excelMetadata';
 
-describe('Plater-style Excel metadata template, import, and audit workbook', () => {
+describe('Excel metadata template, import, and audit workbook', () => {
   it('generates a clean blank template with Experiment, Lanes, and Strips_Antibodies sheets', () => {
     const bytes = generateExcelTemplateBytes();
     const wb = XLSX.read(bytes, { type: 'array' });

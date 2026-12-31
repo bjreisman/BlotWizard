@@ -90,7 +90,7 @@ function buildContiguousGroups(
 }
 
 /**
- * Generates a tidy, machine-readable Excel template inspired by `plater`.
+ * Generates a structured, human-readable Excel metadata template.
  * Leaves values blank unless populated from the current project.
  */
 export function generateExcelTemplateBytes(project?: ProjectData): Uint8Array {
@@ -105,7 +105,7 @@ export function generateExcelTemplateBytes(project?: ProjectData): Uint8Array {
   wsExp['!cols'] = [{ wch: 22 }, { wch: 36 }, { wch: 42 }];
   XLSX.utils.book_append_sheet(wb, wsExp, 'Experiment');
 
-  // Sheet 2: Lanes (plater-style tidy lane layout with automatic group brackets!)
+  // Sheet 2: Lanes (structured lane layout with automatic group brackets)
   const laneRows: (string | number | boolean)[][] = [
     ['Lane_Index', 'Sample_Label', 'Is_Spacer', 'Top_Group', 'Bottom_Group', 'Color', 'Bold', 'Italic'],
   ];
@@ -312,7 +312,7 @@ export function exportAuditExcelBytes(
 }
 
 /**
- * Parses a plater-style `.xlsx` or `.csv` workbook back into structured BlotWizard metadata,
+ * Parses a structured `.xlsx` or `.csv` metadata workbook back into structured BlotWizard metadata,
  * lanes, auto-derived contiguous group brackets, and strip antibody records.
  */
 export function importExcelMetadataBytes(bytes: Uint8Array): ImportedExcelMetadata {

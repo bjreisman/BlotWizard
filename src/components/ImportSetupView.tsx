@@ -217,7 +217,7 @@ export const ImportSetupView: React.FC = () => {
               <div>
                 <h2 className="text-sm font-semibold text-[var(--fg)]">Experiment Metadata</h2>
                 <p className="text-[11px] text-[var(--fg-muted)]">
-                  Optional — enter key details now, fill per strip later, or import a <span className="text-[var(--sheet-fg)] font-medium">plater</span>-style Excel layout sheet.
+                  Optional — enter key details now, fill per strip later, or import a <span className="text-[var(--sheet-fg)] font-medium">structured Excel</span> layout sheet.
                 </p>
               </div>
             </div>

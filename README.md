@@ -1,6 +1,6 @@
 # BlotWizard
 
-**BlotWizard** is a local-first, reproducible Western blot figure builder inspired by **AstroWizard** — designed to turn raw **LI-COR Odyssey** scans (and standard TIFF/PNG blots) into publication-grade, non-destructively clipped vector PDF figures with full provenance tracking, dual-channel Red/Green support, physical output folders, and `plater`-style Excel metadata templates.
+**BlotWizard** is a local-first, reproducible Western blot figure builder inspired by **AstroWizard** — designed to turn raw **LI-COR Odyssey** scans (and standard TIFF/PNG blots) into publication-grade, non-destructively clipped vector PDF figures with full provenance tracking, dual-channel Red/Green support, physical output folders, and structured Excel metadata templates.
 
 Everything runs **100% locally** — either via the one-click macOS launcher (`Launch BlotWizard.command`, with native folder picking & Finder reveal) or zero-install in any browser via GitHub Pages.
 
@@ -8,7 +8,7 @@ Everything runs **100% locally** — either via the one-click macOS launcher (`L
 
 ## 4-Step Guided Workflow
 
-1. **Import**: Load raw LI-COR `.zip` archives (tiled IEEE `float16` 700/800 nm TIFFs + `*_acq.txt`), standalone `.tif`, or `.png` scans. Choose a physical **Output Folder** (defaults alongside your loaded scan folder in local mode). Optionally enter experiment metadata, apply filename suggestions, or import a `plater`-style `.xlsx` template.
+1. **Import**: Load raw LI-COR `.zip` archives (tiled IEEE `float16` 700/800 nm TIFFs + `*_acq.txt`), standalone `.tif`, or `.png` scans. Choose a physical **Output Folder** (defaults alongside your loaded scan folder in local mode). Optionally enter experiment metadata, apply filename suggestions, or import a structured `.xlsx` metadata template.
 2. **Process Strips** *(repeat per target)*: Add strips as **`700`** (Red), **`800`** (Green), or **`Dual R/G`** (`700+800` merge). Familiar LI-COR Display LUT controls (`Min`, `Max`, `K`) show stacked Red and Green histograms in Dual-Channel mode, with Red/Green, Magenta/Green (colorblind-safe), or Magenta/Cyan schemes and an optional White Background print blend. Rotate (`Level Horizon`), crop, click-to-place MW markers (with temporary 700 nm ladder peek in single-channel mode), and enter inline **Protein & Antibody** info per strip with quick-pick suggestions for common lab workflows (`iBlot3`, `BroadRange`, `Intercept TBS`, `LiCor 800 CW` and `Invitrogen AlexaFluor 680+` at `1:20000`).
 3. **Compose Figure**: Order strips, paste or **import lanes & group brackets from Excel**, style lane colors/bold/italic/spacer gaps, angle labels (`0°`, `-45°`, `-60°`, `-90°`), toggle **Show Clipping Overflow**, and tune typography on a live print artboard.
 4. **Audit & Export**: One-click **Save All Files to Folder** writes directly to disk:
@@ -55,9 +55,11 @@ This repository includes `.github/workflows/pages.yml`, which automatically runs
 
 ## About & Credits
 
-BlotWizard was created to remove the manual, error-prone gap between raw LI-COR Odyssey scans and final publication figures — uniting raw `float16` image decoding, linear level adjustment, non-destructive vector clipping masks, linked TIFFs, and full SHA-256 reproducibility logs in a single local-first workflow.
+This software was inspired by the astrophotography app AstroWizard, which simplifies complex image processing into a guided step-by-step workflow. BlotWizard brings the same reproducibility and ease of use to Western blot figures. It combines raw LI-COR Odyssey `float16` channel decoding, linear (`K = 1.0`) level adjustments, non-destructive vector clipping masks, linked uncompressed TIFFs, uncropped source-data supplements, and structured, human-readable metadata with SHA-256 audit trails in a single local-first workflow.
 
-- **Creator:** Benjamin Reisman, MD PhD — Oncology Fellow
+BlotWizard was built for my personal workflow and is free to use under the MIT License. The source code is available on [GitHub](https://github.com/bjreisman/BlotWizard) and is provided "AS IS", without warranty of any kind. Users are solely responsible for verifying the accuracy, scientific integrity, and journal compliance of all exported figures and source data. If you find a bug or have suggestions, please [open an issue on GitHub](https://github.com/bjreisman/BlotWizard/issues).
+
+- **Creator:** Benjamin Reisman, MD PhD
 - **Built with:** Gemini Neon
 
 ## License

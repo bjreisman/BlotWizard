@@ -340,7 +340,7 @@ export const FigureComposer: React.FC = () => {
 
                 {groups.length === 0 ? (
                   <p className="text-xs text-[var(--fg-muted)] text-center py-4">
-                    Group brackets span multiple lanes — add manually or import via the plater-style Excel template.
+                    Group brackets span multiple lanes — add manually or import via the Excel metadata template.
                   </p>
                 ) : (
                   groups.map((g) => (

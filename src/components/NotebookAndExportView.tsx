@@ -244,7 +244,7 @@ export const NotebookAndExportView: React.FC = () => {
             <div>
               <h2 className="text-sm font-semibold text-[var(--fg)]">Experiment Metadata</h2>
               <p className="text-xs text-[var(--fg-muted)] mt-0.5">
-                Fill manually, pick a standard workflow preset, or use a <span className="text-[var(--sheet-fg)] font-medium">plater</span>-style Excel workbook for reproducible machine-readable metadata.
+                Fill manually, pick a standard workflow preset, or use a <span className="text-[var(--sheet-fg)] font-medium">structured Excel</span> workbook for reproducible, human-readable metadata.
               </p>
             </div>
             <div className="flex items-center gap-1.5">

@@ -28,11 +28,11 @@ export const AboutModal: React.FC = () => {
       aria-labelledby="about-blotwizard-title"
     >
       <div
-        className="w-full max-w-lg bg-[var(--bg-card)] border border-[var(--border-strong)] rounded-2xl shadow-2xl overflow-hidden"
+        className="w-full max-w-lg max-h-[90vh] flex flex-col bg-[var(--bg-card)] border border-[var(--border-strong)] rounded-2xl shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Brand Header */}
-        <div className="px-5 py-4 border-b border-[var(--border)] bg-[var(--bg-panel)] flex items-start justify-between gap-3">
+        <div className="px-5 py-4 border-b border-[var(--border)] bg-[var(--bg-panel)] flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <BlotWizardLogo size={44} variant="squircle" theme={theme} className="shrink-0 drop-shadow-xs" />
             <div className="min-w-0">
@@ -44,9 +44,6 @@ export const AboutModal: React.FC = () => {
                   v0.2.0
                 </span>
               </div>
-              <p className="text-[11px] text-[var(--fg-muted)] mt-0.5">
-                Reproducible Western Blot Figure Builder — inspired by AstroWizard
-              </p>
             </div>
           </div>
           <button
@@ -59,23 +56,56 @@ export const AboutModal: React.FC = () => {
         </div>
 
         {/* Body */}
-        <div className="p-5 space-y-4 text-xs leading-relaxed">
+        <div className="p-5 space-y-4 text-xs leading-relaxed overflow-y-auto">
           <div className="space-y-1.5">
             <h3 className="text-[11px] font-semibold uppercase tracking-wider text-[var(--fg-secondary)]">
               Why BlotWizard?
             </h3>
             <p className="text-[var(--fg-secondary)]">
-              Preparing publication-grade Western blot figures often requires exporting intermediate TIFFs from
+              Preparing Western blot figures for publication often requires exporting intermediate TIFFs from
               scanner software and manually re-assembling clipping masks, lane labels, and molecular weight
               markers in separate vector editors — a slow process that creates a reproducibility gap between
-              raw data and final figures.
+              raw data and final figures. Journals also increasingly require uncropped source blots and strict
+              standards for molecular weight markers and cropping, which can be tedious to track and document.
             </p>
             <p className="text-[var(--fg-secondary)]">
-              BlotWizard unifies raw LI-COR Odyssey <code className="text-[var(--code-fg)]">float16</code> channel
-              decoding, linear (<code className="text-[var(--code-fg)]">K = 1.0</code>) level adjustments,
-              non-destructive vector clipping masks, linked uncompressed TIFFs, and structured{' '}
-              <span className="text-[var(--sheet-fg)] font-medium">plater</span>-style metadata with SHA-256
-              audit trails in a single local-first workflow.
+              This software was inspired by the astrophotography app AstroWizard, which simplifies complex
+              image processing into a guided step-by-step workflow. BlotWizard brings the same reproducibility
+              and ease of use to Western blot figures. It combines raw LI-COR Odyssey{' '}
+              <code className="text-[var(--code-fg)]">float16</code> channel decoding, linear (
+              <code className="text-[var(--code-fg)]">K = 1.0</code>) level adjustments, non-destructive
+              vector clipping masks, linked uncompressed TIFFs, uncropped source-data supplements, and
+              structured, human-readable metadata with SHA-256 audit trails in a single local-first workflow.
+            </p>
+          </div>
+
+          <div className="space-y-1.5">
+            <h3 className="text-[11px] font-semibold uppercase tracking-wider text-[var(--fg-secondary)]">
+              Open Source &amp; Disclaimer
+            </h3>
+            <p className="text-[var(--fg-secondary)]">
+              BlotWizard was built for my personal workflow and is free to use under the MIT License. The
+              source code is available on{' '}
+              <a
+                href="https://github.com/bjreisman/BlotWizard"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-[var(--accent-text)] hover:underline font-medium"
+              >
+                GitHub
+              </a>{' '}
+              and is provided &quot;AS IS&quot;, without warranty of any kind. Users are solely responsible
+              for verifying the accuracy, scientific integrity, and journal compliance of all exported figures
+              and source data. If you find a bug or have suggestions, please{' '}
+              <a
+                href="https://github.com/bjreisman/BlotWizard/issues"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-[var(--accent-text)] hover:underline font-medium"
+              >
+                open an issue on GitHub
+              </a>
+              .
             </p>
           </div>
 
@@ -86,7 +116,16 @@ export const AboutModal: React.FC = () => {
                 <span>Created by</span>
               </div>
               <div className="text-xs font-semibold text-[var(--fg)]">Benjamin Reisman, MD PhD</div>
-              <div className="text-[11px] text-[var(--fg-muted)]">Oncology Fellow</div>
+              <div className="text-[11px] text-[var(--fg-muted)]">Medical Oncology Fellow</div>
+              <div className="text-[11px] text-[var(--fg-muted)]">Johns Hopkins Sidney Kimmel Cancer Center</div>
+              <a
+                href="https://www.benjaminreisman.com"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-block text-[11px] text-[var(--accent-text)] hover:underline font-medium"
+              >
+                www.benjaminreisman.com
+              </a>
             </div>
 
             <div className="bg-[var(--bg-surface)] border border-[var(--border)] rounded-xl p-3 space-y-1">
