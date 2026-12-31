@@ -38,7 +38,6 @@ export const BlotSidebar: React.FC = () => {
     blots[0] ??
     null;
   const targetChannels = targetBlot ? Object.keys(targetBlot.channels).sort() : [];
-  const targetIsDual = targetChannels.length >= 2;
   const defaultChannel = targetChannels.includes('800') ? '800' : targetChannels[0] ?? 'gray';
 
   const handleAddStrip = (channel: string, displayMode: 'single' | 'dual' = 'single') => {
@@ -201,37 +200,8 @@ export const BlotSidebar: React.FC = () => {
         </button>
 
         {targetBlot ? (
-          <div className="space-y-1">
-            <div className="text-[10px] text-[var(--fg-muted)] truncate text-center" title={targetBlot.name}>
-              From: <span className="font-medium text-[var(--fg-secondary)]">{targetBlot.name}</span>
-            </div>
-            <div className="flex items-center justify-center gap-1 flex-wrap">
-              {targetChannels.map((ch) => (
-                <button
-                  key={ch}
-                  onClick={() => handleAddStrip(ch, 'single')}
-                  className={`text-[10px] font-semibold px-2 py-0.5 rounded flex items-center gap-0.5 border transition-opacity hover:opacity-85 ${
-                    ch === '700'
-                      ? 'bg-[var(--ch700-bg)] text-[var(--ch700-fg)] border-[var(--ch700-border)]'
-                      : ch === '800'
-                        ? 'bg-[var(--ch800-bg)] text-[var(--ch800-fg)] border-[var(--ch800-border)]'
-                        : 'bg-[var(--bg-card)] text-[var(--fg-secondary)] border-[var(--border)]'
-                  }`}
-                >
-                  <Plus className="w-2.5 h-2.5" />
-                  <span>{ch === 'gray' ? 'Strip' : `${ch} nm`}</span>
-                </button>
-              ))}
-              {targetIsDual && (
-                <button
-                  onClick={() => handleAddStrip('800', 'dual')}
-                  className="text-[10px] font-semibold px-2 py-0.5 rounded flex items-center gap-0.5 border bg-[var(--warn-bg)] text-[var(--warn-fg)] border-[var(--warn-border)] hover:opacity-85"
-                >
-                  <Plus className="w-2.5 h-2.5" />
-                  <span>Dual R/G</span>
-                </button>
-              )}
-            </div>
+          <div className="text-[10px] text-[var(--fg-muted)] truncate text-center" title={targetBlot.name}>
+            From: <span className="font-medium text-[var(--fg-secondary)]">{targetBlot.name}</span>
           </div>
         ) : (
           <div className="text-[10px] text-[var(--fg-muted)] text-center">

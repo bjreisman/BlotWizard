@@ -18,6 +18,7 @@ interface SerializedProject {
   strips: ProjectData['strips'];
   lanes: ProjectData['lanes'];
   groups: ProjectData['groups'];
+  annotationRows?: ProjectData['annotationRows'];
   figureSettings: ProjectData['figureSettings'];
   metadata: ProjectData['metadata'];
   quantification?: ProjectData['quantification'];
@@ -58,6 +59,7 @@ export async function exportProjectBundle(project: ProjectData): Promise<Uint8Ar
       id: blot.id,
       name: blot.name,
       sourceFileName: blot.sourceFileName,
+      ...(blot.sourceFullPath ? { sourceFullPath: blot.sourceFullPath } : {}),
       isPreview: blot.isPreview,
       width: blot.width,
       height: blot.height,
@@ -72,6 +74,7 @@ export async function exportProjectBundle(project: ProjectData): Promise<Uint8Ar
     strips: project.strips,
     lanes: project.lanes,
     groups: project.groups,
+    annotationRows: project.annotationRows,
     figureSettings: project.figureSettings,
     metadata: project.metadata,
     quantification: project.quantification,
@@ -111,7 +114,14 @@ async function decodeRasterFallback(bytes: Uint8Array): Promise<{ width: number;
 /**
  * Restore a complete BlotWizard project from a .bwz.zip archive.
  */
-export async function importProjectBundle(bytes: Uint8Array): Promise<ProjectData> {
+export async function importProjectBundle(
+  bytes: Uint8Array,
+  options?: {
+    decodeRasterFallback?: (
+      bytes: Uint8Array
+    ) => Promise<{ width: number; height: number; data: Float32Array }>;
+  }
+): Promise<ProjectData> {
   const zip = await JSZip.loadAsync(bytes);
   const jsonFile = zip.file('project.json');
   if (!jsonFile) {
@@ -144,6 +154,18 @@ export async function importProjectBundle(bytes: Uint8Array): Promise<ProjectDat
           rawBytes,
           sha256: restMeta.sha256 || (await sha256Hex(rawBytes)),
         };
+      } else if (options?.decodeRasterFallback) {
+        const decoded = await options.decodeRasterFallback(rawBytes);
+        const stats = computeChannelStats(decoded.data);
+        channels[chName] = {
+          ...restMeta,
+          width: decoded.width,
+          height: decoded.height,
+          data: decoded.data,
+          ...stats,
+          rawBytes,
+          sha256: restMeta.sha256 || (await sha256Hex(rawBytes)),
+        };
       } else if (isPngOrJpg || typeof Image !== 'undefined') {
         const decoded = await decodeRasterFallback(rawBytes);
         const stats = computeChannelStats(decoded.data);
@@ -165,6 +187,7 @@ export async function importProjectBundle(bytes: Uint8Array): Promise<ProjectDat
       id: sb.id,
       name: sb.name,
       sourceFileName: sb.sourceFileName,
+      ...(sb.sourceFullPath ? { sourceFullPath: sb.sourceFullPath } : {}),
       isPreview: sb.isPreview,
       width: sb.width,
       height: sb.height,
@@ -179,6 +202,7 @@ export async function importProjectBundle(bytes: Uint8Array): Promise<ProjectDat
     strips: serialized.strips,
     lanes: serialized.lanes,
     groups: serialized.groups,
+    annotationRows: serialized.annotationRows,
     figureSettings: serialized.figureSettings,
     metadata: serialized.metadata,
     quantification: serialized.quantification,

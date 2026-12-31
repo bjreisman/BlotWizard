@@ -32,7 +32,9 @@ export function exportLinkedSvg(
     project.strips,
     project.lanes,
     project.groups,
-    project.figureSettings
+    project.figureSettings,
+    project.annotationRows,
+    project.quantification
   );
   const s = project.figureSettings;
 
@@ -107,6 +109,33 @@ export function exportLinkedSvg(
     lines.push(
       `  <text x="${g.textX.toFixed(2)}" y="${g.textY.toFixed(2)}" font-size="${s.groupLabelSizePt}" font-weight="${g.bold ? 700 : 400}" fill="${escapeXml(g.color)}" text-anchor="middle">${escapeXml(g.label)}</text>`
     );
+  }
+
+  if (layout.placedAnnotations.length > 0) {
+    lines.push('  <g id="lane_annotations">');
+    for (const prim of layout.placedAnnotations) {
+      if (prim.kind === 'line') {
+        lines.push(
+          `    <line x1="${prim.x1.toFixed(2)}" y1="${prim.y1.toFixed(2)}" x2="${prim.x2.toFixed(2)}" y2="${prim.y2.toFixed(2)}" stroke="${escapeXml(prim.color)}" stroke-width="${prim.strokeWidthPt.toFixed(2)}" />`
+        );
+      } else if (prim.kind === 'polygon') {
+        const pts = prim.points.map(([x, y]) => `${x.toFixed(2)},${y.toFixed(2)}`).join(' ');
+        const fillAttr = prim.fill ? escapeXml(prim.fill) : 'none';
+        const strokeAttr = prim.stroke ? escapeXml(prim.stroke) : 'none';
+        lines.push(
+          `    <polygon points="${pts}" fill="${fillAttr}" stroke="${strokeAttr}" stroke-width="${prim.strokeWidthPt.toFixed(2)}" />`
+        );
+      } else {
+        const transformAttr =
+          Math.abs(prim.angleDeg) > 0.5
+            ? ` transform="translate(${prim.x.toFixed(2)}, ${prim.y.toFixed(2)}) rotate(${prim.angleDeg})"`
+            : ` x="${prim.x.toFixed(2)}" y="${prim.y.toFixed(2)}"`;
+        lines.push(
+          `    <text${transformAttr} font-size="${prim.fontSizePt}" font-weight="${prim.bold ? 700 : 400}" font-style="${prim.italic ? 'italic' : 'normal'}" fill="${escapeXml(prim.color)}" text-anchor="${prim.anchor}">${escapeXml(prim.text)}</text>`
+        );
+      }
+    }
+    lines.push('  </g>');
   }
 
   for (const line of layout.placedFooter) {

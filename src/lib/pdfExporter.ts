@@ -1,21 +1,32 @@
 import {
   PDFDocument,
   clip,
+  closePath,
   degrees,
   endPath,
+  fill,
+  fillAndStroke,
+  lineTo,
+  moveTo,
   popGraphicsState,
   pushGraphicsState,
   rectangle,
   rgb,
+  setFillingColor,
+  setLineWidth,
+  setStrokingColor,
+  stroke,
 } from 'pdf-lib';
 import type { BlotStrip, ProjectData } from '../types/project';
 import { computeFigureLayout } from './figureLayout';
 import { type FontBytesBundle, embedFigureFontSets, pickSafePdfFont } from './fontLoader';
-import { canvasToPngBytes, renderStripFullBlotCanvas } from './imageRenderer';
+import { canvasToPngBytes, renderStripFullBlotCanvas, resampleCanvasForTargetDpi } from './imageRenderer';
 
 export interface PdfExportOptions {
   /** 'full' embeds the entire uncropped rotated blot inside the vector clipping mask. */
   clipMode?: 'full' | 'padded';
+  /** Target output DPI for embedded blot rasters (defaults to figureSettings.targetDpi or 300). */
+  targetDpi?: number;
   /** Optional custom PNG encoder for headless Node tests. */
   renderStripPng?: (strip: BlotStrip, project: ProjectData) => Promise<{ pngBytes: Uint8Array; width: number; height: number }>;
   /** Optional font bytes override for headless Node tests. */
@@ -56,7 +67,9 @@ export async function exportLayeredVectorPdf(
     project.strips,
     project.lanes,
     project.groups,
-    project.figureSettings
+    project.figureSettings,
+    project.annotationRows,
+    project.quantification
   );
 
   const pdfDoc = await PDFDocument.create();
@@ -84,6 +97,7 @@ export async function exportLayeredVectorPdf(
   // 1. Embedded uncropped blot images inside true vector clipping masks
   const borderCol = hexToRgb(s.borderColor || '#000000');
   const clipMode = options.clipMode ?? 'full';
+  const targetDpi = options.targetDpi ?? s.targetDpi ?? 300;
 
   for (const ps of layout.placedStrips) {
     let pngBytes: Uint8Array;
@@ -92,7 +106,13 @@ export async function exportLayeredVectorPdf(
       pngBytes = res.pngBytes;
     } else {
       const fullCanvas = renderStripFullBlotCanvas(ps.strip, ps.blot);
-      pngBytes = await canvasToPngBytes(fullCanvas);
+      const { canvas: resampledCanvas } = resampleCanvasForTargetDpi(
+        fullCanvas,
+        ps.imgWidth,
+        ps.imgHeight,
+        targetDpi
+      );
+      pngBytes = await canvasToPngBytes(resampledCanvas);
     }
 
     const img = await pdfDoc.embedPng(pngBytes);
@@ -199,17 +219,29 @@ export async function exportLayeredVectorPdf(
     const font = pickSafePdfFont(fontSets, lane.text, lane.bold, lane.italic);
     const size = s.laneLabelSizePt;
     const tw = font.widthOfTextAtSize(lane.text, size);
-    let drawX = lane.x;
-    if (lane.anchor === 'middle') drawX = lane.x - tw / 2;
-    else if (lane.anchor === 'end') drawX = lane.x - tw;
-
     // Screen/Canvas uses clockwise-positive; PDF uses CCW-positive
     const pdfAngle = -lane.angleDeg;
     const yPdf = H - lane.y;
+    let drawX = lane.x;
+    let drawY = yPdf;
+
+    if (Math.abs(pdfAngle) > 0.5) {
+      const radPdf = (pdfAngle * Math.PI) / 180;
+      if (lane.anchor === 'end') {
+        drawX = lane.x - tw * Math.cos(radPdf);
+        drawY = yPdf - tw * Math.sin(radPdf);
+      } else if (lane.anchor === 'middle') {
+        drawX = lane.x - (tw / 2) * Math.cos(radPdf);
+        drawY = yPdf - (tw / 2) * Math.sin(radPdf);
+      }
+    } else {
+      if (lane.anchor === 'middle') drawX = lane.x - tw / 2;
+      else if (lane.anchor === 'end') drawX = lane.x - tw;
+    }
 
     page.drawText(lane.text, {
-      x: Math.abs(pdfAngle) > 0.5 ? lane.x : drawX,
-      y: yPdf,
+      x: drawX,
+      y: drawY,
       size,
       font,
       color: hexToRgb(lane.color),
@@ -239,6 +271,68 @@ export async function exportLayeredVectorPdf(
       font,
       color: col,
     });
+  }
+
+  // 3b. Nested multi-tier annotation table primitives
+  for (const prim of layout.placedAnnotations) {
+    if (prim.kind === 'line') {
+      page.drawLine({
+        start: { x: prim.x1, y: H - prim.y1 },
+        end: { x: prim.x2, y: H - prim.y2 },
+        thickness: prim.strokeWidthPt,
+        color: hexToRgb(prim.color),
+      });
+    } else if (prim.kind === 'polygon') {
+      if (prim.points.length < 2) continue;
+      const ops = [pushGraphicsState()];
+      if (prim.fill) ops.push(setFillingColor(hexToRgb(prim.fill)));
+      if (prim.stroke) {
+        ops.push(setStrokingColor(hexToRgb(prim.stroke)));
+        ops.push(setLineWidth(prim.strokeWidthPt));
+      }
+      ops.push(moveTo(prim.points[0][0], H - prim.points[0][1]));
+      for (let pi = 1; pi < prim.points.length; pi++) {
+        ops.push(lineTo(prim.points[pi][0], H - prim.points[pi][1]));
+      }
+      ops.push(closePath());
+      if (prim.fill && prim.stroke) ops.push(fillAndStroke());
+      else if (prim.fill) ops.push(fill());
+      else if (prim.stroke) ops.push(stroke());
+      else ops.push(endPath());
+      ops.push(popGraphicsState());
+      page.pushOperators(...ops);
+    } else {
+      const font = pickSafePdfFont(fontSets, prim.text, prim.bold, prim.italic);
+      const size = prim.fontSizePt;
+      const tw = font.widthOfTextAtSize(prim.text, size);
+      const pdfAngle = -prim.angleDeg;
+      const yPdf = H - prim.y;
+      let drawX = prim.x;
+      let drawY = yPdf;
+
+      if (Math.abs(pdfAngle) > 0.5) {
+        const radPdf = (pdfAngle * Math.PI) / 180;
+        if (prim.anchor === 'end') {
+          drawX = prim.x - tw * Math.cos(radPdf);
+          drawY = yPdf - tw * Math.sin(radPdf);
+        } else if (prim.anchor === 'middle') {
+          drawX = prim.x - (tw / 2) * Math.cos(radPdf);
+          drawY = yPdf - (tw / 2) * Math.sin(radPdf);
+        }
+      } else {
+        if (prim.anchor === 'middle') drawX = prim.x - tw / 2;
+        else if (prim.anchor === 'end') drawX = prim.x - tw;
+      }
+
+      page.drawText(prim.text, {
+        x: drawX,
+        y: drawY,
+        size,
+        font,
+        color: hexToRgb(prim.color),
+        rotate: Math.abs(pdfAngle) > 0.5 ? degrees(pdfAngle) : undefined,
+      });
+    }
   }
 
   // 4. Footer / caption block

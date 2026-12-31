@@ -8,20 +8,31 @@ import {
 } from '../../types/project';
 import {
   exportAuditExcelBytes,
+  formatRowStyleTokens,
   generateExcelTemplateBytes,
   importExcelMetadataBytes,
 } from '../excelMetadata';
+import { createAnnotationRow } from '../laneAnnotations';
 
 describe('Excel metadata template, import, and audit workbook', () => {
-  it('generates a clean blank template with Experiment, Lanes, and Strips_Antibodies sheets', () => {
+  it('generates a clean blank template with Experiment, Lanes, Strips_Antibodies, and editable Lane_Table sheets', () => {
     const bytes = generateExcelTemplateBytes();
     const wb = XLSX.read(bytes, { type: 'array' });
-    expect(wb.SheetNames).toEqual(['Experiment', 'Lanes', 'Strips_Antibodies']);
+    expect(wb.SheetNames).toEqual(['Experiment', 'Lanes', 'Strips_Antibodies', 'Lane_Table']);
 
     const expRows = XLSX.utils.sheet_to_json<{ Field: string; Value: string }>(wb.Sheets['Experiment']);
     expect(expRows.length).toBeGreaterThanOrEqual(10);
     // Ensure nothing is pre-filled with fake defaults
     expect(expRows.every((r) => String(r.Value ?? '').trim() === '')).toBe(true);
+
+    // Untouched Lane_Table includes starter Dock/Type rows + # Guide comment, with zero pre-filled cells
+    const ltRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(wb.Sheets['Lane_Table'], { defval: '' });
+    expect(ltRows.some((r) => String(r.Dock ?? '').startsWith('# Guide'))).toBe(true);
+
+    // Re-importing the untouched blank template produces null lanes and null annotationRows
+    const reimported = importExcelMetadataBytes(bytes);
+    expect(reimported.lanes).toBeNull();
+    expect(reimported.annotationRows).toBeNull();
   });
 
   it('imports Experiment metadata, tidy Lanes, and auto-derives contiguous group brackets', () => {
@@ -128,12 +139,196 @@ describe('Excel metadata template, import, and audit workbook', () => {
 
     const bytes = exportAuditExcelBytes(project, { s1: '/tmp/out/strips/01_Demo_full.tif' });
     const wb = XLSX.read(bytes, { type: 'array' });
-    expect(wb.SheetNames).toEqual(['Experiment', 'Lanes', 'Strips_Antibodies', 'Audit_Trail']);
+    expect(wb.SheetNames).toEqual(['Experiment', 'Lanes', 'Strips_Antibodies', 'Lane_Table', 'Audit_Trail']);
 
     const auditRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(wb.Sheets['Audit_Trail']);
     expect(auditRows).toHaveLength(1);
     expect(auditRows[0].Display_Mode).toBe('dual');
     expect(auditRows[0].Linear_Compliant).toBe('YES');
     expect(auditRows[0].Linked_TIFF_Path).toBe('/tmp/out/strips/01_Demo_full.tif');
+  });
+
+  it('parses prefilled compact Lane_Table alone (auto-detecting types, Style tags, and synthesizing lanes)', () => {
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(
+      wb,
+      XLSX.utils.aoa_to_sheet([
+        ['Dock', 'Type', 'Row_Label', 'Style', 'Lane_1', 'Lane_2', 'Lane_3', 'Lane_4', 'Lane_5', 'Lane_6', 'Lane_7', 'Lane_8'],
+        ['top', '', 'Cell Line', 'bracket, bold', 'HeLa', 'HeLa', 'HeLa', 'HeLa', 'HEK293', 'HEK293', 'HEK293', 'HEK293'],
+        ['top', '', 'Drug A', 'dots', '-', '+', '-', '+', '-', '+', '-', '+'],
+        ['top', 'wedge', 'Dose', 'desc, outline, height=11', '', 'D', 'D', 'D', '', 'D', 'D', 'D'],
+        ['bottom', 'text', 'Fraction', 'angle=-45, right', 'WCE', 'Cyt', 'Nuc', 'Mem', 'WCE', 'Cyt', 'Nuc', 'Mem'],
+        [],
+        ['# Guide: comment row must be ignored'],
+      ]),
+      'Lane_Table'
+    );
+
+    const bytes = new Uint8Array(XLSX.write(wb, { bookType: 'xlsx', type: 'array' }) as ArrayBuffer);
+    const parsed = importExcelMetadataBytes(bytes);
+
+    expect(parsed.lanes).toHaveLength(8);
+    expect(parsed.annotationRows).toHaveLength(4);
+
+    const [cell, drug, wedge, frac] = parsed.annotationRows!;
+    expect(cell.type).toBe('group');
+    expect(cell.dock).toBe('top');
+    expect(cell.lineStyle).toBe('bracket');
+    expect(cell.bold).toBe(true);
+
+    expect(drug.type).toBe('binary');
+    expect(drug.binaryStyle).toBe('dots');
+    expect(drug.cells).toEqual(['-', '+', '-', '+', '-', '+', '-', '+']);
+
+    expect(wedge.type).toBe('wedge');
+    expect(wedge.wedgeDirection).toBe('desc');
+    expect(wedge.wedgeFill).toBe('outline');
+    expect(wedge.wedgeHeightPt).toBe(11);
+
+    expect(frac.type).toBe('text');
+    expect(frac.dock).toBe('bottom');
+    expect(frac.angleDeg).toBe(-45);
+    expect(frac.rowLabelSide).toBe('right');
+  });
+
+  it('losslessly round-trips all LaneAnnotationRow properties via compact Style tokens', () => {
+    const rows = [
+      createAnnotationRow('group', 4, 'top', {
+        rowLabel: 'Cell Line',
+        cells: ['HeLa', 'HeLa', 'HEK', 'HEK'],
+        lineStyle: 'bracket',
+        bold: false,
+        italic: true,
+        respectParentSpans: false,
+        rowLabelSide: 'right',
+        fontSizePt: 11,
+        color: '#dc2626',
+        visible: false,
+      }),
+      createAnnotationRow('binary', 4, 'top', {
+        rowLabel: 'Stimulus',
+        cells: ['-', '+', '-', '+'],
+        binaryStyle: 'dots',
+        bold: true,
+      }),
+      createAnnotationRow('wedge', 4, 'top', {
+        rowLabel: 'Dose',
+        cells: ['', 'A', 'A', 'A'],
+        wedgeDirection: 'desc',
+        wedgeFill: 'outline',
+        wedgeHeightPt: 12,
+        respectParentSpans: false,
+      }),
+      createAnnotationRow('text', 4, 'bottom', {
+        rowLabel: 'Time',
+        cells: ['0', '1', '4', '24'],
+        angleDeg: -45,
+        italic: true,
+        rowLabelSide: 'left',
+      }),
+      createAnnotationRow('divider', 4, 'bottom'),
+    ];
+
+    expect(formatRowStyleTokens(rows[0])).toContain('bracket');
+    expect(formatRowStyleTokens(rows[0])).toContain('regular');
+    expect(formatRowStyleTokens(rows[0])).toContain('hidden');
+
+    const project: ProjectData = {
+      schemaVersion: 1,
+      blots: [],
+      strips: [],
+      lanes: Array.from({ length: 4 }, (_, i) => ({
+        id: `l${i + 1}`,
+        label: `L${i + 1}`,
+        isSpacer: false,
+        color: '#000000',
+        bold: false,
+        italic: false,
+      })),
+      groups: [],
+      annotationRows: rows,
+      figureSettings: createDefaultFigureSettings(),
+      metadata: createDefaultMetadata(),
+    };
+
+    const bytes = generateExcelTemplateBytes(project);
+    const re = importExcelMetadataBytes(bytes);
+    expect(re.annotationRows).toHaveLength(5);
+
+    const [r0, r1, r2, r3, r4] = re.annotationRows!;
+    expect(r0.lineStyle).toBe('bracket');
+    expect(r0.bold).toBe(false);
+    expect(r0.italic).toBe(true);
+    expect(r0.respectParentSpans).toBe(false);
+    expect(r0.rowLabelSide).toBe('right');
+    expect(r0.fontSizePt).toBe(11);
+    expect(r0.color).toBe('#dc2626');
+    expect(r0.visible).toBe(false);
+
+    expect(r1.binaryStyle).toBe('dots');
+    expect(r1.bold).toBe(true);
+
+    expect(r2.wedgeDirection).toBe('desc');
+    expect(r2.wedgeFill).toBe('outline');
+    expect(r2.wedgeHeightPt).toBe(12);
+    expect(r2.respectParentSpans).toBe(false);
+
+    expect(r3.dock).toBe('bottom');
+    expect(r3.angleDeg).toBe(-45);
+    expect(r3.italic).toBe(true);
+    expect(r3.rowLabelSide).toBe('left');
+
+    expect(r4.type).toBe('divider');
+    expect(r4.dock).toBe('bottom');
+  });
+
+  it('remains backward-compatible with legacy 14-column Lane_Table format', () => {
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(
+      wb,
+      XLSX.utils.aoa_to_sheet([
+        [
+          'Dock', 'Type', 'Row_Label', 'Row_Label_Side', 'Line_Style', 'Binary_Style',
+          'Wedge_Direction', 'Wedge_Fill', 'Angle_Deg', 'Respect_Parent', 'Bold',
+          'Italic', 'Color', 'Visible', 'Lane_1', 'Lane_2', 'Lane_3', 'Lane_4',
+        ],
+        [
+          'top', 'group', 'Line', 'left', 'bracket', '', '', '', '', 'FALSE', 'TRUE',
+          'FALSE', '#2563eb', 'TRUE', 'A', 'A', 'B', 'B',
+        ],
+      ]),
+      'Lane_Table'
+    );
+    const bytes = new Uint8Array(XLSX.write(wb, { bookType: 'xlsx', type: 'array' }) as ArrayBuffer);
+    const parsed = importExcelMetadataBytes(bytes);
+    expect(parsed.annotationRows).toHaveLength(1);
+    expect(parsed.annotationRows![0].lineStyle).toBe('bracket');
+    expect(parsed.annotationRows![0].respectParentSpans).toBe(false);
+    expect(parsed.annotationRows![0].color).toBe('#2563eb');
+    expect(parsed.annotationRows![0].bold).toBe(true);
+  });
+
+  it('auto-parses custom vertical columns on the Lanes sheet into annotationRows', () => {
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(
+      wb,
+      XLSX.utils.aoa_to_sheet([
+        ['Lane_Index', 'Sample_Label', 'Is_Spacer', 'Top_Group', 'Bottom_Group', 'Color', 'Bold', 'Italic', 'Cell_Line', 'Drug_A', 'Bottom:Fraction'],
+        [1, 'S1', 'FALSE', '', '', '#000000', 'FALSE', 'FALSE', 'HeLa', '-', 'Cyt'],
+        [2, 'S2', 'FALSE', '', '', '#000000', 'FALSE', 'FALSE', 'HeLa', '+', 'Cyt'],
+        [3, 'S3', 'FALSE', '', '', '#000000', 'FALSE', 'FALSE', 'HEK', '-', 'Nuc'],
+        [4, 'S4', 'FALSE', '', '', '#000000', 'FALSE', 'FALSE', 'HEK', '+', 'Nuc'],
+      ]),
+      'Lanes'
+    );
+    const bytes = new Uint8Array(XLSX.write(wb, { bookType: 'xlsx', type: 'array' }) as ArrayBuffer);
+    const parsed = importExcelMetadataBytes(bytes);
+    expect(parsed.lanes).toHaveLength(4);
+    expect(parsed.annotationRows).toHaveLength(3);
+    expect(parsed.annotationRows!.map((r) => [r.dock, r.type, r.rowLabel])).toEqual([
+      ['top', 'group', 'Cell Line'],
+      ['top', 'binary', 'Drug A'],
+      ['bottom', 'group', 'Fraction'],
+    ]);
   });
 });

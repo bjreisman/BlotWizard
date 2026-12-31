@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDown,
@@ -6,26 +6,37 @@ import {
   ArrowRight,
   ArrowUp,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Eye,
   EyeOff,
   FileSpreadsheet,
   Maximize2,
   Minus,
   Plus,
+  Table2,
   Trash2,
 } from 'lucide-react';
+import { LaneAnnotationTableEditor } from './LaneAnnotationTableEditor';
 import {
+  PT_PER_IN,
   computeFigureLayout,
   formatDimInUnit,
+  getFigureSizeRange,
   ptToUnit,
+  scaleFigureSettingsToTargetDimension,
+  solveStripWidthForTargetDimension,
   unitToPt,
 } from '../lib/figureLayout';
 import { renderStripFullBlotCanvas } from '../lib/imageRenderer';
+import { composeLaneDisplayLabel } from '../lib/laneAnnotations';
 import { useProjectStore } from '../store/useProjectStore';
 import {
   type DisplayUnit,
   FIGURE_FONT_OPTIONS,
   type FigureFontFamily,
+  type FigureSettings,
+  type TargetOutputDpi,
   getFigureFontCssStack,
 } from '../types/project';
 
@@ -38,6 +49,8 @@ export const FigureComposer: React.FC = () => {
   const strips = useProjectStore((s) => s.strips);
   const lanes = useProjectStore((s) => s.lanes);
   const groups = useProjectStore((s) => s.groups);
+  const annotationRows = useProjectStore((s) => s.annotationRows);
+  const quantification = useProjectStore((s) => s.quantification);
   const settings = useProjectStore((s) => s.figureSettings);
   const showClipOverflow = useProjectStore((s) => s.showClipOverflow);
   const setShowClipOverflow = useProjectStore((s) => s.setShowClipOverflow);
@@ -56,16 +69,41 @@ export const FigureComposer: React.FC = () => {
   const addGroupBracket = useProjectStore((s) => s.addGroupBracket);
   const updateGroupBracket = useProjectStore((s) => s.updateGroupBracket);
   const removeGroupBracket = useProjectStore((s) => s.removeGroupBracket);
+  const clearAnnotationTable = useProjectStore((s) => s.clearAnnotationTable);
   const updateFigureSettings = useProjectStore((s) => s.updateFigureSettings);
 
   const [zoom, setZoom] = useState(1.25);
   const [leftTab, setLeftTab] = useState<'strips' | 'lanes' | 'groups'>('lanes');
   const [pasteBox, setPasteBox] = useState('');
   const [showAlignGuides, setShowAlignGuides] = useState(false);
+  const [viewMenuOpen, setViewMenuOpen] = useState(false);
+  const [alignBoxExpanded, setAlignBoxExpanded] = useState(false);
+  const [showAdvancedStyle, setShowAdvancedStyle] = useState(false);
+  const [scaleTextWithSize, setScaleTextWithSize] = useState(false);
+  const [widthDraft, setWidthDraft] = useState<string | null>(null);
+  const [heightDraft, setHeightDraft] = useState<string | null>(null);
+  const dragBaselineRef = useRef<FigureSettings | null>(null);
+  const [showTableEditor, setShowTableEditor] = useState(
+    () => annotationRows.length > 0
+  );
+  const prevAnnotationCountRef = useRef(annotationRows.length);
+  useEffect(() => {
+    if (prevAnnotationCountRef.current === 0 && annotationRows.length > 0) {
+      setShowTableEditor(true);
+    }
+    prevAnnotationCountRef.current = annotationRows.length;
+  }, [annotationRows.length]);
+
+  const tableActive = annotationRows.some((r) => r.visible);
+  useEffect(() => {
+    if (tableActive && leftTab === 'groups') {
+      setLeftTab('lanes');
+    }
+  }, [tableActive, leftTab]);
 
   const layout = useMemo(
-    () => computeFigureLayout(blots, strips, lanes, groups, settings),
-    [blots, strips, lanes, groups, settings]
+    () => computeFigureLayout(blots, strips, lanes, groups, settings, annotationRows, quantification),
+    [blots, strips, lanes, groups, settings, annotationRows, quantification]
   );
 
   const stripImages = useMemo(() => {
@@ -80,16 +118,103 @@ export const FigureComposer: React.FC = () => {
   const unit: DisplayUnit = settings.displayUnit ?? 'mm';
   const unitDecimals = unit === 'in' ? 2 : unit === 'mm' ? 1 : 0;
   const unitInputStep = unit === 'in' ? 0.05 : unit === 'mm' ? 0.5 : 1;
+  const targetDpi: TargetOutputDpi = settings.targetDpi ?? 300;
 
-  const minEffectivePpi = layout.placedStrips.reduce(
-    (m, ps) => Math.min(m, ps.effectivePpi),
-    Infinity
+  const sizeRange = useMemo(
+    () => getFigureSizeRange(blots, strips, lanes, groups, settings, annotationRows),
+    [blots, strips, lanes, groups, settings, annotationRows]
   );
-  const hasStrips = layout.placedStrips.length > 0 && Number.isFinite(minEffectivePpi);
-  const allAt300Ppi = hasStrips && minEffectivePpi >= 299.5;
-  const snapTo300PpiWidthPt = hasStrips
-    ? Math.max(20, Math.min(600, Math.round(settings.stripWidthPt * (minEffectivePpi / 300) * 10) / 10))
-    : settings.stripWidthPt;
+
+  const hasStrips = layout.placedStrips.length > 0;
+  const heightEditable = hasStrips && Math.abs(sizeRange.maxHeightPt - sizeRange.minHeightPt) > 0.5;
+  const exportPxW = Math.max(1, Math.round((layout.widthPt / PT_PER_IN) * targetDpi));
+  const exportPxH = Math.max(1, Math.round((layout.heightPt / PT_PER_IN) * targetDpi));
+
+  const maxTargetDpiFigureWidthPt = useMemo(() => {
+    if (!hasStrips || !Number.isFinite(layout.minNativePpi)) return layout.widthPt;
+    const targetStripWidthPt = Math.max(
+      16,
+      Math.min(1200, settings.stripWidthPt * (layout.minNativePpi / targetDpi))
+    );
+    return computeFigureLayout(
+      blots,
+      strips,
+      lanes,
+      groups,
+      { ...settings, stripWidthPt: targetStripWidthPt },
+      annotationRows
+    ).widthPt;
+  }, [hasStrips, layout.minNativePpi, layout.widthPt, targetDpi, blots, strips, lanes, groups, settings, annotationRows]);
+
+  const applyTargetDimension = (
+    dimension: 'width' | 'height',
+    targetPt: number,
+    baseSettings?: FigureSettings
+  ) => {
+    if (!Number.isFinite(targetPt) || targetPt <= 0) return;
+    const base = baseSettings ?? settings;
+    if (scaleTextWithSize) {
+      const patch = scaleFigureSettingsToTargetDimension(
+        blots,
+        strips,
+        lanes,
+        groups,
+        base,
+        dimension,
+        targetPt,
+        annotationRows
+      );
+      updateFigureSettings(patch);
+    } else {
+      const solvedStripW = solveStripWidthForTargetDimension(
+        blots,
+        strips,
+        lanes,
+        groups,
+        base,
+        dimension,
+        targetPt,
+        annotationRows
+      );
+      updateFigureSettings({ stripWidthPt: solvedStripW });
+    }
+  };
+
+  const commitDimensionDraft = (dimension: 'width' | 'height', raw: string) => {
+    const val = Number.parseFloat(raw);
+    if (Number.isFinite(val) && val > 0) {
+      applyTargetDimension(dimension, unitToPt(val, unit));
+    }
+    if (dimension === 'width') setWidthDraft(null);
+    else setHeightDraft(null);
+  };
+
+  const widthPresets: { label: string; pt: number }[] =
+    unit === 'in'
+      ? [
+          { label: '1"', pt: unitToPt(1, 'in') },
+          { label: '2"', pt: unitToPt(2, 'in') },
+          { label: '3.3"', pt: unitToPt(3.3, 'in') },
+          { label: '5"', pt: unitToPt(5, 'in') },
+        ]
+      : unit === 'mm'
+        ? [
+            { label: '30mm', pt: unitToPt(30, 'mm') },
+            { label: '50mm', pt: unitToPt(50, 'mm') },
+            { label: '85mm', pt: unitToPt(85, 'mm') },
+            { label: '130mm', pt: unitToPt(130, 'mm') },
+          ]
+        : [
+            { label: '72pt', pt: 72 },
+            { label: '144pt', pt: 144 },
+            { label: '240pt', pt: 240 },
+            { label: '360pt', pt: 360 },
+          ];
+
+  const sliderMinPt = scaleTextWithSize ? 36 : sizeRange.minWidthPt;
+  const sliderMaxPt = scaleTextWithSize
+    ? Math.max(576, layout.widthPt)
+    : Math.max(sizeRange.maxWidthPt, layout.widthPt);
 
   const alignedCount = layout.placedStrips.filter((ps) => ps.laneAlignment?.aligned).length;
   const maxResidualPt = layout.placedStrips.reduce(
@@ -99,6 +224,10 @@ export const FigureComposer: React.FC = () => {
   const distinctAlignedBlots = new Set(
     layout.placedStrips.filter((ps) => ps.laneAlignment?.aligned).map((ps) => ps.strip.blotId)
   ).size;
+  const distinctStripBlots = new Set(layout.placedStrips.map((ps) => ps.strip.blotId)).size;
+  const showAlignBoxExpanded =
+    alignBoxExpanded || distinctStripBlots >= 2 || alignedCount > 0;
+  const viewOverlaysCount = (showClipOverflow ? 1 : 0) + (showAlignGuides ? 1 : 0);
   const jumpToMarkLanes = (stripId: string) => {
     setSelectedStripId(stripId);
     setEditorTool('lanes');
@@ -136,12 +265,17 @@ export const FigureComposer: React.FC = () => {
       <div className="flex-1 flex min-h-0 overflow-hidden">
         {/* Left Panel */}
         <aside className="w-80 shrink-0 bg-[var(--bg-panel)] border-r border-[var(--border)] flex flex-col overflow-hidden">
-          <div className="grid grid-cols-3 p-2 gap-1 border-b border-[var(--border)] bg-[var(--bg-panel-bar)]">
-            {([
-              { id: 'strips', label: '① Strips' },
-              { id: 'lanes', label: '② Lanes' },
-              { id: 'groups', label: '③ Groups' },
-            ] as const).map((t) => (
+          <div className={`grid p-2 gap-1 border-b border-[var(--border)] bg-[var(--bg-panel-bar)] ${tableActive ? 'grid-cols-2' : 'grid-cols-3'}`}>
+            {((tableActive
+              ? [
+                  { id: 'strips', label: '① Strips' },
+                  { id: 'lanes', label: '② Lanes' },
+                ]
+              : [
+                  { id: 'strips', label: '① Strips' },
+                  { id: 'lanes', label: '② Lanes' },
+                  { id: 'groups', label: '③ Groups' },
+                ]) as { id: 'strips' | 'lanes' | 'groups'; label: string }[]).map((t) => (
               <button
                 key={t.id}
                 onClick={() => setLeftTab(t.id)}
@@ -199,57 +333,118 @@ export const FigureComposer: React.FC = () => {
 
             {leftTab === 'lanes' && (
               <div className="space-y-3">
-                {/* Cross-Gel Lane Alignment Box */}
-                <div className="bg-[var(--bg-card)] border border-[var(--border)] rounded-lg p-2.5 space-y-2 text-[11px]">
-                  <label className="flex items-center justify-between gap-2 cursor-pointer">
-                    <span className="font-medium text-[var(--fg)]">Align strips by marked lanes</span>
-                    <input
-                      type="checkbox"
-                      checked={settings.alignStripsToLanes !== false}
-                      onChange={(e) => updateFigureSettings({ alignStripsToLanes: e.target.checked })}
-                      className="accent-[var(--accent)]"
-                    />
-                  </label>
-                  {settings.alignStripsToLanes !== false && layout.placedStrips.length > 0 && (
-                    <>
-                      <div
-                        className={`text-[10px] px-2 py-1 rounded border ${
-                          alignedCount > 0
-                            ? 'bg-[var(--success-bg)] text-[var(--success-fg)] border-[var(--success-border)]'
-                            : 'bg-[var(--bg-surface)] text-[var(--fg-muted)] border-[var(--border)]'
-                        }`}
-                      >
-                        {alignedCount > 0
-                          ? `Aligned ${alignedCount}/${layout.placedStrips.length} strip${layout.placedStrips.length === 1 ? '' : 's'} across ${distinctAlignedBlots} gel${distinctAlignedBlots === 1 ? '' : 's'} · max Δ ${maxResidualPt.toFixed(1)} pt`
-                          : 'No strips have marked lanes yet — using even spacing'}
-                      </div>
-                      <div className="space-y-1">
-                        {layout.placedStrips.map((ps) => {
-                          const al = ps.laneAlignment;
-                          return (
-                            <div key={ps.strip.id} className="flex items-center justify-between gap-1 text-[10px]">
-                              <span className="truncate text-[var(--fg-secondary)]">{ps.strip.name}</span>
-                              {al?.aligned ? (
-                                <span className="px-1.5 py-0.5 rounded bg-[var(--success-bg)] text-[var(--success-fg)] shrink-0 font-medium">
-                                  {al.isReference ? 'Ref' : 'Aligned'}
-                                </span>
-                              ) : (
-                                <button
-                                  onClick={() => jumpToMarkLanes(ps.strip.id)}
-                                  className="px-1.5 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent-text)] hover:opacity-85 shrink-0 font-medium"
-                                >
-                                  Mark Lanes
-                                </button>
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </>
-                  )}
-                </div>
+                {/* Cross-Gel Lane Alignment Box (auto-collapsed for single-gel unmarked projects) */}
+                {showAlignBoxExpanded ? (
+                  <div className="bg-[var(--bg-card)] border border-[var(--border)] rounded-lg p-2.5 space-y-2 text-[11px]">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="flex items-center gap-2 cursor-pointer flex-1">
+                        <input
+                          type="checkbox"
+                          checked={settings.alignStripsToLanes !== false}
+                          onChange={(e) => updateFigureSettings({ alignStripsToLanes: e.target.checked })}
+                          className="accent-[var(--accent)]"
+                        />
+                        <span className="font-medium text-[var(--fg)]">Align strips by marked lanes</span>
+                      </label>
+                      {distinctStripBlots <= 1 && alignedCount === 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setAlignBoxExpanded(false)}
+                          className="p-0.5 text-[var(--fg-muted)] hover:text-[var(--fg)]"
+                          title="Collapse alignment panel"
+                        >
+                          <ChevronDown className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
+                    {settings.alignStripsToLanes !== false && layout.placedStrips.length > 0 && (
+                      <>
+                        <div
+                          className={`text-[10px] px-2 py-1 rounded border ${
+                            alignedCount > 0
+                              ? 'bg-[var(--success-bg)] text-[var(--success-fg)] border-[var(--success-border)]'
+                              : 'bg-[var(--bg-surface)] text-[var(--fg-muted)] border-[var(--border)]'
+                          }`}
+                        >
+                          {alignedCount > 0
+                            ? `Aligned ${alignedCount}/${layout.placedStrips.length} strip${layout.placedStrips.length === 1 ? '' : 's'} across ${distinctAlignedBlots} gel${distinctAlignedBlots === 1 ? '' : 's'} · max Δ ${maxResidualPt.toFixed(1)} pt`
+                            : 'No strips have marked lanes yet — using even spacing'}
+                        </div>
+                        <div className="space-y-1">
+                          {layout.placedStrips.map((ps) => {
+                            const al = ps.laneAlignment;
+                            return (
+                              <div key={ps.strip.id} className="flex items-center justify-between gap-1 text-[10px]">
+                                <span className="truncate text-[var(--fg-secondary)]">{ps.strip.name}</span>
+                                {al?.aligned ? (
+                                  <span className="px-1.5 py-0.5 rounded bg-[var(--success-bg)] text-[var(--success-fg)] shrink-0 font-medium">
+                                    {al.isReference ? 'Ref' : 'Aligned'}
+                                  </span>
+                                ) : (
+                                  <button
+                                    onClick={() => jumpToMarkLanes(ps.strip.id)}
+                                    className="px-1.5 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent-text)] hover:opacity-85 shrink-0 font-medium"
+                                  >
+                                    Mark Lanes
+                                  </button>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </>
+                    )}
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setAlignBoxExpanded(true)}
+                    className="w-full py-1.5 px-2.5 rounded-lg bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-[10.5px] text-[var(--fg-secondary)] flex items-center justify-between"
+                  >
+                    <span className="flex items-center gap-1">
+                      <ChevronRight className="w-3 h-3" />
+                      Cross-gel alignment
+                    </span>
+                    <span className="text-[9.5px] text-[var(--fg-muted)]">Single gel</span>
+                  </button>
+                )}
 
                 {/* Lane Count Stepper */}
+                {tableActive ? (
+                  <div className="bg-[var(--accent-soft)] border border-[var(--accent-border)] rounded-lg p-2.5 space-y-1.5 text-[11px]">
+                    <div className="font-semibold text-[var(--accent-text)] flex items-center gap-1.5">
+                      <Table2 className="w-3.5 h-3.5" />
+                      Nested Label Table Active ({annotationRows.filter((r) => r.visible).length} rows)
+                    </div>
+                    <p className="text-[10px] text-[var(--fg-secondary)] leading-snug">
+                      Labels, styles, and spanning groups are edited in the bottom table (or Excel&apos;s <code className="text-[var(--code-fg)]">Lane_Table</code> sheet).
+                    </p>
+                    <div className="flex gap-1.5">
+                      <button
+                        onClick={() => setShowTableEditor((v) => !v)}
+                        className="flex-1 py-1 rounded bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--accent-border)] text-[var(--accent-text)] font-medium text-[10.5px]"
+                      >
+                        {showTableEditor ? 'Hide Table Editor' : 'Open Table Editor'}
+                      </button>
+                      <button
+                        onClick={() => clearAnnotationTable()}
+                        className="px-2 py-1 rounded bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-[var(--fg-muted)] hover:text-[var(--fg)] text-[10px]"
+                        title="Clear table and switch back to simple single-line lane labels"
+                      >
+                        Switch to Simple
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <button
+                    onClick={() => setShowTableEditor(true)}
+                    className="w-full py-2 px-2.5 rounded-lg bg-[var(--accent-soft)] hover:opacity-90 border border-[var(--accent-border)] text-[11px] text-[var(--accent-text)] font-medium flex items-center justify-center gap-1.5"
+                  >
+                    <Table2 className="w-3.5 h-3.5" />
+                    <span>Build Nested Table / +/− Matrix</span>
+                  </button>
+                )}
+
                 <div className="flex items-center justify-between gap-2 bg-[var(--bg-card)] border border-[var(--border)] rounded-lg px-2.5 py-1.5 text-[11px]">
                   <span className="font-medium text-[var(--fg-secondary)]">Number of Lanes</span>
                   <div className="flex items-center gap-1">
@@ -290,76 +485,181 @@ export const FigureComposer: React.FC = () => {
                   <span>Import Lanes & Groups from Excel (.xlsx)</span>
                 </button>
 
-                <div className="space-y-1.5">
-                  <label className="text-[11px] font-medium text-[var(--fg-secondary)]">Or paste labels (tab, comma, or newline)</label>
-                  <textarea rows={2} value={pasteBox} onChange={(e) => setPasteBox(e.target.value)} placeholder="Vehicle, Drug A - 1 μM, Drug B - 2.5 μM" className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded-md p-2 text-xs text-[var(--fg)] placeholder:text-[var(--fg-muted)] placeholder:opacity-60 resize-none focus:outline-none focus:border-[var(--accent)]" />
-                  <div className="flex gap-1.5">
-                    <button onClick={() => { if (pasteBox.trim()) { setLanesFromText(pasteBox); setPasteBox(''); } }} className="flex-1 py-1 rounded bg-[var(--accent-soft)] hover:opacity-90 border border-[var(--accent-border)] text-[11px] text-[var(--accent-text)] font-medium">
-                      Apply Labels
-                    </button>
-                    <button onClick={() => addLane(false)} className="px-2 py-1 rounded bg-[var(--bg-card)] border border-[var(--border)] text-[11px] text-[var(--fg)]">+ Lane</button>
-                    <button onClick={() => addLane(true)} className="px-2 py-1 rounded bg-[var(--bg-card)] border border-[var(--border)] text-[11px] text-[var(--fg-muted)]" title="Add blank spacer / ladder gap">+ Gap</button>
-                  </div>
-                </div>
-
-                <div className="space-y-1.5">
-                  {lanes.map((l, i) => (
-                    <div key={l.id} className="bg-[var(--bg-card)] border border-[var(--border)] rounded-md p-1.5 space-y-1">
-                      <div className="flex items-center gap-1.5">
-                        <span className="text-[10px] text-[var(--fg-muted)] w-4 text-right tabular-nums">{i + 1}</span>
-                        <input type="text" disabled={l.isSpacer} value={l.isSpacer ? '(spacer / ladder)' : l.label} onChange={(e) => updateLane(l.id, { label: e.target.value })} className="flex-1 min-w-0 bg-[var(--bg-input)] border border-[var(--border)] rounded px-1.5 py-0.5 text-xs text-[var(--fg)] disabled:text-[var(--fg-muted)] disabled:italic" />
-                        <button onClick={() => updateLane(l.id, { bold: !l.bold })} className={`w-5 h-5 rounded text-[10px] font-bold border ${l.bold ? 'bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--accent-text)]' : 'border-[var(--border)] text-[var(--fg-muted)]'}`}>B</button>
-                        <button onClick={() => updateLane(l.id, { italic: !l.italic })} className={`w-5 h-5 rounded text-[10px] italic border ${l.italic ? 'bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--accent-text)]' : 'border-[var(--border)] text-[var(--fg-muted)]'}`}>I</button>
-                        <button onClick={() => removeLane(l.id)} className="p-0.5 text-[var(--fg-muted)] hover:text-[var(--danger-fg)]"><Trash2 className="w-3 h-3" /></button>
-                      </div>
-                      <div className="flex items-center justify-between pl-5 pr-1">
-                        <label className="flex items-center gap-1 text-[10px] text-[var(--fg-muted)] cursor-pointer">
-                          <input type="checkbox" checked={l.isSpacer} onChange={(e) => updateLane(l.id, { isSpacer: e.target.checked })} className="accent-[var(--accent)]" />
-                          <span>Spacer</span>
-                        </label>
-                        {!l.isSpacer && (
-                          <div className="flex items-center gap-1">
-                            {LANE_COLORS.map((hex) => (
-                              <button key={hex} onClick={() => updateLane(l.id, { color: hex })} className={`w-3 h-3 rounded-full border ${l.color === hex ? 'border-[var(--accent)] scale-125 ring-1 ring-[var(--accent)]' : 'border-slate-400'}`} style={{ backgroundColor: hex }} />
-                            ))}
-                          </div>
-                        )}
+                {tableActive ? (
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2 pt-1">
+                      <span className="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--fg-muted)]">
+                        Lane Slots &amp; Spacers
+                      </span>
+                      <div className="flex items-center gap-1">
+                        <button
+                          onClick={() => addLane(false)}
+                          className="px-1.5 py-0.5 rounded bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-[10.5px] text-[var(--fg)]"
+                        >
+                          + Lane
+                        </button>
+                        <button
+                          onClick={() => addLane(true)}
+                          className="px-1.5 py-0.5 rounded bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-[10.5px] text-[var(--fg-muted)]"
+                          title="Add blank spacer / ladder gap"
+                        >
+                          + Gap
+                        </button>
                       </div>
                     </div>
-                  ))}
-                </div>
+
+                    <div className="space-y-1">
+                      {lanes.map((l, i) => {
+                        const summary = l.isSpacer
+                          ? 'spacer / ladder gap'
+                          : composeLaneDisplayLabel(i, lanes, annotationRows);
+                        return (
+                          <div
+                            key={l.id}
+                            className={`border rounded-md px-2 py-1 flex items-center gap-1.5 text-[11px] ${
+                              l.isSpacer
+                                ? 'bg-[var(--bg-surface)] border-dashed border-[var(--border-strong)] opacity-80'
+                                : 'bg-[var(--bg-card)] border-[var(--border)]'
+                            }`}
+                          >
+                            <span className="text-[10px] font-semibold text-[var(--fg-muted)] w-5 shrink-0 tabular-nums">
+                              L{i + 1}
+                            </span>
+                            <span
+                              className={`flex-1 min-w-0 truncate text-[10.5px] ${
+                                l.isSpacer ? 'italic text-[var(--fg-muted)]' : 'text-[var(--fg-secondary)]'
+                              }`}
+                              title={summary}
+                            >
+                              {summary}
+                            </span>
+                            <label
+                              className="flex items-center gap-1 text-[10px] text-[var(--fg-muted)] shrink-0 cursor-pointer"
+                              title="Mark as spacer / ladder gap (breaks spanning group lines)"
+                            >
+                              <input
+                                type="checkbox"
+                                checked={l.isSpacer}
+                                onChange={(e) => updateLane(l.id, { isSpacer: e.target.checked })}
+                                className="accent-[var(--accent)]"
+                              />
+                              <span>Gap</span>
+                            </label>
+                            <button
+                              onClick={() => removeLane(l.id)}
+                              disabled={lanes.length <= 1}
+                              className="p-0.5 text-[var(--fg-muted)] hover:text-[var(--danger-fg)] disabled:opacity-25 shrink-0"
+                              title="Remove lane"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <div className="space-y-1.5">
+                      <label className="text-[11px] font-medium text-[var(--fg-secondary)]">Or paste labels (tab, comma, or newline)</label>
+                      <textarea rows={2} value={pasteBox} onChange={(e) => setPasteBox(e.target.value)} placeholder="Vehicle, Drug A - 1 μM, Drug B - 2.5 μM" className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded-md p-2 text-xs text-[var(--fg)] placeholder:text-[var(--fg-muted)] placeholder:opacity-60 resize-none focus:outline-none focus:border-[var(--accent)]" />
+                      <div className="flex gap-1.5">
+                        <button onClick={() => { if (pasteBox.trim()) { setLanesFromText(pasteBox); setPasteBox(''); } }} className="flex-1 py-1 rounded bg-[var(--accent-soft)] hover:opacity-90 border border-[var(--accent-border)] text-[11px] text-[var(--accent-text)] font-medium">
+                          Apply Labels
+                        </button>
+                        <button onClick={() => addLane(false)} className="px-2 py-1 rounded bg-[var(--bg-card)] border border-[var(--border)] text-[11px] text-[var(--fg)]">+ Lane</button>
+                        <button onClick={() => addLane(true)} className="px-2 py-1 rounded bg-[var(--bg-card)] border border-[var(--border)] text-[11px] text-[var(--fg-muted)]" title="Add blank spacer / ladder gap">+ Gap</button>
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      {lanes.map((l, i) => (
+                        <div key={l.id} className="bg-[var(--bg-card)] border border-[var(--border)] rounded-md p-1.5 space-y-1">
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-[10px] text-[var(--fg-muted)] w-4 text-right tabular-nums">{i + 1}</span>
+                            <input type="text" disabled={l.isSpacer} value={l.isSpacer ? '(spacer / ladder)' : l.label} onChange={(e) => updateLane(l.id, { label: e.target.value })} className="flex-1 min-w-0 bg-[var(--bg-input)] border border-[var(--border)] rounded px-1.5 py-0.5 text-xs text-[var(--fg)] disabled:text-[var(--fg-muted)] disabled:italic" />
+                            <button onClick={() => updateLane(l.id, { bold: !l.bold })} className={`w-5 h-5 rounded text-[10px] font-bold border ${l.bold ? 'bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--accent-text)]' : 'border-[var(--border)] text-[var(--fg-muted)]'}`}>B</button>
+                            <button onClick={() => updateLane(l.id, { italic: !l.italic })} className={`w-5 h-5 rounded text-[10px] italic border ${l.italic ? 'bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--accent-text)]' : 'border-[var(--border)] text-[var(--fg-muted)]'}`}>I</button>
+                            <button onClick={() => removeLane(l.id)} className="p-0.5 text-[var(--fg-muted)] hover:text-[var(--danger-fg)]"><Trash2 className="w-3 h-3" /></button>
+                          </div>
+                          <div className="flex items-center justify-between pl-5 pr-1">
+                            <label className="flex items-center gap-1 text-[10px] text-[var(--fg-muted)] cursor-pointer">
+                              <input type="checkbox" checked={l.isSpacer} onChange={(e) => updateLane(l.id, { isSpacer: e.target.checked })} className="accent-[var(--accent)]" />
+                              <span>Spacer</span>
+                            </label>
+                            {!l.isSpacer && (
+                              <div className="flex items-center gap-1">
+                                {LANE_COLORS.map((hex) => (
+                                  <button key={hex} onClick={() => updateLane(l.id, { color: hex })} className={`w-3 h-3 rounded-full border ${l.color === hex ? 'border-[var(--accent)] scale-125 ring-1 ring-[var(--accent)]' : 'border-slate-400'}`} style={{ backgroundColor: hex }} />
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </>
+                )}
               </div>
             )}
 
             {leftTab === 'groups' && (
               <div className="space-y-3">
-                <div className="flex gap-1.5">
-                  <button onClick={() => addGroupBracket('top')} className="flex-1 py-1.5 rounded bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] text-xs text-[var(--fg)]">+ Top Bracket</button>
-                  <button onClick={() => addGroupBracket('bottom')} className="flex-1 py-1.5 rounded bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] text-xs text-[var(--fg)]">+ Bottom Bracket</button>
-                </div>
-
-                {groups.length === 0 ? (
-                  <p className="text-xs text-[var(--fg-muted)] text-center py-4">
-                    Group brackets span multiple lanes — add manually or import via the Excel metadata template.
-                  </p>
-                ) : (
-                  groups.map((g) => (
-                    <div key={g.id} className="bg-[var(--bg-card)] border border-[var(--border)] rounded-lg p-2.5 space-y-2 text-[11px]">
-                      <div className="flex items-center gap-1.5">
-                        <input type="text" value={g.label} onChange={(e) => updateGroupBracket(g.id, { label: e.target.value })} className="flex-1 bg-[var(--bg-input)] border border-[var(--border)] rounded px-2 py-1 text-xs text-[var(--fg)]" />
-                        <select value={g.position} onChange={(e) => updateGroupBracket(g.id, { position: e.target.value as 'top' | 'bottom' })} className="bg-[var(--bg-input)] border border-[var(--border)] rounded px-1.5 py-1 text-[10px] text-[var(--fg)]">
-                          <option value="top">Top</option>
-                          <option value="bottom">Bottom</option>
-                        </select>
-                        <button onClick={() => removeGroupBracket(g.id)} className="p-1 text-[var(--fg-muted)] hover:text-[var(--danger-fg)]"><Trash2 className="w-3 h-3" /></button>
-                      </div>
-                      <div className="grid grid-cols-3 gap-1.5">
-                        <label className="space-y-0.5"><span className="text-[10px] text-[var(--fg-muted)]">From</span><input type="number" min={1} max={lanes.length} value={g.startLaneIdx + 1} onChange={(e) => updateGroupBracket(g.id, { startLaneIdx: Math.max(0, Number.parseInt(e.target.value, 10) - 1 || 0) })} className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded px-1.5 py-0.5 text-[var(--fg)] tabular-nums" /></label>
-                        <label className="space-y-0.5"><span className="text-[10px] text-[var(--fg-muted)]">To</span><input type="number" min={1} max={lanes.length} value={g.endLaneIdx + 1} onChange={(e) => updateGroupBracket(g.id, { endLaneIdx: Math.min(lanes.length - 1, Math.max(0, Number.parseInt(e.target.value, 10) - 1 || 0)) })} className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded px-1.5 py-0.5 text-[var(--fg)] tabular-nums" /></label>
-                        <label className="space-y-0.5"><span className="text-[10px] text-[var(--fg-muted)]">Tier</span><input type="number" min={0} max={3} value={g.tier} onChange={(e) => updateGroupBracket(g.id, { tier: Math.max(0, Number.parseInt(e.target.value, 10) || 0) })} className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded px-1.5 py-0.5 text-[var(--fg)] tabular-nums" /></label>
-                      </div>
+                {tableActive ? (
+                  <div className="bg-[var(--accent-soft)] border border-[var(--accent-border)] rounded-lg p-3 space-y-2 text-[11px]">
+                    <div className="font-semibold text-[var(--accent-text)] flex items-center gap-1.5">
+                      <Table2 className="w-3.5 h-3.5" />
+                      Groups Managed in Nested Table
                     </div>
-                  ))
+                    <p className="text-[10.5px] text-[var(--fg-secondary)] leading-snug">
+                      Spanning brackets and multi-tier headers are edited as <strong>Group</strong> rows in the bottom table editor (and in Excel&apos;s <code className="text-[var(--code-fg)]">Lane_Table</code> sheet).
+                    </p>
+                    <div className="flex gap-1.5 pt-0.5">
+                      <button
+                        onClick={() => setShowTableEditor(true)}
+                        className="flex-1 py-1 rounded bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--accent-border)] text-[var(--accent-text)] font-medium text-[10.5px]"
+                      >
+                        Open Table Editor
+                      </button>
+                      <button
+                        onClick={() => clearAnnotationTable()}
+                        className="px-2 py-1 rounded bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-[var(--fg-muted)] hover:text-[var(--fg)] text-[10px]"
+                      >
+                        Switch to Simple Brackets
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <div className="flex gap-1.5">
+                      <button onClick={() => addGroupBracket('top')} className="flex-1 py-1.5 rounded bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] text-xs text-[var(--fg)]">+ Top Bracket</button>
+                      <button onClick={() => addGroupBracket('bottom')} className="flex-1 py-1.5 rounded bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] text-xs text-[var(--fg)]">+ Bottom Bracket</button>
+                    </div>
+
+                    {groups.length === 0 ? (
+                      <p className="text-xs text-[var(--fg-muted)] text-center py-4">
+                        Group brackets span multiple lanes — add manually or import via the Excel metadata template.
+                      </p>
+                    ) : (
+                      groups.map((g) => (
+                        <div key={g.id} className="bg-[var(--bg-card)] border border-[var(--border)] rounded-lg p-2.5 space-y-2 text-[11px]">
+                          <div className="flex items-center gap-1.5">
+                            <input type="text" value={g.label} onChange={(e) => updateGroupBracket(g.id, { label: e.target.value })} className="flex-1 bg-[var(--bg-input)] border border-[var(--border)] rounded px-2 py-1 text-xs text-[var(--fg)]" />
+                            <select value={g.position} onChange={(e) => updateGroupBracket(g.id, { position: e.target.value as 'top' | 'bottom' })} className="bg-[var(--bg-input)] border border-[var(--border)] rounded px-1.5 py-1 text-[10px] text-[var(--fg)]">
+                              <option value="top">Top</option>
+                              <option value="bottom">Bottom</option>
+                            </select>
+                            <button onClick={() => removeGroupBracket(g.id)} className="p-1 text-[var(--fg-muted)] hover:text-[var(--danger-fg)]"><Trash2 className="w-3 h-3" /></button>
+                          </div>
+                          <div className="grid grid-cols-3 gap-1.5">
+                            <label className="space-y-0.5"><span className="text-[10px] text-[var(--fg-muted)]">From</span><input type="number" min={1} max={lanes.length} value={g.startLaneIdx + 1} onChange={(e) => updateGroupBracket(g.id, { startLaneIdx: Math.max(0, Number.parseInt(e.target.value, 10) - 1 || 0) })} className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded px-1.5 py-0.5 text-[var(--fg)] tabular-nums" /></label>
+                            <label className="space-y-0.5"><span className="text-[10px] text-[var(--fg-muted)]">To</span><input type="number" min={1} max={lanes.length} value={g.endLaneIdx + 1} onChange={(e) => updateGroupBracket(g.id, { endLaneIdx: Math.min(lanes.length - 1, Math.max(0, Number.parseInt(e.target.value, 10) - 1 || 0)) })} className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded px-1.5 py-0.5 text-[var(--fg)] tabular-nums" /></label>
+                            <label className="space-y-0.5"><span className="text-[10px] text-[var(--fg-muted)]">Tier</span><input type="number" min={0} max={3} value={g.tier} onChange={(e) => updateGroupBracket(g.id, { tier: Math.max(0, Number.parseInt(e.target.value, 10) || 0) })} className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded px-1.5 py-0.5 text-[var(--fg)] tabular-nums" /></label>
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </>
                 )}
               </div>
             )}
@@ -383,14 +683,65 @@ export const FigureComposer: React.FC = () => {
                   )
                 </span>
               </span>
-              <label className="flex items-center gap-1.5 text-[11px] text-[var(--fg-secondary)] cursor-pointer">
-                <input type="checkbox" checked={showClipOverflow} onChange={(e) => setShowClipOverflow(e.target.checked)} className="accent-[var(--accent)]" />
-                <span>Show Clipping Overflow</span>
-              </label>
-              <label className="flex items-center gap-1.5 text-[11px] text-[var(--fg-secondary)] cursor-pointer">
-                <input type="checkbox" checked={showAlignGuides} onChange={(e) => setShowAlignGuides(e.target.checked)} className="accent-[var(--accent)]" />
-                <span>Lane Guides</span>
-              </label>
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setViewMenuOpen((v) => !v)}
+                  className={`px-2 py-0.5 rounded border text-[11px] flex items-center gap-1 transition-colors ${
+                    viewMenuOpen || viewOverlaysCount > 0
+                      ? 'bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--accent-text)] font-medium'
+                      : 'bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border-[var(--border)] text-[var(--fg-secondary)]'
+                  }`}
+                >
+                  <Eye className="w-3 h-3" />
+                  <span>View</span>
+                  {viewOverlaysCount > 0 && (
+                    <span className="px-1 rounded-full bg-[var(--accent)] text-white text-[9.5px] font-bold leading-tight">
+                      {viewOverlaysCount}
+                    </span>
+                  )}
+                  <ChevronDown className="w-3 h-3" />
+                </button>
+                {viewMenuOpen && (
+                  <div className="absolute left-0 top-full mt-1 z-30 w-52 bg-[var(--bg-card)] border border-[var(--border-strong)] rounded-lg shadow-lg p-1.5 space-y-1 text-[11px]">
+                    <label className="flex items-center gap-2 px-1.5 py-1 rounded hover:bg-[var(--bg-hover)] text-[var(--fg)] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={showClipOverflow}
+                        onChange={(e) => setShowClipOverflow(e.target.checked)}
+                        className="accent-[var(--accent)]"
+                      />
+                      <span>Show Clipping Overflow</span>
+                    </label>
+                    <label className="flex items-center gap-2 px-1.5 py-1 rounded hover:bg-[var(--bg-hover)] text-[var(--fg)] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={showAlignGuides}
+                        onChange={(e) => setShowAlignGuides(e.target.checked)}
+                        className="accent-[var(--accent)]"
+                      />
+                      <span>Lane Guides</span>
+                    </label>
+                  </div>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowTableEditor((v) => !v)}
+                className={`px-2 py-0.5 rounded border text-[11px] flex items-center gap-1 transition-colors ${
+                  showTableEditor || tableActive
+                    ? 'bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--accent-text)] font-medium'
+                    : 'bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border-[var(--border)] text-[var(--fg-secondary)]'
+                }`}
+              >
+                <Table2 className="w-3 h-3" />
+                <span>Nested Label Table</span>
+                {annotationRows.length > 0 && (
+                  <span className="px-1 rounded-full bg-[var(--accent)] text-white text-[9.5px] font-bold leading-tight">
+                    {annotationRows.filter((r) => r.visible).length}
+                  </span>
+                )}
+              </button>
             </div>
             <div className="flex items-center gap-1">
               <button onClick={() => setZoom((z) => Math.max(0.5, z * 0.85))} className="p-1 text-[var(--fg-muted)] hover:text-[var(--fg)]"><Minus className="w-3.5 h-3.5" /></button>
@@ -495,6 +846,53 @@ export const FigureComposer: React.FC = () => {
                   </g>
                 ))}
 
+                {layout.placedAnnotations.map((prim) => {
+                  if (prim.kind === 'line') {
+                    return (
+                      <line
+                        key={prim.id}
+                        x1={prim.x1}
+                        y1={prim.y1}
+                        x2={prim.x2}
+                        y2={prim.y2}
+                        stroke={prim.color}
+                        strokeWidth={prim.strokeWidthPt}
+                      />
+                    );
+                  }
+                  if (prim.kind === 'polygon') {
+                    return (
+                      <polygon
+                        key={prim.id}
+                        points={prim.points.map(([x, y]) => `${x},${y}`).join(' ')}
+                        fill={prim.fill ?? 'none'}
+                        stroke={prim.stroke ?? 'none'}
+                        strokeWidth={prim.strokeWidthPt}
+                      />
+                    );
+                  }
+                  const hasAngle = Math.abs(prim.angleDeg) > 0.5;
+                  return (
+                    <text
+                      key={prim.id}
+                      x={hasAngle ? undefined : prim.x}
+                      y={hasAngle ? undefined : prim.y}
+                      transform={
+                        hasAngle
+                          ? `translate(${prim.x}, ${prim.y}) rotate(${prim.angleDeg})`
+                          : undefined
+                      }
+                      fontSize={prim.fontSizePt}
+                      fontWeight={prim.bold ? 700 : 400}
+                      fontStyle={prim.italic ? 'italic' : 'normal'}
+                      fill={prim.color}
+                      textAnchor={prim.anchor}
+                    >
+                      {prim.text}
+                    </text>
+                  );
+                })}
+
                 {layout.placedFooter.map((line, i) => (
                   <text key={i} x={line.x} y={line.y} fontSize={settings.fontSizePt} fill="#000000" textAnchor={line.align === 'center' ? 'middle' : 'start'}>
                     {line.text}
@@ -503,6 +901,10 @@ export const FigureComposer: React.FC = () => {
               </svg>
             </div>
           </div>
+
+          {showTableEditor && (
+            <LaneAnnotationTableEditor onClose={() => setShowTableEditor(false)} />
+          )}
         </main>
 
         {/* Right Panel */}
@@ -510,7 +912,7 @@ export const FigureComposer: React.FC = () => {
           <section className="space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-[10px] font-semibold uppercase tracking-wider text-[var(--fg-muted)]">
-                ④ Strip Geometry
+                ④ Figure Size &amp; Output
               </h3>
               <div className="flex items-center bg-[var(--bg-panel-bar)] border border-[var(--border)] rounded p-0.5 text-[10px]">
                 {(['mm', 'in', 'pt'] as const).map((u) => (
@@ -529,114 +931,275 @@ export const FigureComposer: React.FC = () => {
               </div>
             </div>
 
-            {[
-              { label: 'Strip Width', key: 'stripWidthPt' as const, min: 20, max: 600, step: 1 },
-              { label: 'Strip Gap', key: 'stripGapPt' as const, min: 0, max: 30, step: 0.5 },
-              { label: 'Padding', key: 'paddingPt' as const, min: 6, max: 48, step: 1 },
-            ].map((ctrl) => (
-              <div key={ctrl.key} className="flex items-center gap-1.5 text-[11px]">
-                <span className="w-[68px] text-[var(--fg-muted)] shrink-0">{ctrl.label}</span>
+            {/* Final Figure Size (W × H) */}
+            <div className="bg-[var(--bg-card)] border border-[var(--border)] rounded-lg p-2.5 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10.5px] font-medium text-[var(--fg-secondary)]">
+                  Final Figure Size ({unit})
+                </span>
+              </div>
+
+              <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-1.5 text-[11px]">
+                <label className="flex items-center gap-1 bg-[var(--bg-input)] border border-[var(--border)] rounded px-1.5 py-1 focus-within:border-[var(--accent)]">
+                  <span className="text-[10px] font-semibold text-[var(--fg-muted)]">W</span>
+                  <input
+                    type="number"
+                    step={unitInputStep}
+                    min={0.1}
+                    value={widthDraft ?? Number(ptToUnit(layout.widthPt, unit).toFixed(unitDecimals))}
+                    onFocus={(e) => setWidthDraft(e.target.value)}
+                    onChange={(e) => {
+                      const valStr = e.target.value;
+                      setWidthDraft(valStr);
+                      const v = Number.parseFloat(valStr);
+                      if (Number.isFinite(v) && v >= ptToUnit(16, unit)) {
+                        if (valStr.endsWith('.') || (unit === 'in' && /^\d+\.\d{1}$/.test(valStr))) {
+                          return;
+                        }
+                        applyTargetDimension('width', unitToPt(v, unit));
+                      }
+                    }}
+                    onBlur={(e) => commitDimensionDraft('width', e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        commitDimensionDraft('width', e.currentTarget.value);
+                        e.currentTarget.blur();
+                      } else if (e.key === 'Escape') {
+                        setWidthDraft(null);
+                        e.currentTarget.blur();
+                      }
+                    }}
+                    className="w-full min-w-0 bg-transparent text-right tabular-nums text-[var(--fg)] text-[11px] focus:outline-none"
+                  />
+                </label>
+                <span className="text-[var(--fg-muted)] text-[10px]">×</span>
+                <label
+                  className={`flex items-center gap-1 bg-[var(--bg-input)] border border-[var(--border)] rounded px-1.5 py-1 ${
+                    heightEditable ? 'focus-within:border-[var(--accent)]' : 'opacity-60'
+                  }`}
+                >
+                  <span className="text-[10px] font-semibold text-[var(--fg-muted)]">H</span>
+                  <input
+                    type="number"
+                    step={unitInputStep}
+                    min={0.1}
+                    disabled={!heightEditable}
+                    value={heightDraft ?? Number(ptToUnit(layout.heightPt, unit).toFixed(unitDecimals))}
+                    onFocus={(e) => setHeightDraft(e.target.value)}
+                    onChange={(e) => {
+                      const valStr = e.target.value;
+                      setHeightDraft(valStr);
+                      const v = Number.parseFloat(valStr);
+                      if (Number.isFinite(v) && v >= ptToUnit(16, unit)) {
+                        if (valStr.endsWith('.') || (unit === 'in' && /^\d+\.\d{1}$/.test(valStr))) {
+                          return;
+                        }
+                        applyTargetDimension('height', unitToPt(v, unit));
+                      }
+                    }}
+                    onBlur={(e) => commitDimensionDraft('height', e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        commitDimensionDraft('height', e.currentTarget.value);
+                        e.currentTarget.blur();
+                      } else if (e.key === 'Escape') {
+                        setHeightDraft(null);
+                        e.currentTarget.blur();
+                      }
+                    }}
+                    className="w-full min-w-0 bg-transparent text-right tabular-nums text-[var(--fg)] text-[11px] focus:outline-none disabled:cursor-not-allowed"
+                  />
+                </label>
+              </div>
+
+              <div className="text-[9.5px] text-[var(--fg-muted)] tabular-nums text-center">
+                {unit === 'in'
+                  ? `${formatDimInUnit(layout.widthPt, 'mm')} × ${formatDimInUnit(layout.heightPt, 'mm')} mm`
+                  : `${formatDimInUnit(layout.widthPt, 'in')} × ${formatDimInUnit(layout.heightPt, 'in')} in`}{' '}
+                · {exportPxW} × {exportPxH} px @ {targetDpi} DPI
+              </div>
+
+              {/* Figure Width Slider */}
+              <div className="flex items-center gap-1.5 pt-0.5">
                 <input
                   type="range"
                   className="bwz-slider flex-1 min-w-0"
-                  min={ctrl.min}
-                  max={ctrl.max}
-                  step={ctrl.step}
-                  value={Math.max(ctrl.min, Math.min(ctrl.max, settings[ctrl.key]))}
-                  onChange={(e) =>
-                    updateFigureSettings({ [ctrl.key]: Number.parseFloat(e.target.value) })
-                  }
-                />
-                <input
-                  type="number"
-                  step={unitInputStep}
-                  value={Number(ptToUnit(settings[ctrl.key], unit).toFixed(unitDecimals))}
-                  onChange={(e) => {
-                    const v = Number.parseFloat(e.target.value);
-                    if (Number.isFinite(v)) {
-                      const pt = Math.max(ctrl.min, Math.min(ctrl.max, unitToPt(v, unit)));
-                      updateFigureSettings({ [ctrl.key]: Math.round(pt * 100) / 100 });
-                    }
+                  min={sliderMinPt}
+                  max={sliderMaxPt}
+                  step={0.5}
+                  value={Math.max(sliderMinPt, Math.min(sliderMaxPt, layout.widthPt))}
+                  onPointerDown={() => {
+                    dragBaselineRef.current = settings;
                   }}
-                  className="w-14 bg-[var(--bg-input)] border border-[var(--border)] rounded px-1 py-0.5 text-right tabular-nums text-[var(--fg)] text-[10.5px]"
+                  onPointerUp={() => {
+                    dragBaselineRef.current = null;
+                  }}
+                  onPointerCancel={() => {
+                    dragBaselineRef.current = null;
+                  }}
+                  onChange={(e) => {
+                    const targetPt = Number.parseFloat(e.target.value);
+                    applyTargetDimension(
+                      'width',
+                      targetPt,
+                      scaleTextWithSize ? (dragBaselineRef.current ?? settings) : settings
+                    );
+                  }}
                 />
-                <span className="w-5 text-[10px] text-[var(--fg-muted)] shrink-0">{unit}</span>
               </div>
-            ))}
 
-            {/* Border width stays in points (journal standard for strokes) */}
-            <div className="flex items-center gap-1.5 text-[11px]">
-              <span className="w-[68px] text-[var(--fg-muted)] shrink-0">Border</span>
-              <input
-                type="range"
-                className="bwz-slider flex-1 min-w-0"
-                min={0}
-                max={3}
-                step={0.25}
-                value={settings.borderWidthPt}
-                onChange={(e) =>
-                  updateFigureSettings({ borderWidthPt: Number.parseFloat(e.target.value) })
-                }
-              />
-              <input
-                type="number"
-                step={0.25}
-                min={0}
-                max={6}
-                value={settings.borderWidthPt}
-                onChange={(e) => {
-                  const v = Number.parseFloat(e.target.value);
-                  if (Number.isFinite(v) && v >= 0) {
-                    updateFigureSettings({ borderWidthPt: Math.min(6, v) });
-                  }
-                }}
-                className="w-14 bg-[var(--bg-input)] border border-[var(--border)] rounded px-1 py-0.5 text-right tabular-nums text-[var(--fg)] text-[10.5px]"
-              />
-              <span className="w-5 text-[10px] text-[var(--fg-muted)] shrink-0">pt</span>
+              {!scaleTextWithSize && settings.stripWidthPt <= 18 && (
+                <div className="text-[9.5px] text-[var(--fg-muted)] leading-snug">
+                  At min strip width — enable &ldquo;Scale text&rdquo; or reduce padding/font for narrower figures.
+                </div>
+              )}
+
+              {/* Quick Multipanel Width Presets */}
+              <div className="grid grid-cols-4 gap-1">
+                {widthPresets.map((preset) => {
+                  const isActive = Math.abs(layout.widthPt - preset.pt) < 1.5;
+                  return (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      onClick={() => applyTargetDimension('width', preset.pt)}
+                      className={`py-0.5 rounded text-[10px] border transition-colors tabular-nums ${
+                        isActive
+                          ? 'bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--accent-text)] font-medium'
+                          : 'bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border-[var(--border)] text-[var(--fg-secondary)]'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <label className="flex items-center gap-1.5 text-[10.5px] text-[var(--fg-secondary)] cursor-pointer pt-0.5">
+                <input
+                  type="checkbox"
+                  checked={scaleTextWithSize}
+                  onChange={(e) => setScaleTextWithSize(e.target.checked)}
+                  className="accent-[var(--accent)]"
+                />
+                <span>Scale text &amp; spacing with size</span>
+              </label>
             </div>
 
-            {/* Live Effective Print Resolution (300 PPI) Indicator */}
+            {/* Output Resolution (300 / 600 DPI) Card */}
             {hasStrips && (
               <div
                 className={`rounded-lg border p-2 space-y-1.5 text-[10.5px] ${
-                  allAt300Ppi
+                  !layout.anyBlotLimited
                     ? 'bg-[var(--success-bg)] border-[var(--success-border)] text-[var(--success-fg)]'
                     : 'bg-[var(--warn-bg)] border-[var(--warn-border)] text-[var(--warn-fg)]'
                 }`}
               >
-                <div className="flex items-center justify-between gap-1 font-medium">
-                  <span className="flex items-center gap-1">
-                    {allAt300Ppi ? (
+                <div className="flex items-center justify-between gap-1">
+                  <span className="flex items-center gap-1 font-medium">
+                    {!layout.anyBlotLimited ? (
                       <CheckCircle2 className="w-3 h-3 shrink-0" />
                     ) : (
                       <AlertTriangle className="w-3 h-3 shrink-0" />
                     )}
-                    Effective Print PPI
+                    Output DPI
                   </span>
-                  <span className="tabular-nums font-bold">
-                    {Math.round(minEffectivePpi)} PPI{!allAt300Ppi ? ' (<300)' : ''}
-                  </span>
-                </div>
-                {layout.placedStrips.length > 1 && (
-                  <div className="space-y-0.5 text-[9.5px] opacity-90 max-h-20 overflow-y-auto">
-                    {layout.placedStrips.map((ps) => (
-                      <div key={ps.strip.id} className="flex items-center justify-between gap-1">
-                        <span className="truncate">{ps.strip.name}</span>
-                        <span className="tabular-nums shrink-0">{Math.round(ps.effectivePpi)} PPI</span>
-                      </div>
+                  <div className="flex items-center gap-0.5 bg-[var(--bg-card)]/60 border border-current/20 rounded p-0.5">
+                    {([300, 600] as const).map((val) => (
+                      <button
+                        key={val}
+                        type="button"
+                        onClick={() => updateFigureSettings({ targetDpi: val })}
+                        className={`px-1.5 py-0.25 rounded text-[9.5px] font-semibold tabular-nums transition-colors ${
+                          targetDpi === val
+                            ? 'bg-[var(--bg-card)] text-[var(--fg)] shadow-xs'
+                            : 'opacity-70 hover:opacity-100'
+                        }`}
+                      >
+                        {val}
+                      </button>
                     ))}
                   </div>
-                )}
-                {!allAt300Ppi && (
-                  <button
-                    onClick={() => updateFigureSettings({ stripWidthPt: snapTo300PpiWidthPt })}
-                    className="w-full py-1 px-2 rounded bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--warn-border)] text-[var(--fg)] text-[10px] font-medium tabular-nums"
-                  >
-                    Snap to 300 PPI ({formatDimInUnit(snapTo300PpiWidthPt, unit)} {unit})
-                  </button>
+                </div>
+
+                {!layout.anyBlotLimited ? (
+                  <div className="space-y-0.5">
+                    <div className="font-bold tabular-nums">{targetDpi} DPI</div>
+                    <div className="text-[9.5px] opacity-85 leading-snug">
+                      Blots adjusted to {targetDpi} DPI on export (no upsampling).
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-1">
+                    <div className="flex items-baseline justify-between gap-1">
+                      <span className="font-bold tabular-nums">
+                        {Math.round(layout.minOutputDpi)} DPI
+                      </span>
+                      <span className="text-[9.5px] opacity-85">Blot resolution limit</span>
+                    </div>
+                    <div className="text-[9.5px] opacity-90 leading-snug">
+                      Native blot pixels preserved (no upsampling); text &amp; vectors stay {targetDpi} DPI.
+                    </div>
+                    {layout.placedStrips.length > 1 && (
+                      <div className="space-y-0.5 text-[9.5px] opacity-90 max-h-20 overflow-y-auto pt-0.5">
+                        {layout.placedStrips.map((ps) => (
+                          <div key={ps.strip.id} className="flex items-center justify-between gap-1">
+                            <span className="truncate">{ps.strip.name}</span>
+                            <span className="tabular-nums shrink-0">
+                              {Math.round(ps.outputDpi)} DPI{ps.isBlotLimited ? ' (native)' : ''}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => applyTargetDimension('width', maxTargetDpiFigureWidthPt)}
+                      className="w-full py-1 px-2 rounded bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--warn-border)] text-[var(--fg)] text-[10px] font-medium tabular-nums"
+                    >
+                      Fit to {targetDpi} DPI ({formatDimInUnit(maxTargetDpiFigureWidthPt, unit)} {unit})
+                    </button>
+                  </div>
                 )}
               </div>
             )}
+
+            {/* Strip Width & Gap (always visible); Padding & Border under Advanced below */}
+            <div className="space-y-2 pt-1">
+              {[
+                { label: 'Strip Width', key: 'stripWidthPt' as const, min: 16, max: 600, step: 1 },
+                { label: 'Strip Gap', key: 'stripGapPt' as const, min: 0, max: 30, step: 0.5 },
+              ].map((ctrl) => (
+                <div key={ctrl.key} className="flex items-center gap-1.5 text-[11px]">
+                  <span className="w-[68px] text-[var(--fg-muted)] shrink-0">{ctrl.label}</span>
+                  <input
+                    type="range"
+                    className="bwz-slider flex-1 min-w-0"
+                    min={ctrl.min}
+                    max={ctrl.max}
+                    step={ctrl.step}
+                    value={Math.max(ctrl.min, Math.min(ctrl.max, settings[ctrl.key]))}
+                    onChange={(e) =>
+                      updateFigureSettings({ [ctrl.key]: Number.parseFloat(e.target.value) })
+                    }
+                  />
+                  <input
+                    type="number"
+                    step={unitInputStep}
+                    value={Number(ptToUnit(settings[ctrl.key], unit).toFixed(unitDecimals))}
+                    onChange={(e) => {
+                      const v = Number.parseFloat(e.target.value);
+                      if (Number.isFinite(v)) {
+                        const pt = Math.max(ctrl.min, Math.min(ctrl.max, unitToPt(v, unit)));
+                        updateFigureSettings({ [ctrl.key]: Math.round(pt * 100) / 100 });
+                      }
+                    }}
+                    className="w-14 bg-[var(--bg-input)] border border-[var(--border)] rounded px-1 py-0.5 text-right tabular-nums text-[var(--fg)] text-[10.5px]"
+                  />
+                  <span className="w-5 text-[10px] text-[var(--fg-muted)] shrink-0">{unit}</span>
+                </div>
+              ))}
+            </div>
           </section>
 
           <section className="space-y-2.5 pt-3 border-t border-[var(--border)]">
@@ -690,76 +1253,192 @@ export const FigureComposer: React.FC = () => {
               </div>
             </div>
 
-            <div className="space-y-1">
-              <span className="text-[11px] text-[var(--fg-muted)]">Lane Label Angle</span>
-              <div className="grid grid-cols-4 gap-1">
-                {[0, -45, -60, -90].map((deg) => (
-                  <button key={deg} onClick={() => updateFigureSettings({ laneLabelAngleDeg: deg })} className={`py-1 rounded text-[11px] border ${settings.laneLabelAngleDeg === deg ? 'bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--accent-text)] font-medium' : 'bg-[var(--bg-card)] border-[var(--border)] text-[var(--fg-secondary)]'}`}>
-                    {deg}°
-                  </button>
-                ))}
+            {!tableActive && (
+              <div className="space-y-1">
+                <span className="text-[11px] text-[var(--fg-muted)]">Lane Label Angle</span>
+                <div className="grid grid-cols-4 gap-1">
+                  {[0, -45, -60, -90].map((deg) => (
+                    <button key={deg} onClick={() => updateFigureSettings({ laneLabelAngleDeg: deg })} className={`py-1 rounded text-[11px] border ${settings.laneLabelAngleDeg === deg ? 'bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--accent-text)] font-medium' : 'bg-[var(--bg-card)] border-[var(--border)] text-[var(--fg-secondary)]'}`}>
+                      {deg}°
+                    </button>
+                  ))}
+                </div>
               </div>
-            </div>
-
-            {[
-              { label: 'Protein', key: 'proteinLabelSizePt' as const },
-              { label: 'MW', key: 'mwLabelSizePt' as const },
-              { label: 'Lane', key: 'laneLabelSizePt' as const },
-              { label: 'Group', key: 'groupLabelSizePt' as const },
-              { label: 'Footer', key: 'fontSizePt' as const },
-            ].map((ctrl) => (
-              <div key={ctrl.key} className="flex items-center gap-1.5 text-[11px]">
-                <span className="w-[54px] text-[var(--fg-muted)] shrink-0">{ctrl.label}</span>
-                <input
-                  type="range"
-                  className="bwz-slider flex-1 min-w-0"
-                  min={4}
-                  max={24}
-                  step={0.5}
-                  value={Math.max(4, Math.min(24, settings[ctrl.key]))}
-                  onChange={(e) =>
-                    updateFigureSettings({ [ctrl.key]: Number.parseFloat(e.target.value) })
-                  }
-                />
-                <input
-                  type="number"
-                  min={3}
-                  max={36}
-                  step={0.5}
-                  value={settings[ctrl.key]}
-                  onChange={(e) => {
-                    const v = Number.parseFloat(e.target.value);
-                    if (Number.isFinite(v) && v >= 3 && v <= 36) {
-                      updateFigureSettings({ [ctrl.key]: v });
-                    }
-                  }}
-                  className="w-12 bg-[var(--bg-input)] border border-[var(--border)] rounded px-1 py-0.5 text-right tabular-nums text-[var(--fg)] text-[10.5px]"
-                />
-                <span className="w-4 text-[10px] text-[var(--fg-muted)] shrink-0">pt</span>
-              </div>
-            ))}
-
-            <div className="grid grid-cols-2 gap-2 text-[11px]">
-              <label className="space-y-1">
-                <span className="text-[var(--fg-muted)]">Protein Side</span>
-                <select value={settings.proteinLabelSide} onChange={(e) => updateFigureSettings({ proteinLabelSide: e.target.value as 'left' | 'right' })} className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded px-2 py-1 text-[var(--fg)]">
-                  <option value="right">Right</option>
-                  <option value="left">Left</option>
-                </select>
-              </label>
-              <label className="space-y-1">
-                <span className="text-[var(--fg-muted)]">MW Side</span>
-                <select value={settings.mwSide} onChange={(e) => updateFigureSettings({ mwSide: e.target.value as 'left' | 'right' })} className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded px-2 py-1 text-[var(--fg)]">
-                  <option value="left">Left</option>
-                  <option value="right">Right</option>
-                </select>
-              </label>
-            </div>
+            )}
 
             <label className="flex items-center justify-between text-[11px] text-[var(--fg-secondary)] cursor-pointer">
               <span>Show "kDa" header</span>
               <input type="checkbox" checked={settings.showMwHeaderKda} onChange={(e) => updateFigureSettings({ showMwHeaderKda: e.target.checked })} className="accent-[var(--accent)]" />
             </label>
+
+            {/* Collapsible Advanced Layout & Typography */}
+            <button
+              type="button"
+              onClick={() => setShowAdvancedStyle((v) => !v)}
+              className="w-full py-1 px-2 rounded bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-[10.5px] text-[var(--fg-secondary)] flex items-center justify-between"
+            >
+              <span className="flex items-center gap-1">
+                {showAdvancedStyle ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+                Advanced Layout &amp; Typography
+              </span>
+            </button>
+
+            {showAdvancedStyle && (
+              <div className="space-y-2.5 pt-1 pl-1">
+                <div className="flex items-center gap-1.5 text-[11px]">
+                  <span className="w-[54px] text-[var(--fg-muted)] shrink-0">Padding</span>
+                  <input
+                    type="range"
+                    className="bwz-slider flex-1 min-w-0"
+                    min={0}
+                    max={48}
+                    step={1}
+                    value={Math.max(0, Math.min(48, settings.paddingPt))}
+                    onChange={(e) =>
+                      updateFigureSettings({ paddingPt: Number.parseFloat(e.target.value) })
+                    }
+                  />
+                  <input
+                    type="number"
+                    step={unitInputStep}
+                    value={Number(ptToUnit(settings.paddingPt, unit).toFixed(unitDecimals))}
+                    onChange={(e) => {
+                      const v = Number.parseFloat(e.target.value);
+                      if (Number.isFinite(v)) {
+                        const pt = Math.max(0, Math.min(48, unitToPt(v, unit)));
+                        updateFigureSettings({ paddingPt: Math.round(pt * 100) / 100 });
+                      }
+                    }}
+                    className="w-12 bg-[var(--bg-input)] border border-[var(--border)] rounded px-1 py-0.5 text-right tabular-nums text-[var(--fg)] text-[10.5px]"
+                  />
+                  <span className="w-4 text-[10px] text-[var(--fg-muted)] shrink-0">{unit}</span>
+                </div>
+
+                <div className="flex items-center gap-1.5 text-[11px]">
+                  <span className="w-[54px] text-[var(--fg-muted)] shrink-0">Border</span>
+                  <input
+                    type="range"
+                    className="bwz-slider flex-1 min-w-0"
+                    min={0}
+                    max={3}
+                    step={0.25}
+                    value={settings.borderWidthPt}
+                    onChange={(e) =>
+                      updateFigureSettings({ borderWidthPt: Number.parseFloat(e.target.value) })
+                    }
+                  />
+                  <input
+                    type="number"
+                    step={0.25}
+                    min={0}
+                    max={6}
+                    value={settings.borderWidthPt}
+                    onChange={(e) => {
+                      const v = Number.parseFloat(e.target.value);
+                      if (Number.isFinite(v) && v >= 0) {
+                        updateFigureSettings({ borderWidthPt: Math.min(6, v) });
+                      }
+                    }}
+                    className="w-12 bg-[var(--bg-input)] border border-[var(--border)] rounded px-1 py-0.5 text-right tabular-nums text-[var(--fg)] text-[10.5px]"
+                  />
+                  <span className="w-4 text-[10px] text-[var(--fg-muted)] shrink-0">pt</span>
+                </div>
+
+                {[
+                  { label: 'Protein', key: 'proteinLabelSizePt' as const },
+                  { label: 'MW', key: 'mwLabelSizePt' as const },
+                  { label: 'Lane', key: 'laneLabelSizePt' as const },
+                  { label: 'Group', key: 'groupLabelSizePt' as const },
+                  { label: 'Footer', key: 'fontSizePt' as const },
+                ].map((ctrl) => (
+                  <div key={ctrl.key} className="flex items-center gap-1.5 text-[11px]">
+                    <span className="w-[54px] text-[var(--fg-muted)] shrink-0">{ctrl.label}</span>
+                    <input
+                      type="range"
+                      className="bwz-slider flex-1 min-w-0"
+                      min={4}
+                      max={24}
+                      step={0.5}
+                      value={Math.max(4, Math.min(24, settings[ctrl.key]))}
+                      onChange={(e) =>
+                        updateFigureSettings({ [ctrl.key]: Number.parseFloat(e.target.value) })
+                      }
+                    />
+                    <input
+                      type="number"
+                      min={3}
+                      max={36}
+                      step={0.5}
+                      value={settings[ctrl.key]}
+                      onChange={(e) => {
+                        const v = Number.parseFloat(e.target.value);
+                        if (Number.isFinite(v) && v >= 3 && v <= 36) {
+                          updateFigureSettings({ [ctrl.key]: v });
+                        }
+                      }}
+                      className="w-12 bg-[var(--bg-input)] border border-[var(--border)] rounded px-1 py-0.5 text-right tabular-nums text-[var(--fg)] text-[10.5px]"
+                    />
+                    <span className="w-4 text-[10px] text-[var(--fg-muted)] shrink-0">pt</span>
+                  </div>
+                ))}
+
+                <div className="grid grid-cols-2 gap-2 text-[11px]">
+                  <label className="space-y-1">
+                    <span className="text-[var(--fg-muted)]">Protein Side</span>
+                    <select value={settings.proteinLabelSide} onChange={(e) => updateFigureSettings({ proteinLabelSide: e.target.value as 'left' | 'right' })} className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded px-2 py-1 text-[var(--fg)]">
+                      <option value="right">Right</option>
+                      <option value="left">Left</option>
+                    </select>
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[var(--fg-muted)]">MW Side</span>
+                    <select value={settings.mwSide} onChange={(e) => updateFigureSettings({ mwSide: e.target.value as 'left' | 'right' })} className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded px-2 py-1 text-[var(--fg)]">
+                      <option value="left">Left</option>
+                      <option value="right">Right</option>
+                    </select>
+                  </label>
+                </div>
+
+                {annotationRows.length > 0 && (
+                  <div className="pt-2 border-t border-[var(--border)] space-y-2 text-[11px]">
+                    <div className="flex items-center gap-1.5">
+                      <span className="w-[54px] text-[var(--fg-muted)] shrink-0">Row Gap</span>
+                      <input
+                        type="range"
+                        className="bwz-slider flex-1 min-w-0"
+                        min={0}
+                        max={14}
+                        step={0.5}
+                        value={settings.annotationRowGapPt ?? 3.5}
+                        onChange={(e) =>
+                          updateFigureSettings({
+                            annotationRowGapPt: Number.parseFloat(e.target.value),
+                          })
+                        }
+                      />
+                      <span className="w-10 text-right tabular-nums text-[var(--fg-secondary)] text-[10.5px]">
+                        {(settings.annotationRowGapPt ?? 3.5).toFixed(1)} pt
+                      </span>
+                    </div>
+                    <label className="flex items-center justify-between gap-2">
+                      <span className="text-[var(--fg-muted)]">Row Header Side</span>
+                      <select
+                        value={settings.annotationRowLabelSide ?? 'left'}
+                        onChange={(e) =>
+                          updateFigureSettings({
+                            annotationRowLabelSide: e.target.value as 'left' | 'right',
+                          })
+                        }
+                        className="bg-[var(--bg-input)] border border-[var(--border)] rounded px-2 py-0.5 text-[var(--fg)]"
+                      >
+                        <option value="left">Left</option>
+                        <option value="right">Right</option>
+                      </select>
+                    </label>
+                  </div>
+                )}
+              </div>
+            )}
           </section>
 
           <section className="space-y-2 pt-3 border-t border-[var(--border)]">

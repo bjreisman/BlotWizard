@@ -1,5 +1,7 @@
 import { create } from 'zustand';
 import {
+  type AnnotationDock,
+  type AnnotationRowType,
   type AntibodyRecord,
   type BandRoiOverride,
   type BlotAsset,
@@ -10,6 +12,7 @@ import {
   type ExperimentMetadata,
   type FigureSettings,
   type GroupBracket,
+  type LaneAnnotationRow,
   type LaneItem,
   type LevelsSettings,
   type MetadataSuggestions,
@@ -32,6 +35,15 @@ import {
 import { importExcelMetadataBytes } from '../lib/excelMetadata';
 import { computeAutoLevels, getRotatedDimensions } from '../lib/imageRenderer';
 import {
+  type AnnotationPresetId,
+  buildAnnotationPreset,
+  createAnnotationRow,
+  migrateLegacyLanesAndGroups,
+  parseClipboardTableToAnnotationRows,
+  removeLaneFromAnnotationRows,
+  syncAnnotationRowsToLaneCount,
+} from '../lib/laneAnnotations';
+import {
   autoDetectLanesForStrip,
   createEvenLaneMarks,
   resolveStripLaneMarks,
@@ -50,6 +62,7 @@ import {
   localFileToFile,
   pickLocalFilesWithPaths,
   pickWorkspaceFolder,
+  readLocalProjectBundle,
   suggestWorkspaceDir,
 } from '../lib/workspaceFs';
 import { saveWorkspaceFolder } from '../lib/workspaceSaver';
@@ -86,6 +99,7 @@ interface Snapshot {
   strips: BlotStrip[];
   lanes: LaneItem[];
   groups: GroupBracket[];
+  annotationRows: LaneAnnotationRow[];
   figureSettings: FigureSettings;
   quantification: QuantificationSettings;
 }
@@ -95,6 +109,7 @@ interface ProjectStore {
   strips: BlotStrip[];
   lanes: LaneItem[];
   groups: GroupBracket[];
+  annotationRows: LaneAnnotationRow[];
   figureSettings: FigureSettings;
   metadata: ExperimentMetadata;
   quantification: QuantificationSettings;
@@ -152,6 +167,7 @@ interface ProjectStore {
   pushUndoSnapshot: () => void;
 
   importViaNativeOrFallback: () => Promise<boolean>;
+  openSavedSessionViaNativeOrFallback: () => Promise<boolean>;
   importFiles: (files: FileList | File[], sourceHints?: Record<string, { fullPath: string; parentDir: string }>) => Promise<void>;
   importExcelFile: (file: File) => Promise<void>;
   removeBlot: (blotId: string) => void;
@@ -224,6 +240,29 @@ interface ProjectStore {
   updateGroupBracket: (groupId: string, patch: Partial<GroupBracket>) => void;
   removeGroupBracket: (groupId: string) => void;
 
+  setAnnotationRows: (rows: LaneAnnotationRow[], recordUndo?: boolean) => void;
+  addAnnotationRow: (type: AnnotationRowType, dock?: AnnotationDock) => string;
+  updateAnnotationRow: (rowId: string, patch: Partial<LaneAnnotationRow>) => void;
+  updateAnnotationCell: (rowId: string, laneIdx: number, value: string, recordUndo?: boolean) => void;
+  fillAnnotationRowRange: (rowId: string, startIdx: number, endIdx: number, value: string) => void;
+  moveAnnotationRow: (rowId: string, dir: -1 | 1) => void;
+  toggleAnnotationRowDock: (rowId: string) => void;
+  duplicateAnnotationRow: (rowId: string) => void;
+  removeAnnotationRow: (rowId: string) => void;
+  convertLegacyLabelsToTable: () => void;
+  clearAnnotationTable: () => void;
+  applyAnnotationPreset: (presetId: AnnotationPresetId) => void;
+  importAnnotationTableFromPaste: (
+    rawText: string,
+    options?: {
+      transpose?: boolean;
+      hasRowHeaders?: boolean | 'auto';
+      dock?: AnnotationDock;
+      mode?: 'replace' | 'append';
+      resizeLanesToMatch?: boolean;
+    }
+  ) => number;
+
   updateFigureSettings: (patch: Partial<FigureSettings>) => void;
   updateMetadata: (patch: Partial<ExperimentMetadata>) => void;
 
@@ -239,6 +278,7 @@ function takeSnapshot(state: ProjectStore): Snapshot {
     strips: structuredClone(state.strips),
     lanes: structuredClone(state.lanes),
     groups: structuredClone(state.groups),
+    annotationRows: structuredClone(state.annotationRows),
     figureSettings: structuredClone(state.figureSettings),
     quantification: structuredClone(state.quantification),
   };
@@ -307,6 +347,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
   strips: [],
   lanes: makeDefaultLanes(3),
   groups: [],
+  annotationRows: [],
   figureSettings: createDefaultFigureSettings(),
   metadata: createDefaultMetadata(),
   quantification: createDefaultQuantificationSettings(),
@@ -343,6 +384,26 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
   initLocalEnv: async () => {
     const status = await checkLocalFsAvailable();
     set({ localFsAvailable: status.available });
+    if (typeof window !== 'undefined' && status.available) {
+      const openPath = new URLSearchParams(window.location.search).get('open');
+      if (openPath && openPath.trim()) {
+        set({ isImporting: true, importError: null });
+        try {
+          const picked = await readLocalProjectBundle(openPath.trim());
+          await get().loadBundle(localFileToFile(picked));
+          set({
+            workspaceDirPath: picked.parentDir,
+            sourceParentDir: picked.parentDir,
+            isImporting: false,
+          });
+        } catch (err) {
+          set({
+            isImporting: false,
+            importError: `Could not open project bundle from URL: ${err instanceof Error ? err.message : String(err)}`,
+          });
+        }
+      }
+    }
   },
 
   setTheme: (theme) => {
@@ -432,6 +493,25 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
     }
   },
 
+  openSavedSessionViaNativeOrFallback: async () => {
+    const status = await checkLocalFsAvailable();
+    if (!status.available) return false;
+    try {
+      const picked = await pickLocalFilesWithPaths({ mode: 'bundle' });
+      if (!picked || picked.length === 0) return true;
+      const files = picked.map(localFileToFile);
+      const hints: Record<string, { fullPath: string; parentDir: string }> = {};
+      for (const p of picked) {
+        hints[p.name] = { fullPath: p.fullPath, parentDir: p.parentDir };
+      }
+      await get().importFiles(files, hints);
+      return true;
+    } catch (err) {
+      set({ importError: err instanceof Error ? err.message : String(err) });
+      return true;
+    }
+  },
+
   importFiles: async (fileList, sourceHints) => {
     const files = Array.from(fileList);
     if (files.length === 0) return;
@@ -444,7 +524,13 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
       );
       if (bundleFile) {
         await get().loadBundle(bundleFile);
-        set({ isImporting: false });
+        const hint = sourceHints?.[bundleFile.name];
+        set({
+          ...(hint?.parentDir
+            ? { workspaceDirPath: hint.parentDir, sourceParentDir: hint.parentDir }
+            : {}),
+          isImporting: false,
+        });
         return;
       }
 
@@ -573,19 +659,49 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
         }
 
         const nextLanes = parsed.lanes && parsed.lanes.length > 0 ? parsed.lanes : s.lanes;
-        if (parsed.lanes && parsed.lanes.length > 0 && parsed.lanes.length === s.lanes.length) {
-          nextStrips = rebindLaneMarksIfSameCount(nextStrips, s.lanes, parsed.lanes);
+        if (parsed.lanes && parsed.lanes.length > 0) {
+          if (parsed.lanes.length === s.lanes.length) {
+            nextStrips = rebindLaneMarksIfSameCount(nextStrips, s.lanes, parsed.lanes);
+          } else {
+            const validIds = new Set(parsed.lanes.map((l) => l.id));
+            nextStrips = nextStrips.map((st) => {
+              if (!st.laneMarks || st.laneMarks.length === 0) return st;
+              return parsed.lanes!.length < s.lanes.length
+                ? { ...st, laneMarks: st.laneMarks.filter((m) => validIds.has(m.laneId)) }
+                : { ...st, laneMarks: createEvenLaneMarks(st.crop, parsed.lanes!) };
+            });
+          }
         }
+
+        const nextAnnotationRows =
+          parsed.annotationRows && parsed.annotationRows.length > 0
+            ? syncAnnotationRowsToLaneCount(parsed.annotationRows, nextLanes.length)
+            : syncAnnotationRowsToLaneCount(s.annotationRows, nextLanes.length);
+
+        const nextGroups =
+          parsed.groups && parsed.groups.length > 0 ? parsed.groups : s.groups;
 
         return {
           metadata: nextMeta,
           lanes: nextLanes,
-          groups: parsed.groups && parsed.groups.length > 0 ? parsed.groups : s.groups,
+          groups: nextGroups,
+          annotationRows: nextAnnotationRows,
           strips: nextStrips,
         };
       });
 
-      get().showToast(`Imported Excel layout & metadata from ${file.name}`);
+      const details: string[] = [];
+      if (parsed.lanes && parsed.lanes.length > 0) details.push(`${parsed.lanes.length} lanes`);
+      if (parsed.annotationRows && parsed.annotationRows.length > 0) {
+        details.push(
+          `${parsed.annotationRows.length} nested table row${parsed.annotationRows.length === 1 ? '' : 's'}`
+        );
+      }
+      get().showToast(
+        details.length > 0
+          ? `Imported Excel metadata from ${file.name} (${details.join(', ')})`
+          : `Imported Excel layout & metadata from ${file.name}`
+      );
     } catch (err) {
       set({ importError: err instanceof Error ? err.message : String(err) });
     }
@@ -1504,6 +1620,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
         lanes: nextLanes,
         strips: nextStrips,
         groups: nextGroups,
+        annotationRows: syncAnnotationRowsToLaneCount(s.annotationRows, n),
         quantification: {
           ...s.quantification,
           referenceLaneIds: s.quantification.referenceLaneIds.filter((id) => validIds.has(id)),
@@ -1530,6 +1647,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
     set((s) => ({
       lanes,
       strips: rebindLaneMarksIfSameCount(s.strips, s.lanes, lanes),
+      annotationRows: syncAnnotationRowsToLaneCount(s.annotationRows, lanes.length),
     }));
     get().showToast(`Loaded ${lanes.length} lane labels`);
   },
@@ -1557,25 +1675,36 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
         const resolved = resolveStripLaneMarks(st, nextLanes);
         return { ...st, laneMarks: resolved };
       });
-      return { lanes: nextLanes, strips: nextStrips };
+      return {
+        lanes: nextLanes,
+        strips: nextStrips,
+        annotationRows: syncAnnotationRowsToLaneCount(s.annotationRows, nextLanes.length),
+      };
     });
   },
 
   removeLane: (laneId) => {
     if (get().lanes.length <= 1) return;
     get().pushUndoSnapshot();
-    set((s) => ({
-      lanes: s.lanes.filter((l) => l.id !== laneId),
-      strips: s.strips.map((st) =>
-        st.laneMarks && st.laneMarks.length > 0
-          ? { ...st, laneMarks: st.laneMarks.filter((m) => m.laneId !== laneId) }
-          : st
-      ),
-      quantification: {
-        ...s.quantification,
-        referenceLaneIds: s.quantification.referenceLaneIds.filter((id) => id !== laneId),
-      },
-    }));
+    set((s) => {
+      const removedIdx = s.lanes.findIndex((l) => l.id === laneId);
+      return {
+        lanes: s.lanes.filter((l) => l.id !== laneId),
+        annotationRows:
+          removedIdx >= 0
+            ? removeLaneFromAnnotationRows(s.annotationRows, removedIdx)
+            : s.annotationRows,
+        strips: s.strips.map((st) =>
+          st.laneMarks && st.laneMarks.length > 0
+            ? { ...st, laneMarks: st.laneMarks.filter((m) => m.laneId !== laneId) }
+            : st
+        ),
+        quantification: {
+          ...s.quantification,
+          referenceLaneIds: s.quantification.referenceLaneIds.filter((id) => id !== laneId),
+        },
+      };
+    });
   },
 
   addGroupBracket: (position) => {
@@ -1606,6 +1735,164 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
     set((s) => ({ groups: s.groups.filter((g) => g.id !== groupId) }));
   },
 
+  setAnnotationRows: (rows, recordUndo = true) => {
+    if (recordUndo) get().pushUndoSnapshot();
+    set((s) => ({
+      annotationRows: syncAnnotationRowsToLaneCount(rows, s.lanes.length),
+    }));
+  },
+
+  addAnnotationRow: (type, dock = 'top') => {
+    get().pushUndoSnapshot();
+    const row = createAnnotationRow(type, get().lanes.length, dock);
+    set((s) => ({
+      annotationRows:
+        dock === 'top' ? [...s.annotationRows, row] : [...s.annotationRows, row],
+    }));
+    return row.id;
+  },
+
+  updateAnnotationRow: (rowId, patch) => {
+    set((s) => ({
+      annotationRows: s.annotationRows.map((r) => (r.id === rowId ? { ...r, ...patch } : r)),
+    }));
+  },
+
+  updateAnnotationCell: (rowId, laneIdx, value, recordUndo = false) => {
+    if (recordUndo) get().pushUndoSnapshot();
+    set((s) => ({
+      annotationRows: s.annotationRows.map((r) => {
+        if (r.id !== rowId) return r;
+        const cells = [...r.cells];
+        while (cells.length < s.lanes.length) cells.push('');
+        if (laneIdx >= 0 && laneIdx < cells.length) {
+          cells[laneIdx] = value;
+        }
+        return { ...r, cells };
+      }),
+    }));
+  },
+
+  fillAnnotationRowRange: (rowId, startIdx, endIdx, value) => {
+    get().pushUndoSnapshot();
+    set((s) => ({
+      annotationRows: s.annotationRows.map((r) => {
+        if (r.id !== rowId) return r;
+        const cells = [...r.cells];
+        while (cells.length < s.lanes.length) cells.push('');
+        const lo = Math.max(0, Math.min(startIdx, endIdx));
+        const hi = Math.min(s.lanes.length - 1, Math.max(startIdx, endIdx));
+        for (let i = lo; i <= hi; i++) {
+          if (!s.lanes[i]?.isSpacer) cells[i] = value;
+        }
+        return { ...r, cells };
+      }),
+    }));
+  },
+
+  moveAnnotationRow: (rowId, dir) => {
+    const rows = get().annotationRows;
+    const target = rows.find((r) => r.id === rowId);
+    if (!target) return;
+    const sameDockIndices = rows
+      .map((r, i) => (r.dock === target.dock ? i : -1))
+      .filter((i) => i >= 0);
+    const posInDock = sameDockIndices.indexOf(rows.findIndex((r) => r.id === rowId));
+    const swapPos = posInDock + dir;
+    if (posInDock < 0 || swapPos < 0 || swapPos >= sameDockIndices.length) return;
+    get().pushUndoSnapshot();
+    const next = [...rows];
+    const a = sameDockIndices[posInDock];
+    const b = sameDockIndices[swapPos];
+    [next[a], next[b]] = [next[b], next[a]];
+    set({ annotationRows: next });
+  },
+
+  toggleAnnotationRowDock: (rowId) => {
+    get().pushUndoSnapshot();
+    set((s) => ({
+      annotationRows: s.annotationRows.map((r) =>
+        r.id === rowId ? { ...r, dock: r.dock === 'top' ? 'bottom' : 'top' } : r
+      ),
+    }));
+  },
+
+  duplicateAnnotationRow: (rowId) => {
+    const rows = get().annotationRows;
+    const idx = rows.findIndex((r) => r.id === rowId);
+    if (idx < 0) return;
+    get().pushUndoSnapshot();
+    const copy: LaneAnnotationRow = {
+      ...structuredClone(rows[idx]),
+      id: makeId('arow'),
+    };
+    const next = [...rows];
+    next.splice(idx + 1, 0, copy);
+    set({ annotationRows: next });
+  },
+
+  removeAnnotationRow: (rowId) => {
+    get().pushUndoSnapshot();
+    set((s) => ({
+      annotationRows: s.annotationRows.filter((r) => r.id !== rowId),
+    }));
+  },
+
+  convertLegacyLabelsToTable: () => {
+    const s = get();
+    const migrated = migrateLegacyLanesAndGroups(s.lanes, s.groups, s.figureSettings);
+    if (migrated.length === 0) {
+      get().showToast('No existing labels or groups to convert');
+      return;
+    }
+    get().pushUndoSnapshot();
+    set({ annotationRows: migrated });
+    get().showToast(`Converted ${migrated.length} row${migrated.length === 1 ? '' : 's'} into nested table`);
+  },
+
+  clearAnnotationTable: () => {
+    if (get().annotationRows.length === 0) return;
+    get().pushUndoSnapshot();
+    set({ annotationRows: [] });
+    get().showToast('Switched back to simple lane labels');
+  },
+
+  applyAnnotationPreset: (presetId) => {
+    get().pushUndoSnapshot();
+    const rows = buildAnnotationPreset(presetId, get().lanes.length);
+    set({ annotationRows: rows });
+    get().showToast(`Applied ${rows.length}-row annotation preset`);
+  },
+
+  importAnnotationTableFromPaste: (rawText, options = {}) => {
+    const curLanes = get().lanes;
+    const parsed = parseClipboardTableToAnnotationRows(rawText, {
+      transpose: options.transpose,
+      hasRowHeaders: options.hasRowHeaders ?? 'auto',
+      expectedLaneCount: curLanes.length,
+      dock: options.dock ?? 'top',
+    });
+    if (parsed.rows.length === 0) return 0;
+
+    if (options.resizeLanesToMatch && parsed.laneCount > 0 && parsed.laneCount !== curLanes.length) {
+      get().setLaneCount(parsed.laneCount);
+    } else {
+      get().pushUndoSnapshot();
+    }
+
+    set((s) => {
+      const synced = syncAnnotationRowsToLaneCount(parsed.rows, s.lanes.length);
+      return {
+        annotationRows:
+          options.mode === 'append' ? [...s.annotationRows, ...synced] : synced,
+      };
+    });
+    get().showToast(
+      `Imported ${parsed.rows.length} row${parsed.rows.length === 1 ? '' : 's'} from pasted table`
+    );
+    return parsed.rows.length;
+  },
+
   updateFigureSettings: (patch) => {
     set((s) => ({ figureSettings: { ...s.figureSettings, ...patch } }));
   },
@@ -1622,6 +1909,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
       strips: s.strips,
       lanes: s.lanes,
       groups: s.groups,
+      annotationRows: s.annotationRows,
       figureSettings: s.figureSettings,
       metadata: s.metadata,
       quantification: s.quantification,
@@ -1641,6 +1929,9 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
       strips,
       lanes: data.lanes,
       groups: data.groups,
+      annotationRows: data.annotationRows
+        ? syncAnnotationRowsToLaneCount(data.annotationRows, data.lanes.length)
+        : [],
       figureSettings: data.figureSettings,
       metadata: data.metadata,
       quantification: data.quantification ?? createDefaultQuantificationSettings(),

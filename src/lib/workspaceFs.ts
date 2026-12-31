@@ -76,8 +76,14 @@ export function supportsBrowserDirPicker(): boolean {
   return typeof window !== 'undefined' && typeof (window as unknown as Record<string, unknown>).showDirectoryPicker === 'function';
 }
 
-export async function pickLocalFilesWithPaths(): Promise<LocalPickedFile[] | null> {
-  const res = await fetch('/api/local/pick-files', { method: 'POST' });
+export async function pickLocalFilesWithPaths(options?: {
+  mode?: 'raw' | 'bundle';
+}): Promise<LocalPickedFile[] | null> {
+  const res = await fetch('/api/local/pick-files', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mode: options?.mode ?? 'raw' }),
+  });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ error: 'File picker failed' }));
     throw new Error(err.error || 'File picker failed');
@@ -93,6 +99,30 @@ export async function pickLocalFilesWithPaths(): Promise<LocalPickedFile[] | nul
     parentDir: f.parentDir,
     bytes: base64ToUint8(f.base64),
   }));
+}
+
+export async function readLocalProjectBundle(targetPath: string): Promise<LocalPickedFile> {
+  const res = await fetch('/api/local/read-file', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path: targetPath }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ error: 'Failed to read project bundle' }));
+    throw new Error(err.error || 'Failed to read project bundle');
+  }
+  const data = (await res.json()) as {
+    name: string;
+    fullPath: string;
+    parentDir: string;
+    base64: string;
+  };
+  return {
+    name: data.name,
+    fullPath: data.fullPath,
+    parentDir: data.parentDir,
+    bytes: base64ToUint8(data.base64),
+  };
 }
 
 export async function pickWorkspaceFolder(defaultPath?: string): Promise<string | null> {

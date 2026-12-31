@@ -88,15 +88,24 @@ export function localWorkspacePlugin(): Plugin {
               sendJson(res, 501, { error: 'Native file picker is only available on macOS dev server' });
               return;
             }
-            const script = [
-              'set chosenFiles to choose file with prompt "Select LI-COR .zip, TIFF, PNG, or Excel files" of type {"zip", "tif", "tiff", "png", "jpg", "jpeg", "xlsx", "csv"} with multiple selections allowed',
-              'set outPaths to {}',
-              'repeat with f in chosenFiles',
-              '  set end of outPaths to POSIX path of f',
-              'end repeat',
-              'set AppleScript\'s text item delimiters to linefeed',
-              'return outPaths as text',
-            ];
+            const body = await readJsonBody<{ mode?: 'raw' | 'bundle' }>(req).catch(
+              () => ({} as { mode?: 'raw' | 'bundle' })
+            );
+            const script =
+              body.mode === 'bundle'
+                ? [
+                    'set chosenFile to choose file with prompt "Select a BlotWizard saved session (.bwz.zip)" of type {"zip"}',
+                    'return POSIX path of chosenFile',
+                  ]
+                : [
+                    'set chosenFiles to choose file with prompt "Select LI-COR .zip, TIFF, PNG, or Excel files" of type {"zip", "tif", "tiff", "png", "jpg", "jpeg", "xlsx", "csv"} with multiple selections allowed',
+                    'set outPaths to {}',
+                    'repeat with f in chosenFiles',
+                    '  set end of outPaths to POSIX path of f',
+                    'end repeat',
+                    'set AppleScript\'s text item delimiters to linefeed',
+                    'return outPaths as text',
+                  ];
             const out = await runOsascript(script);
             if (!out) {
               sendJson(res, 200, { canceled: true, files: [] });
@@ -143,6 +152,39 @@ export function localWorkspacePlugin(): Plugin {
               return;
             }
             sendJson(res, 200, { canceled: false, folderPath: out.replace(/\/+$/, '') });
+            return;
+          }
+
+          if (req.method === 'POST' && url === '/api/local/read-file') {
+            const body = await readJsonBody<{ path?: string }>(req);
+            if (!body.path || !path.isAbsolute(body.path)) {
+              sendJson(res, 400, { error: 'Invalid path: absolute path required' });
+              return;
+            }
+            const resolved = path.resolve(body.path);
+            if (!fs.existsSync(resolved)) {
+              sendJson(res, 404, { error: `Path does not exist: ${resolved}` });
+              return;
+            }
+            let target = resolved;
+            if (fs.statSync(resolved).isDirectory()) {
+              target = path.join(resolved, 'project.bwz.zip');
+            }
+            if (!target.toLowerCase().endsWith('.bwz.zip')) {
+              sendJson(res, 400, { error: 'Only .bwz.zip project bundles can be opened via /api/local/read-file' });
+              return;
+            }
+            if (!fs.existsSync(target) || !fs.statSync(target).isFile()) {
+              sendJson(res, 404, { error: `Project bundle not found: ${target}` });
+              return;
+            }
+            const buf = fs.readFileSync(target);
+            sendJson(res, 200, {
+              name: path.basename(target),
+              fullPath: target,
+              parentDir: path.dirname(target),
+              base64: buf.toString('base64'),
+            });
             return;
           }
 

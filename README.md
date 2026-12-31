@@ -17,7 +17,41 @@ Everything runs **100% locally** — either via the one-click macOS launcher (`L
    - `exports/<name>_linked.svg` — vector SVG with `<clipPath>` linked directly to `../strips/*.tif`
    - `exports/<name>_SourceData_Audit.pdf` — multi-page **Journal Source-Data & Audit Supplement PDF** showing full uncropped blots with red dashed crop boxes
    - `metadata_and_audit.xlsx` — 4-sheet Excel workbook (`Experiment`, `Lanes`, `Strips_Antibodies`, `Audit_Trail`)
-   - `audit_trail.json` & `project.bwz.json` — structured machine-readable provenance logs (including SHA-256 checksums and linear `K=1.0` compliance)
+   - `audit_trail.json`, `project.bwz.json` & `project.bwz.zip` — structured machine-readable provenance logs (including SHA-256 checksums and linear `K=1.0` compliance) plus a self-contained reopenable project bundle
+
+---
+
+## AI Agent Integration (Claude Code, Codex & Antigravity)
+
+BlotWizard works seamlessly as an **MCP server + Skill** so AI agents can inspect raw LI-COR `.zip` / TIFF / PNG scans visually, apply ROI-aware linear (`K = 1.0`) levels, detect and snap 700 nm MW ladder bands, self-verify composed figure previews, and export the full reproducible workspace — including `project.bwz.zip` for direct handoff back into the GUI.
+
+### Option 1 — Ask your agent (easiest)
+
+Paste this prompt into **Claude Code**, **Codex**, **Claude Desktop**, or **Antigravity**:
+
+> **Install BlotWizard from https://github.com/bjreisman/BlotWizard**
+
+Your agent follows [INSTALL.md](INSTALL.md), builds the local bundles, registers the skill and MCP server, verifies live MCP startup, and asks you to restart the app.
+
+### Option 2 — One-command installer
+
+```bash
+# macOS / Linux (replace HOST with: claude-code | codex | claude-desktop | antigravity | auto)
+sh scripts/install-blotwizard --host HOST
+
+# Windows (PowerShell)
+& .\scripts\install-blotwizard.cmd --host HOST
+```
+
+Check health anytime with `sh scripts/install-blotwizard --check`.
+
+### Example Prompt
+
+> *"Use BlotWizard to process `20261020_NB042_Blots.zip` with Bio-Rad Precision Plus Dual Color ladder. 800 nm is pAMPK (~62 kDa), 700 nm is β-Tubulin (~50 kDa). Lanes are Ctrl, Drug A 1 μM, Drug B 2.5 μM. Export to `./figure_out`."*
+
+Then click the returned `http://localhost:5173/?open=...` link (with BlotWizard running locally) to inspect and fine-tune the figure in the GUI.
+
+See [INSTALL.md](INSTALL.md) for host details and uninstall instructions, or [agent/README.md](agent/README.md) for the MCP tool reference, headless CLI, and JSON recipe runner.
 
 ---
 
@@ -40,6 +74,8 @@ npm run dev
 | `npm run typecheck` | Run TypeScript strict type checking |
 | `npm run test` | Run Vitest unit & integration test suite |
 | `npm run build` | Production build to `dist/` |
+| `npm run build:agent` | Bundle headless CLI & MCP server to `dist-agent/` and `agent/plugin/dist/` |
+| `npm run install:agent` | Run deterministic cross-platform agent installer (`--host ...` or `--check`) |
 | `npm run electron:dev` | Launch the optional Electron desktop wrapper |
 | `npm run electron:build` | Package desktop installers via `electron-builder` |
 

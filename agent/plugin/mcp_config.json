@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "blotwizard": {
+      "command": "node",
+      "args": ["dist/blotwizard-mcp.mjs"]
+    }
+  }
+}

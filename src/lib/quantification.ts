@@ -16,6 +16,7 @@ import {
   makeQuantTargetKey,
 } from '../types/project';
 import { resolveStripLaneMarks } from './laneDetection';
+import { composeLaneDisplayLabel, composeLaneGroupLabel } from './laneAnnotations';
 import {
   type SampledRawPlane,
   getInvertCeiling,
@@ -789,52 +790,61 @@ export function autoFitBandRois(
   });
 }
 
-function getGroupLabelForLane(laneIndex: number, groups: GroupBracket[]): string {
-  const top = groups.find(
-    (g) => g.position === 'top' && laneIndex >= g.startLaneIdx && laneIndex <= g.endLaneIdx
-  );
-  if (top) return top.label;
-  const bot = groups.find(
-    (g) => g.position === 'bottom' && laneIndex >= g.startLaneIdx && laneIndex <= g.endLaneIdx
-  );
-  return bot?.label ?? '';
+function summarizeMemberRows(groupLabel: string, memberRows: LaneQuantRow[]): GroupQuantSummary {
+  const nets = memberRows.map((r) => r.measurement!.signal).filter(Number.isFinite);
+  const norms = memberRows
+    .map((r) => r.normalizedSignal)
+    .filter((v): v is number => v !== null && Number.isFinite(v));
+  const folds = memberRows
+    .map((r) => r.foldChange)
+    .filter((v): v is number => v !== null && Number.isFinite(v));
+
+  const netStats = nets.length > 0 ? calcMeanAndStd(nets) : null;
+  const normStats = norms.length > 0 ? calcMeanAndStd(norms) : null;
+  const foldStats = folds.length > 0 ? calcMeanAndStd(folds) : null;
+
+  return {
+    groupLabel,
+    n: memberRows.length,
+    meanNetSignal: netStats ? netStats.mean : null,
+    sdNetSignal: netStats && nets.length > 1 ? netStats.std : null,
+    meanNormalized: normStats ? normStats.mean : null,
+    sdNormalized: normStats && norms.length > 1 ? normStats.std : null,
+    meanFoldChange: foldStats ? foldStats.mean : null,
+    sdFoldChange: foldStats && folds.length > 1 ? foldStats.std : null,
+    semFoldChange: foldStats && folds.length > 1 ? foldStats.std / Math.sqrt(folds.length) : null,
+  };
 }
 
-function computeGroupSummaries(rows: LaneQuantRow[], groups: GroupBracket[]): GroupQuantSummary[] {
+function computeGroupSummaries(
+  rows: LaneQuantRow[],
+  groups: GroupBracket[],
+  hasAnnotationGroupRows = false
+): GroupQuantSummary[] {
+  if (hasAnnotationGroupRows) {
+    const byLabel = new Map<string, LaneQuantRow[]>();
+    for (const r of rows) {
+      if (r.isSpacer || !r.measurement || !r.groupLabel.trim()) continue;
+      const key = r.groupLabel.trim();
+      const arr = byLabel.get(key) ?? [];
+      arr.push(r);
+      byLabel.set(key, arr);
+    }
+    return Array.from(byLabel.entries()).map(([label, members]) =>
+      summarizeMemberRows(label, members)
+    );
+  }
+
   const activeGroups = groups.filter((g) => g.position === 'top');
   const sourceGroups = activeGroups.length > 0 ? activeGroups : groups.filter((g) => g.position === 'bottom');
   if (sourceGroups.length === 0) return [];
 
-  const summaries: GroupQuantSummary[] = [];
-  for (const g of sourceGroups) {
+  return sourceGroups.map((g) => {
     const memberRows = rows.filter(
       (r) => !r.isSpacer && r.laneIndex >= g.startLaneIdx && r.laneIndex <= g.endLaneIdx && r.measurement
     );
-    const nets = memberRows.map((r) => r.measurement!.signal).filter(Number.isFinite);
-    const norms = memberRows
-      .map((r) => r.normalizedSignal)
-      .filter((v): v is number => v !== null && Number.isFinite(v));
-    const folds = memberRows
-      .map((r) => r.foldChange)
-      .filter((v): v is number => v !== null && Number.isFinite(v));
-
-    const netStats = nets.length > 0 ? calcMeanAndStd(nets) : null;
-    const normStats = norms.length > 0 ? calcMeanAndStd(norms) : null;
-    const foldStats = folds.length > 0 ? calcMeanAndStd(folds) : null;
-
-    summaries.push({
-      groupLabel: g.label,
-      n: memberRows.length,
-      meanNetSignal: netStats ? netStats.mean : null,
-      sdNetSignal: netStats && nets.length > 1 ? netStats.std : null,
-      meanNormalized: normStats ? normStats.mean : null,
-      sdNormalized: normStats && norms.length > 1 ? normStats.std : null,
-      meanFoldChange: foldStats ? foldStats.mean : null,
-      sdFoldChange: foldStats && folds.length > 1 ? foldStats.std : null,
-      semFoldChange: foldStats && folds.length > 1 ? foldStats.std / Math.sqrt(folds.length) : null,
-    });
-  }
-  return summaries;
+    return summarizeMemberRows(g.label, memberRows);
+  });
 }
 
 /**
@@ -1006,9 +1016,13 @@ export function computeProjectQuantification(project: ProjectData): Quantificati
       return {
         laneId: lane.id,
         laneIndex: i,
-        laneLabel: lane.isSpacer ? '(spacer)' : lane.label,
+        laneLabel: lane.isSpacer
+          ? '(spacer)'
+          : composeLaneDisplayLabel(i, project.lanes, project.annotationRows),
         isSpacer: lane.isSpacer,
-        groupLabel: lane.isSpacer ? '' : getGroupLabelForLane(i, project.groups),
+        groupLabel: lane.isSpacer
+          ? ''
+          : composeLaneGroupLabel(i, project.groups, project.annotationRows),
         measurement: meas,
         controlSignal: ctrlSignals[i],
         normFactor: normFactors[i],
@@ -1023,7 +1037,11 @@ export function computeProjectQuantification(project: ProjectData): Quantificati
       isLoadingControl,
       settings: entry.settings,
       rows,
-      groupSummaries: computeGroupSummaries(rows, project.groups),
+      groupSummaries: computeGroupSummaries(
+        rows,
+        project.groups,
+        Boolean(project.annotationRows?.some((r) => r.visible && r.type === 'group'))
+      ),
       totalSaturatedPx,
     });
   }

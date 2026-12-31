@@ -1,7 +1,9 @@
-import React, { useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   FileArchive,
   FileSpreadsheet,
   FileText,
@@ -15,6 +17,7 @@ import {
 } from 'lucide-react';
 import { LAB_WORKFLOW_SUGGESTIONS, formatStripChannelLabel, isStripLinear } from '../types/project';
 import { exportAuditExcelBytes, generateExcelTemplateBytes } from '../lib/excelMetadata';
+import { computeFigureLayout, formatDimInUnit } from '../lib/figureLayout';
 import { exportLayeredVectorPdf } from '../lib/pdfExporter';
 import { exportFlattenedPng, exportFlattenedTiff, triggerDownload } from '../lib/rasterExporter';
 import { exportSupplementPdf } from '../lib/supplementPdfExporter';
@@ -31,6 +34,12 @@ export const NotebookAndExportView: React.FC = () => {
   const dismissMetadataSuggestions = useProjectStore((s) => s.dismissMetadataSuggestions);
   const strips = useProjectStore((s) => s.strips);
   const blots = useProjectStore((s) => s.blots);
+  const lanes = useProjectStore((s) => s.lanes);
+  const groups = useProjectStore((s) => s.groups);
+  const annotationRows = useProjectStore((s) => s.annotationRows);
+  const quantification = useProjectStore((s) => s.quantification);
+  const figureSettings = useProjectStore((s) => s.figureSettings);
+  const updateFigureSettings = useProjectStore((s) => s.updateFigureSettings);
   const updateStripAntibody = useProjectStore((s) => s.updateStripAntibody);
   const workspaceDirPath = useProjectStore((s) => s.workspaceDirPath);
   const localFsAvailable = useProjectStore((s) => s.localFsAvailable);
@@ -44,8 +53,34 @@ export const NotebookAndExportView: React.FC = () => {
   const saveBundle = useProjectStore((s) => s.saveBundle);
   const showToast = useProjectStore((s) => s.showToast);
 
-  const [dpi, setDpi] = useState<300 | 600>(300);
+  const dpi = figureSettings.targetDpi ?? 300;
   const [busy, setBusy] = useState<string | null>(null);
+  const [showProtocolDetails, setShowProtocolDetails] = useState(false);
+  const [showAntibodyRegistry, setShowAntibodyRegistry] = useState(false);
+  const [showAuditTrail, setShowAuditTrail] = useState(false);
+
+  const protocolFilledCount = [
+    metadata.cellLines,
+    metadata.treatment,
+    metadata.lysisBuffer,
+    metadata.proteinLoadUg,
+    metadata.gelType,
+    metadata.membrane,
+    metadata.blockingBuffer,
+    metadata.transferConditions,
+    metadata.notesMarkdown,
+  ].filter((v) => v && v.trim().length > 0).length;
+  const allLinear = strips.length > 0 && strips.every(isStripLinear);
+  const abChannelCount = strips.reduce(
+    (sum, st) => sum + (st.displayMode === 'dual' && st.antibodySecondaryChannel ? 2 : 1),
+    0
+  );
+
+  const layout = useMemo(
+    () => computeFigureLayout(blots, strips, lanes, groups, figureSettings, annotationRows, quantification),
+    [blots, strips, lanes, groups, figureSettings, annotationRows, quantification]
+  );
+  const unit = figureSettings.displayUnit ?? 'mm';
 
   const blotMap = new Map(blots.map((b) => [b.id, b]));
   const baseName =
@@ -209,11 +244,11 @@ export const NotebookAndExportView: React.FC = () => {
               </div>
             </button>
 
-            <button disabled={strips.length === 0 || Boolean(busy)} onClick={() => void runDl('xlsx', async () => { const bytes = exportAuditExcelBytes(getProjectData(), linkedTiffPaths); triggerDownload(bytes, `${baseName}_Audit.xlsx`, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'); showToast('Downloaded 4-sheet Excel Audit Workbook'); })} className="p-2.5 rounded-lg bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-left flex items-center gap-2 disabled:opacity-40">
+            <button disabled={strips.length === 0 || Boolean(busy)} onClick={() => void runDl('xlsx', async () => { const bytes = exportAuditExcelBytes(getProjectData(), linkedTiffPaths); triggerDownload(bytes, `${baseName}_Audit.xlsx`, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'); showToast('Downloaded Excel Audit Workbook'); })} className="p-2.5 rounded-lg bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-left flex items-center gap-2 disabled:opacity-40">
               <FileSpreadsheet className="w-4 h-4 text-[var(--sheet-fg)] shrink-0" />
               <div className="text-[11px]">
                 <div className="font-semibold text-[var(--fg)]">Excel Audit</div>
-                <div className="text-[10px] text-[var(--fg-muted)]">4-sheet .xlsx</div>
+                <div className="text-[10px] text-[var(--fg-muted)]">Metadata + audit .xlsx</div>
               </div>
             </button>
 
@@ -226,15 +261,28 @@ export const NotebookAndExportView: React.FC = () => {
             </button>
           </div>
 
-          <div className="flex items-center justify-end gap-2 text-[11px]">
-            <span className="text-[var(--fg-muted)]">Flattened raster:</span>
-            {([300, 600] as const).map((v) => (
-              <button key={v} onClick={() => setDpi(v)} className={`px-1.5 py-0.5 rounded border ${dpi === v ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)] font-medium' : 'border-[var(--border)] text-[var(--fg-muted)]'}`}>
-                {v} DPI
-              </button>
-            ))}
-            <button disabled={strips.length === 0} onClick={() => void runDl('png', async () => { const blob = await exportFlattenedPng(getProjectData(), dpi); triggerDownload(blob, `${baseName}_${dpi}dpi.png`, 'image/png'); })} className="px-2 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-strong)] text-[var(--fg)] disabled:opacity-40">PNG</button>
-            <button disabled={strips.length === 0} onClick={() => void runDl('tiff', async () => { const bytes = exportFlattenedTiff(getProjectData(), dpi); triggerDownload(bytes, `${baseName}_${dpi}dpi.tif`, 'image/tiff'); })} className="px-2 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-strong)] text-[var(--fg)] disabled:opacity-40">TIFF</button>
+          <div className="flex items-center justify-between flex-wrap gap-2 text-[11px]">
+            <span className="text-[var(--fg-muted)] tabular-nums">
+              {layout.placedStrips.length > 0 && (
+                <>
+                  Figure: <strong className="text-[var(--fg)]">{formatDimInUnit(layout.widthPt, unit)} × {formatDimInUnit(layout.heightPt, unit)} {unit}</strong>
+                  {' · '}
+                  {layout.anyBlotLimited
+                    ? `Blots at ${Math.round(layout.minOutputDpi)} DPI (native limit)`
+                    : `Output ${dpi} DPI`}
+                </>
+              )}
+            </span>
+            <div className="flex items-center gap-2">
+              <span className="text-[var(--fg-muted)]">Output DPI:</span>
+              {([300, 600] as const).map((v) => (
+                <button key={v} onClick={() => updateFigureSettings({ targetDpi: v })} className={`px-1.5 py-0.5 rounded border ${dpi === v ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)] font-medium' : 'border-[var(--border)] text-[var(--fg-muted)]'}`}>
+                  {v} DPI
+                </button>
+              ))}
+              <button disabled={strips.length === 0} onClick={() => void runDl('png', async () => { const blob = await exportFlattenedPng(getProjectData(), dpi); triggerDownload(blob, `${baseName}_${dpi}dpi.png`, 'image/png'); })} className="px-2 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-strong)] text-[var(--fg)] disabled:opacity-40">PNG</button>
+              <button disabled={strips.length === 0} onClick={() => void runDl('tiff', async () => { const bytes = exportFlattenedTiff(getProjectData(), dpi); triggerDownload(bytes, `${baseName}_${dpi}dpi.tif`, 'image/tiff'); })} className="px-2 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-strong)] text-[var(--fg)] disabled:opacity-40">TIFF</button>
+            </div>
           </div>
         </section>
 
@@ -244,7 +292,7 @@ export const NotebookAndExportView: React.FC = () => {
             <div>
               <h2 className="text-sm font-semibold text-[var(--fg)]">Experiment Metadata</h2>
               <p className="text-xs text-[var(--fg-muted)] mt-0.5">
-                Fill manually, pick a standard workflow preset, or use a <span className="text-[var(--sheet-fg)] font-medium">structured Excel</span> workbook for reproducible, human-readable metadata.
+                Fill manually, pick a standard workflow preset, or use the <span className="text-[var(--sheet-fg)] font-medium">structured Excel</span> workbook (includes editable <code className="text-[var(--code-fg)]">Lane_Table</code> sheet for nested labels &amp; +/− matrices).
               </p>
             </div>
             <div className="flex items-center gap-1.5">
@@ -257,38 +305,6 @@ export const NotebookAndExportView: React.FC = () => {
                 Import Excel (.xlsx)
               </button>
             </div>
-          </div>
-
-          <div className="flex items-center flex-wrap gap-1.5 bg-[var(--bg-surface)] border border-[var(--border)] rounded-lg px-3 py-2 text-[11px]">
-            <span className="text-[var(--fg-muted)] font-medium mr-1">Standard Workflow Suggestions:</span>
-            <button
-              type="button"
-              onClick={() => updateMetadata({ transferConditions: 'iBlot3 (BroadRange)' })}
-              className="px-2 py-0.5 rounded bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] text-[var(--fg)]"
-            >
-              Transfer: iBlot3 (BroadRange)
-            </button>
-            <button
-              type="button"
-              onClick={() => updateMetadata({ gelType: 'BroadRange' })}
-              className="px-2 py-0.5 rounded bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] text-[var(--fg)]"
-            >
-              Gel: BroadRange
-            </button>
-            <button
-              type="button"
-              onClick={() => updateMetadata({ blockingBuffer: 'Intercept TBS' })}
-              className="px-2 py-0.5 rounded bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] text-[var(--fg)]"
-            >
-              Blocking: Intercept TBS
-            </button>
-            <button
-              type="button"
-              onClick={handleFillEmptyStandardMetadata}
-              className="ml-auto px-2.5 py-0.5 rounded bg-[var(--accent-soft)] hover:opacity-90 border border-[var(--accent-border)] text-[var(--accent-text)] font-medium"
-            >
-              Fill Empty Standard Fields
-            </button>
           </div>
 
           {suggestions && (suggestions.date || suggestions.notebookId || suggestions.title) && (
@@ -309,20 +325,78 @@ export const NotebookAndExportView: React.FC = () => {
             </div>
           )}
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
             {field('Figure / Experiment Title', 'title', 'e.g. Target KO screen')}
             {field('Notebook Page / ID', 'notebookId', 'e.g. NB-042')}
             {field('Experiment Date', 'date', 'YYYY-MM-DD')}
             {field('Researcher', 'researcher', 'Name / Initials')}
-            {field('Cell Lines / Samples', 'cellLines', 'e.g. MOLM-14, MV-411')}
-            {field('Treatment / Timepoint', 'treatment', 'e.g. Drug A 1 μM, 30 min')}
-            {field('Lysis Buffer', 'lysisBuffer', 'e.g. RIPA + inhibitors', 'bwz-meta-lysis')}
-            {field('Protein Loaded (μg)', 'proteinLoadUg', 'e.g. 20')}
-            {field('Gel Type', 'gelType', 'e.g. BroadRange, 4–12% Bis-Tris', 'bwz-meta-gel')}
-            {field('Membrane', 'membrane', 'e.g. iBlot3 Nitrocellulose', 'bwz-meta-membrane')}
-            {field('Blocking Buffer', 'blockingBuffer', 'e.g. Intercept TBS', 'bwz-meta-blocking')}
-            {field('Transfer Conditions', 'transferConditions', 'e.g. iBlot3 (BroadRange)', 'bwz-meta-transfer')}
           </div>
+
+          <button
+            type="button"
+            onClick={() => setShowProtocolDetails((v) => !v)}
+            className="w-full py-1.5 px-3 rounded-lg bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-xs text-[var(--fg-secondary)] flex items-center justify-between"
+          >
+            <span className="flex items-center gap-1.5 font-medium">
+              {showProtocolDetails ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+              Protocol Details &amp; Notes
+            </span>
+            <span className="text-[11px] text-[var(--fg-muted)] tabular-nums">
+              {protocolFilledCount}/9 filled
+            </span>
+          </button>
+
+          {showProtocolDetails && (
+            <div className="space-y-4 pt-1">
+              <div className="flex items-center flex-wrap gap-1.5 bg-[var(--bg-surface)] border border-[var(--border)] rounded-lg px-3 py-2 text-[11px]">
+                <span className="text-[var(--fg-muted)] font-medium mr-1">Standard Workflow Suggestions:</span>
+                <button
+                  type="button"
+                  onClick={() => updateMetadata({ transferConditions: 'iBlot3 (BroadRange)' })}
+                  className="px-2 py-0.5 rounded bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] text-[var(--fg)]"
+                >
+                  Transfer: iBlot3 (BroadRange)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => updateMetadata({ gelType: 'BroadRange' })}
+                  className="px-2 py-0.5 rounded bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] text-[var(--fg)]"
+                >
+                  Gel: BroadRange
+                </button>
+                <button
+                  type="button"
+                  onClick={() => updateMetadata({ blockingBuffer: 'Intercept TBS' })}
+                  className="px-2 py-0.5 rounded bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] text-[var(--fg)]"
+                >
+                  Blocking: Intercept TBS
+                </button>
+                <button
+                  type="button"
+                  onClick={handleFillEmptyStandardMetadata}
+                  className="ml-auto px-2.5 py-0.5 rounded bg-[var(--accent-soft)] hover:opacity-90 border border-[var(--accent-border)] text-[var(--accent-text)] font-medium"
+                >
+                  Fill Empty Standard Fields
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+                {field('Cell Lines / Samples', 'cellLines', 'e.g. MOLM-14, MV-411')}
+                {field('Treatment / Timepoint', 'treatment', 'e.g. Drug A 1 μM, 30 min')}
+                {field('Lysis Buffer', 'lysisBuffer', 'e.g. RIPA + inhibitors', 'bwz-meta-lysis')}
+                {field('Protein Loaded (μg)', 'proteinLoadUg', 'e.g. 20')}
+                {field('Gel Type', 'gelType', 'e.g. BroadRange, 4–12% Bis-Tris', 'bwz-meta-gel')}
+                {field('Membrane', 'membrane', 'e.g. iBlot3 Nitrocellulose', 'bwz-meta-membrane')}
+                {field('Blocking Buffer', 'blockingBuffer', 'e.g. Intercept TBS', 'bwz-meta-blocking')}
+                {field('Transfer Conditions', 'transferConditions', 'e.g. iBlot3 (BroadRange)', 'bwz-meta-transfer')}
+              </div>
+
+              <label className="space-y-1 block">
+                <span className="text-[11px] font-medium text-[var(--fg-muted)]">Protocol & Bench Notes (Markdown)</span>
+                <textarea rows={3} value={metadata.notesMarkdown} onChange={(e) => updateMetadata({ notesMarkdown: e.target.value })} placeholder="Observations, re-probing order, antibody lots, or exclusions..." className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded-md p-2.5 text-xs text-[var(--fg)] placeholder:text-[var(--fg-muted)] placeholder:opacity-60 font-mono focus:outline-none focus:border-[var(--accent)]" />
+              </label>
+            </div>
+          )}
 
           <datalist id="bwz-meta-lysis">
             {LAB_WORKFLOW_SUGGESTIONS.lysisBuffer.map((v) => <option key={v} value={v} />)}
@@ -339,21 +413,25 @@ export const NotebookAndExportView: React.FC = () => {
           <datalist id="bwz-meta-transfer">
             {LAB_WORKFLOW_SUGGESTIONS.transferConditions.map((v) => <option key={v} value={v} />)}
           </datalist>
-
-          <label className="space-y-1 block">
-            <span className="text-[11px] font-medium text-[var(--fg-muted)]">Protocol & Bench Notes (Markdown)</span>
-            <textarea rows={3} value={metadata.notesMarkdown} onChange={(e) => updateMetadata({ notesMarkdown: e.target.value })} placeholder="Observations, re-probing order, antibody lots, or exclusions..." className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded-md p-2.5 text-xs text-[var(--fg)] placeholder:text-[var(--fg-muted)] placeholder:opacity-60 font-mono focus:outline-none focus:border-[var(--accent)]" />
-          </label>
         </section>
 
-        {/* ③ Antibody Registry */}
+        {/* ③ Antibody Registry (collapsible) */}
         <section className="bg-[var(--bg-card)] border border-[var(--border)] rounded-xl p-5 space-y-3 shadow-xs">
           <div className="flex items-center justify-between flex-wrap gap-2">
-            <div>
-              <h2 className="text-sm font-semibold text-[var(--fg)]">Antibody & Probing Registry</h2>
-              <p className="text-xs text-[var(--fg-muted)] mt-0.5">Synced live with the inline Protein & Antibody fields in Step 2 (Process Strips).</p>
-            </div>
-            {strips.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowAntibodyRegistry((v) => !v)}
+              className="flex items-center gap-2 text-left"
+            >
+              {showAntibodyRegistry ? <ChevronDown className="w-4 h-4 text-[var(--fg-muted)]" /> : <ChevronRight className="w-4 h-4 text-[var(--fg-muted)]" />}
+              <div>
+                <h2 className="text-sm font-semibold text-[var(--fg)]">Antibody &amp; Probing Registry</h2>
+                <p className="text-xs text-[var(--fg-muted)] mt-0.5">
+                  {abChannelCount} channel{abChannelCount === 1 ? '' : 's'} · Synced live with Step 2 (Process Strips)
+                </p>
+              </div>
+            </button>
+            {showAntibodyRegistry && strips.length > 0 && (
               <button
                 type="button"
                 onClick={handleFillEmptySecondaries}
@@ -363,7 +441,7 @@ export const NotebookAndExportView: React.FC = () => {
               </button>
             )}
           </div>
-          {strips.length === 0 ? (
+          {showAntibodyRegistry && (strips.length === 0 ? (
             <p className="text-xs text-[var(--fg-muted)] py-3">No protein strips created yet.</p>
           ) : (
             <div className="overflow-x-auto">
@@ -422,19 +500,37 @@ export const NotebookAndExportView: React.FC = () => {
                 {LAB_WORKFLOW_SUGGESTIONS.secondaryDilution.map((v) => <option key={v} value={v} />)}
               </datalist>
             </div>
-          )}
+          ))}
         </section>
 
-        {/* ④ Provenance & Audit Trail */}
+        {/* ④ Provenance & Audit Trail (collapsible) */}
         <section className="bg-[var(--bg-card)] border border-[var(--border)] rounded-xl p-5 space-y-3 shadow-xs">
-          <div className="flex items-center gap-2">
-            <ShieldCheck className="w-4 h-4 text-[var(--success-fg)]" />
-            <div>
-              <h2 className="text-sm font-semibold text-[var(--fg)]">Reproducibility & Raw Data Audit Trail</h2>
-              <p className="text-xs text-[var(--fg-muted)]">Read-only cryptographic provenance from your unmodified raw scan files.</p>
+          <button
+            type="button"
+            onClick={() => setShowAuditTrail((v) => !v)}
+            className="w-full flex items-center justify-between gap-2 text-left"
+          >
+            <div className="flex items-center gap-2">
+              {showAuditTrail ? <ChevronDown className="w-4 h-4 text-[var(--fg-muted)]" /> : <ChevronRight className="w-4 h-4 text-[var(--fg-muted)]" />}
+              <ShieldCheck className="w-4 h-4 text-[var(--success-fg)]" />
+              <div>
+                <h2 className="text-sm font-semibold text-[var(--fg)]">Reproducibility &amp; Raw Data Audit Trail</h2>
+                <p className="text-xs text-[var(--fg-muted)]">Read-only cryptographic provenance from your unmodified raw scan files.</p>
+              </div>
             </div>
-          </div>
-          {strips.length === 0 ? (
+            {strips.length > 0 && (
+              <span
+                className={`text-[10.5px] px-2 py-0.5 rounded font-medium shrink-0 border ${
+                  allLinear
+                    ? 'bg-[var(--success-bg)] text-[var(--success-fg)] border-[var(--success-border)]'
+                    : 'bg-[var(--warn-bg)] text-[var(--warn-fg)] border-[var(--warn-border)]'
+                }`}
+              >
+                {strips.length} strip{strips.length === 1 ? '' : 's'} · {allLinear ? 'All Linear ✓' : 'Contains K≠1'}
+              </span>
+            )}
+          </button>
+          {showAuditTrail && (strips.length === 0 ? (
             <p className="text-xs text-[var(--fg-muted)] py-2">Add strips in Step 2 to inspect provenance.</p>
           ) : (
             <div className="overflow-x-auto">
@@ -476,7 +572,7 @@ export const NotebookAndExportView: React.FC = () => {
                 </tbody>
               </table>
             </div>
-          )}
+          ))}
         </section>
       </div>
     </main>

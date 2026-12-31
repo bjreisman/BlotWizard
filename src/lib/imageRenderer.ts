@@ -7,6 +7,7 @@ import type {
   RawChannelBuffer,
   ReferenceColor,
 } from '../types/project';
+import { computeResampledStripDimensions } from './figureLayout';
 
 export interface HistogramData {
   bins: number[];
@@ -101,7 +102,7 @@ export function getRotatedDimensions(width: number, height: number, rotationDeg:
   };
 }
 
-function colormapRgb(t: number, cmap: ChannelColormap, invert: boolean): [number, number, number] {
+export function colormapRgb(t: number, cmap: ChannelColormap, invert: boolean): [number, number, number] {
   if (cmap === 'grayscale') {
     const v = Math.round((invert ? 1 - t : t) * 255);
     return [v, v, v];
@@ -548,4 +549,59 @@ export async function canvasToPngBytes(canvas: HTMLCanvasElement): Promise<Uint8
       blob.arrayBuffer().then((buf) => resolve(new Uint8Array(buf)), reject);
     }, 'image/png');
   });
+}
+
+/**
+ * Downsample a rendered strip canvas to targetDpi at its placed physical size.
+ * Uses progressive 0.5x halving steps for sharp, alias-free downsampling.
+ * Never upsamples blots that are already at or below targetDpi.
+ */
+export function resampleCanvasForTargetDpi(
+  sourceCanvas: HTMLCanvasElement,
+  placedWidthPt: number,
+  placedHeightPt: number,
+  targetDpi: number
+): { canvas: HTMLCanvasElement; effectiveDpiX: number; downsampled: boolean } {
+  const { width: targetW, height: targetH, effectiveDpiX, downsampled } =
+    computeResampledStripDimensions(
+      sourceCanvas.width,
+      sourceCanvas.height,
+      placedWidthPt,
+      placedHeightPt,
+      targetDpi
+    );
+
+  if (!downsampled) {
+    return { canvas: sourceCanvas, effectiveDpiX, downsampled: false };
+  }
+
+  let curCanvas: HTMLCanvasElement = sourceCanvas;
+  let curW = sourceCanvas.width;
+  let curH = sourceCanvas.height;
+
+  // Progressive 0.5x halving passes to prevent aliasing at high shrink ratios
+  while (curW > targetW * 2 || curH > targetH * 2) {
+    const nextW = curW > targetW * 2 ? Math.max(targetW, Math.round(curW / 2)) : curW;
+    const nextH = curH > targetH * 2 ? Math.max(targetH, Math.round(curH / 2)) : curH;
+    const step = document.createElement('canvas');
+    step.width = nextW;
+    step.height = nextH;
+    const sCtx = step.getContext('2d')!;
+    sCtx.imageSmoothingEnabled = true;
+    sCtx.imageSmoothingQuality = 'high';
+    sCtx.drawImage(curCanvas, 0, 0, curW, curH, 0, 0, nextW, nextH);
+    curCanvas = step;
+    curW = nextW;
+    curH = nextH;
+  }
+
+  const out = document.createElement('canvas');
+  out.width = targetW;
+  out.height = targetH;
+  const ctx = out.getContext('2d')!;
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(curCanvas, 0, 0, curW, curH, 0, 0, targetW, targetH);
+
+  return { canvas: out, effectiveDpiX, downsampled: true };
 }

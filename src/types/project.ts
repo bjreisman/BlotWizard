@@ -3,6 +3,7 @@ export type ReferenceColor = 'red' | 'cyan' | 'magenta' | 'green';
 export type StripDisplayMode = 'single' | 'dual';
 export type DualColorScheme = 'red-green' | 'magenta-green' | 'cyan-magenta';
 export type DisplayUnit = 'mm' | 'in' | 'pt';
+export type TargetOutputDpi = 300 | 600;
 export type FigureFontFamily =
   | 'liberation-sans'
   | 'arial'
@@ -312,6 +313,42 @@ export interface GroupBracket {
   showLine: boolean;
 }
 
+export type AnnotationRowType = 'group' | 'binary' | 'text' | 'wedge' | 'divider';
+export type AnnotationDock = 'top' | 'bottom' | 'after_strip';
+export type GroupLineStyle = 'line' | 'bracket' | 'none';
+export type BinarySymbolStyle = 'plus-minus' | 'dots';
+export type WedgeDirection = 'asc' | 'desc';
+export type WedgeFillStyle = 'filled' | 'outline';
+
+export interface QuantRowBinding {
+  targetKey: string;
+  metric?: 'foldChange' | 'ratioToControl' | 'normalizedSignal' | 'signal';
+  decimals?: number;
+}
+
+export interface LaneAnnotationRow {
+  id: string;
+  type: AnnotationRowType;
+  dock: AnnotationDock;
+  afterStripId?: string;
+  quantBinding?: QuantRowBinding;
+  rowLabel: string;
+  rowLabelSide?: 'left' | 'right';
+  cells: string[];
+  respectParentSpans?: boolean;
+  lineStyle?: GroupLineStyle;
+  binaryStyle?: BinarySymbolStyle;
+  wedgeDirection?: WedgeDirection;
+  wedgeHeightPt?: number;
+  wedgeFill?: WedgeFillStyle;
+  angleDeg?: number;
+  fontSizePt?: number;
+  color: string;
+  bold: boolean;
+  italic: boolean;
+  visible: boolean;
+}
+
 export interface FigureSettings {
   stripWidthPt: number;
   stripGapPt: number;
@@ -330,7 +367,10 @@ export interface FigureSettings {
   showStripBorders: boolean;
   alignStripsToLanes?: boolean;
   displayUnit?: DisplayUnit;
+  targetDpi?: TargetOutputDpi;
   fontFamily?: FigureFontFamily;
+  annotationRowGapPt?: number;
+  annotationRowLabelSide?: 'left' | 'right';
   paddingPt: number;
   footerText: string;
   footerAlign: 'left' | 'center';
@@ -367,6 +407,7 @@ export interface ProjectData {
   strips: BlotStrip[];
   lanes: LaneItem[];
   groups: GroupBracket[];
+  annotationRows?: LaneAnnotationRow[];
   figureSettings: FigureSettings;
   metadata: ExperimentMetadata;
   quantification?: QuantificationSettings;
@@ -456,8 +497,11 @@ export function createDefaultFigureSettings(): FigureSettings {
     showStripBorders: true,
     alignStripsToLanes: true,
     displayUnit: 'mm',
+    targetDpi: 300,
     fontFamily: 'liberation-sans',
-    paddingPt: 18,
+    annotationRowGapPt: 3.5,
+    annotationRowLabelSide: 'left',
+    paddingPt: 10,
     footerText: '',
     footerAlign: 'left',
     backgroundColor: '#FFFFFF',

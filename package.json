@@ -13,7 +13,11 @@
     "test:watch": "vitest",
     "preview": "vite preview",
     "electron:dev": "electron electron/main.cjs",
-    "electron:build": "npm run build && electron-builder"
+    "electron:build": "npm run build && electron-builder",
+    "build:agent": "node scripts/build-agent.mjs",
+    "install:agent": "node scripts/install-blotwizard.mjs",
+    "cli": "node dist-agent/blotwizard.mjs",
+    "mcp": "node dist-agent/blotwizard-mcp.mjs"
   },
   "dependencies": {
     "@pdf-lib/fontkit": "^1.1.1",

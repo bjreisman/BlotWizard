@@ -4,8 +4,10 @@ import {
   isStripLinear,
 } from '../types/project';
 import { exportAuditExcelBytes } from './excelMetadata';
-import { renderStripFullBlotCanvas } from './imageRenderer';
+import { computeFigureLayout } from './figureLayout';
+import { renderStripFullBlotCanvas, resampleCanvasForTargetDpi } from './imageRenderer';
 import { exportLayeredVectorPdf } from './pdfExporter';
+import { exportProjectBundle } from './projectBundle';
 import { buildQuantificationExportRows, computeProjectQuantification } from './quantification';
 import { exportSupplementPdf } from './supplementPdfExporter';
 import { exportLinkedSvg, stripSafeFileName } from './svgLinkedExporter';
@@ -28,6 +30,7 @@ export interface SaveWorkspaceResult {
  * - `metadata_and_audit.xlsx` (4-sheet Excel workbook)
  * - `audit_trail.json` (structured reproducibility log)
  * - `project.bwz.json` (human-readable project state without binary blobs)
+ * - `project.bwz.zip` (self-contained reopenable project bundle with raw unmodified data)
  */
 export async function saveWorkspaceFolder(
   baseDir: string,
@@ -44,16 +47,33 @@ export async function saveWorkspaceFolder(
   const relativeFromExports: Record<string, string> = {};
   const linkedTiffPaths: Record<string, string> = {};
   const blotMap = new Map(project.blots.map((b) => [b.id, b]));
+  const layout = computeFigureLayout(
+    project.blots,
+    project.strips,
+    project.lanes,
+    project.groups,
+    project.figureSettings,
+    project.annotationRows,
+    project.quantification
+  );
+  const targetDpi = project.figureSettings.targetDpi ?? 300;
+  const placedMap = new Map(layout.placedStrips.map((ps) => [ps.strip.id, ps]));
 
-  // 1. Physical uncompressed TIFF for each strip's full rotated blot
+  // 1. Physical uncompressed TIFF for each strip's full rotated blot (downsampled to targetDpi, never upsampled)
   for (let i = 0; i < project.strips.length; i++) {
     const st = project.strips[i];
     const blot = blotMap.get(st.blotId);
     if (!blot) continue;
-    const canvas = renderStripFullBlotCanvas(st, blot);
+    const rawCanvas = renderStripFullBlotCanvas(st, blot);
+    const ps = placedMap.get(st.id);
+    const resampled = ps
+      ? resampleCanvasForTargetDpi(rawCanvas, ps.imgWidth, ps.imgHeight, targetDpi)
+      : { canvas: rawCanvas, effectiveDpiX: targetDpi, downsampled: false };
+    const canvas = resampled.canvas;
+    const tiffDpi = Math.max(1, Math.round(resampled.effectiveDpiX));
     const ctx = canvas.getContext('2d')!;
     const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-    const tiffBytes = encodeTiffFromRgba(imgData.data, canvas.width, canvas.height, 300);
+    const tiffBytes = encodeTiffFromRgba(imgData.data, canvas.width, canvas.height, tiffDpi);
 
     const fileName = stripSafeFileName(i, st.name);
     const relPath = `strips/${fileName}`;
@@ -95,10 +115,12 @@ export async function saveWorkspaceFolder(
     generatedAt: new Date().toISOString(),
     blotwizardSchemaVersion: 1,
     outputFolder: baseDir,
+    targetDpi,
     experiment: project.metadata,
     strips: project.strips.map((st, idx) => {
       const blot = blotMap.get(st.blotId);
       const ch = blot?.channels[st.channel];
+      const ps = placedMap.get(st.id);
       return {
         order: idx + 1,
         id: st.id,
@@ -114,6 +136,8 @@ export async function saveWorkspaceFolder(
         cropPx: st.crop,
         levels: st.displayMode === 'dual' && st.dualChannels ? st.dualChannels : st.levels,
         linearCompliant: isStripLinear(st),
+        nativePpi: ps ? Math.round(ps.effectivePpi * 10) / 10 : undefined,
+        outputDpi: ps ? Math.round(ps.outputDpi * 10) / 10 : undefined,
         mwMarkers: st.mwMarkers,
         laneMarks: st.laneMarks,
         rawSha256: ch?.sha256 || '',
@@ -165,6 +189,7 @@ export async function saveWorkspaceFolder(
     strips: project.strips,
     lanes: project.lanes,
     groups: project.groups,
+    annotationRows: project.annotationRows,
     figureSettings: project.figureSettings,
     metadata: project.metadata,
     quantification: project.quantification,
@@ -172,6 +197,13 @@ export async function saveWorkspaceFolder(
   files.push({
     relPath: 'project.bwz.json',
     bytes: encoder.encode(JSON.stringify(lightweightProject, null, 2)),
+  });
+
+  // 8. Self-contained reopenable project bundle (.bwz.zip) with raw unmodified source bytes
+  const bundleBytes = await exportProjectBundle(project);
+  files.push({
+    relPath: 'project.bwz.zip',
+    bytes: bundleBytes,
   });
 
   const writeRes = await writeFilesToWorkspace(baseDir, files);

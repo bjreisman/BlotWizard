@@ -4,7 +4,6 @@ import {
   Check,
   Download,
   Folder,
-  FolderOpen,
   Info,
   Layers,
   LayoutPanelTop,
@@ -21,7 +20,6 @@ import { BlotWizardLogo } from './BlotWizardLogo';
 
 export const TopBar: React.FC = () => {
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const bundleInputRef = useRef<HTMLInputElement>(null);
 
   const activeTab = useProjectStore((s) => s.activeTab);
   const setActiveTab = useProjectStore((s) => s.setActiveTab);
@@ -29,7 +27,6 @@ export const TopBar: React.FC = () => {
   const toggleTheme = useProjectStore((s) => s.toggleTheme);
   const importViaNativeOrFallback = useProjectStore((s) => s.importViaNativeOrFallback);
   const importFiles = useProjectStore((s) => s.importFiles);
-  const loadBundle = useProjectStore((s) => s.loadBundle);
   const blotCount = useProjectStore((s) => s.blots.length);
   const stripCount = useProjectStore((s) => s.strips.length);
   const workspaceDirPath = useProjectStore((s) => s.workspaceDirPath);
@@ -184,24 +181,26 @@ export const TopBar: React.FC = () => {
           />
         </button>
 
-        <button
-          onClick={() => {
-            if (workspaceDirPath && localFsAvailable && workspaceDirPath.startsWith('/')) {
-              void revealPathInFinder(workspaceDirPath);
-            } else {
-              void chooseWorkspaceFolder();
+        {(localFsAvailable || workspaceDirPath) && (
+          <button
+            onClick={() => {
+              if (workspaceDirPath && localFsAvailable && workspaceDirPath.startsWith('/')) {
+                void revealPathInFinder(workspaceDirPath);
+              } else {
+                void chooseWorkspaceFolder();
+              }
+            }}
+            title={
+              workspaceDirPath
+                ? `Output folder: ${workspaceDirPath} (click to reveal in Finder)`
+                : 'Choose output folder on disk'
             }
-          }}
-          title={
-            workspaceDirPath
-              ? `Output folder: ${workspaceDirPath} (click to reveal in Finder)`
-              : 'Choose output folder on disk'
-          }
-          className="hidden xl:flex items-center gap-1.5 px-2 py-1 rounded text-[11px] bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-[var(--fg-secondary)] max-w-[155px]"
-        >
-          <Folder className={`w-3.5 h-3.5 shrink-0 ${workspaceDirPath ? 'text-[var(--folder-fg)]' : 'text-[var(--fg-muted)]'}`} />
-          <span className="truncate">{folderShort || 'Set Output Folder'}</span>
-        </button>
+            className="hidden xl:flex items-center gap-1.5 px-2 py-1 rounded text-[11px] bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-[var(--fg-secondary)] max-w-[155px]"
+          >
+            <Folder className={`w-3.5 h-3.5 shrink-0 ${workspaceDirPath ? 'text-[var(--folder-fg)]' : 'text-[var(--fg-muted)]'}`} />
+            <span className="truncate">{folderShort || 'Set Output Folder'}</span>
+          </button>
+        )}
 
         <div className="flex items-center border-r border-[var(--border)] pr-1 mr-0.5 gap-0.5">
           <button
@@ -235,29 +234,11 @@ export const TopBar: React.FC = () => {
         />
         <button
           onClick={() => void handleImportClick()}
+          title="Import LI-COR .zip, TIFF/PNG scans, Excel (.xlsx), or saved .bwz.zip bundle"
           className="px-2.5 py-1.5 rounded text-xs font-medium text-[var(--fg)] bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] flex items-center gap-1.5"
         >
           <Upload className="w-3.5 h-3.5 text-[var(--accent-text)]" />
           <span>Import</span>
-        </button>
-
-        <input
-          ref={bundleInputRef}
-          type="file"
-          accept=".zip"
-          className="hidden"
-          onChange={(e) => {
-            const f = e.target.files?.[0];
-            if (f) void loadBundle(f);
-            e.target.value = '';
-          }}
-        />
-        <button
-          onClick={() => bundleInputRef.current?.click()}
-          title="Open saved project bundle (.bwz.zip / .wbs.zip)"
-          className="p-1.5 rounded text-[var(--fg-secondary)] bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)]"
-        >
-          <FolderOpen className="w-3.5 h-3.5" />
         </button>
 
         <button

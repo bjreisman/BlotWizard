@@ -196,13 +196,50 @@ export async function exportSupplementPdf(
     }
     drawText('4. Lab Notes', M, y, 11, true);
     y -= 14;
-    const noteLines = project.metadata.notesMarkdown.trim().split(/\r?\n/);
-    for (const line of noteLines.slice(0, 28)) {
+    const maxNoteWidth = PAGE_W - M * 2 - 8;
+    const wrappedLines: string[] = [];
+    for (const rawLine of project.metadata.notesMarkdown.trim().split(/\r?\n/)) {
+      if (!rawLine.trim()) {
+        wrappedLines.push('');
+        continue;
+      }
+      const words = rawLine.split(/\s+/);
+      let current = '';
+      for (const word of words) {
+        const candidate = current ? `${current} ${word}` : word;
+        if (fonts.regular.widthOfTextAtSize(candidate, 8) <= maxNoteWidth) {
+          current = candidate;
+        } else {
+          if (current) wrappedLines.push(current);
+          if (fonts.regular.widthOfTextAtSize(word, 8) <= maxNoteWidth) {
+            current = word;
+          } else {
+            // Hard-break unusually long tokens (e.g., long file paths/hashes)
+            let chunk = '';
+            for (const ch of word) {
+              const next = chunk + ch;
+              if (fonts.regular.widthOfTextAtSize(next, 8) <= maxNoteWidth) {
+                chunk = next;
+              } else {
+                if (chunk) wrappedLines.push(chunk);
+                chunk = ch;
+              }
+            }
+            current = chunk;
+          }
+        }
+      }
+      if (current) wrappedLines.push(current);
+    }
+
+    for (const line of wrappedLines) {
       if (y < 48) {
         page = pdfDoc.addPage([PAGE_W, PAGE_H]);
         y = PAGE_H - M;
       }
-      drawText(line.slice(0, 100), M + 4, y, 8);
+      if (line) {
+        drawText(line, M + 4, y, 8);
+      }
       y -= 11;
     }
   }

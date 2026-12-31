@@ -101,6 +101,7 @@ export const QuantificationView: React.FC = () => {
   const strips = useProjectStore((s) => s.strips);
   const lanes = useProjectStore((s) => s.lanes);
   const groups = useProjectStore((s) => s.groups);
+  const annotationRows = useProjectStore((s) => s.annotationRows);
   const figureSettings = useProjectStore((s) => s.figureSettings);
   const metadata = useProjectStore((s) => s.metadata);
   const quantification = useProjectStore((s) => s.quantification);
@@ -144,11 +145,12 @@ export const QuantificationView: React.FC = () => {
         strips,
         lanes,
         groups,
+        annotationRows,
         figureSettings,
         metadata,
         quantification,
       }),
-    [blots, strips, lanes, groups, figureSettings, metadata, quantification]
+    [blots, strips, lanes, groups, annotationRows, figureSettings, metadata, quantification]
   );
 
   // Keep selectedTargetKey valid

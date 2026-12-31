@@ -1,0 +1,11 @@
+{
+  "name": "blotwizard",
+  "displayName": "BlotWizard",
+  "description": "Process raw LI-COR Odyssey (.zip), TIFF, and PNG Western blot scans into reproducible, linear K=1.0 vector PDF figures with MW ladder snapping, source-data audit supplements, and human handoff via .bwz.zip bundles.",
+  "version": "0.2.0",
+  "suggestedPrompts": [
+    "Inspect my LI-COR scan and build a reproducible Western blot figure with pAMPK and loading control",
+    "Auto-detect the 700 nm ladder bands, snap MW markers, and export a source-data audit PDF",
+    "Run background-corrected densitometry quantification normalized to my loading control"
+  ]
+}

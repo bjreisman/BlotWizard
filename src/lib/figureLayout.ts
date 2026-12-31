@@ -1,13 +1,18 @@
-import type {
-  BlotAsset,
-  BlotStrip,
-  DisplayUnit,
-  FigureFontFamily,
-  FigureSettings,
-  GroupBracket,
-  LaneItem,
+import {
+  type BlotAsset,
+  type BlotStrip,
+  type DisplayUnit,
+  type FigureFontFamily,
+  type FigureSettings,
+  type GroupBracket,
+  type LaneAnnotationRow,
+  type LaneItem,
+  type QuantificationSettings,
+  createDefaultMetadata,
 } from '../types/project';
+import { computeRowSpans, normalizeBinaryCell } from './laneAnnotations';
 import { resolveStripLaneMarks } from './laneDetection';
+import { computeProjectQuantification } from './quantification';
 
 export const PT_PER_IN = 72;
 export const PT_PER_MM = 72 / 25.4;
@@ -49,6 +54,7 @@ export interface StripLaneAlignmentInfo {
   scaleRatio: number;
   shiftPt: number;
   maxResidualPt: number;
+  clippingRisk?: boolean;
 }
 
 export interface PlacedStrip {
@@ -70,8 +76,14 @@ export interface PlacedStrip {
   proteinLabelAnchor: 'start' | 'end';
   mwMarkers: PlacedMwMarker[];
   laneAlignment?: StripLaneAlignmentInfo;
-  /** True effective print resolution in pixels per inch at the strip's rendered physical width. */
+  /** True effective native print resolution in pixels per inch at the strip's rendered physical width. */
   effectivePpi: number;
+  /** Output resolution in DPI after downsampling to targetDpi (never upsampled). */
+  outputDpi: number;
+  /** True if native source resolution exceeds targetDpi and will be downsampled on export. */
+  isDownsampled: boolean;
+  /** True if native source resolution is below targetDpi (limited by the raw blot). */
+  isBlotLimited: boolean;
 }
 
 export interface PlacedLaneLabel {
@@ -108,6 +120,48 @@ export interface PlacedFooterLine {
   align: 'left' | 'center';
 }
 
+export interface PlacedAnnotationText {
+  kind: 'text';
+  id: string;
+  rowId: string;
+  text: string;
+  x: number;
+  y: number;
+  fontSizePt: number;
+  angleDeg: number;
+  color: string;
+  bold: boolean;
+  italic: boolean;
+  anchor: 'start' | 'middle' | 'end';
+}
+
+export interface PlacedAnnotationLine {
+  kind: 'line';
+  id: string;
+  rowId: string;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  color: string;
+  strokeWidthPt: number;
+}
+
+export interface PlacedAnnotationPolygon {
+  kind: 'polygon';
+  id: string;
+  rowId: string;
+  points: [number, number][];
+  fill: string | null;
+  stroke: string | null;
+  strokeWidthPt: number;
+}
+
+export type PlacedAnnotationPrimitive =
+  | PlacedAnnotationText
+  | PlacedAnnotationLine
+  | PlacedAnnotationPolygon;
+
 export interface FigureLayout {
   widthPt: number;
   heightPt: number;
@@ -119,10 +173,15 @@ export interface FigureLayout {
   placedStrips: PlacedStrip[];
   placedLanes: PlacedLaneLabel[];
   placedGroups: PlacedGroupBracket[];
+  placedAnnotations: PlacedAnnotationPrimitive[];
   placedFooter: PlacedFooterLine[];
   backgroundColor: string;
   canonicalLaneCentersPt: number[];
   hasLaneAlignment: boolean;
+  targetDpi: number;
+  minNativePpi: number;
+  minOutputDpi: number;
+  anyBlotLimited: boolean;
 }
 
 /** Deterministic text width estimate in pt (matches Liberation Sans / Serif / Mono closely). */
@@ -201,16 +260,85 @@ export function computeFigureLayout(
   strips: BlotStrip[],
   lanes: LaneItem[],
   groups: GroupBracket[],
-  settings: FigureSettings
+  settings: FigureSettings,
+  annotationRows?: LaneAnnotationRow[],
+  quantification?: QuantificationSettings
 ): FigureLayout {
   const blotMap = new Map(blots.map((b) => [b.id, b]));
   const visibleStrips = strips.filter((s) => s.visibleInFigure && blotMap.has(s.blotId));
 
   const stripW = Math.max(16, settings.stripWidthPt);
-  const pad = Math.max(4, settings.paddingPt);
+  const pad = Math.max(0, settings.paddingPt);
   const tickLen = settings.mwTickLengthPt;
+  const targetDpi = settings.targetDpi ?? 300;
 
-  // Measure left and right margins dynamically from MW labels and protein names
+  const rawVisibleRows = (annotationRows ?? []).filter((r) => r.visible);
+  // Lazily resolve live quantification bindings so ratio rows stay synced with densitometry
+  const needsQuant = rawVisibleRows.some((r) => Boolean(r.quantBinding?.targetKey));
+  const quantResult = needsQuant
+    ? computeProjectQuantification({
+        schemaVersion: 1,
+        blots,
+        strips,
+        lanes,
+        groups,
+        annotationRows,
+        figureSettings: settings,
+        metadata: createDefaultMetadata(),
+        quantification,
+      })
+    : null;
+
+  const resolveBoundCells = (row: LaneAnnotationRow): string[] => {
+    const qb = row.quantBinding;
+    if (!qb?.targetKey || !quantResult) return row.cells;
+    const targetRes = quantResult.targets.find((t) => t.target.key === qb.targetKey);
+    if (!targetRes) return row.cells;
+    const metric = qb.metric ?? 'foldChange';
+    const decimals = qb.decimals ?? 1;
+    return lanes.map((lane, i) => {
+      if (lane.isSpacer) return '';
+      const qRow = targetRes.rows[i];
+      if (!qRow) return row.cells[i] ?? '';
+      let val: number | null = null;
+      if (metric === 'foldChange') val = qRow.foldChange;
+      else if (metric === 'ratioToControl') val = qRow.ratioToControl;
+      else if (metric === 'normalizedSignal') val = qRow.normalizedSignal;
+      else if (metric === 'signal') val = qRow.measurement?.signal ?? null;
+      if (val === null || !Number.isFinite(val)) return row.cells[i] ?? '';
+      return val.toFixed(decimals);
+    });
+  };
+
+  const visibleAnnotationRows: LaneAnnotationRow[] = rawVisibleRows.map((r) =>
+    r.quantBinding?.targetKey ? { ...r, cells: resolveBoundCells(r) } : r
+  );
+
+  const useTable = visibleAnnotationRows.length > 0;
+  const topRows = visibleAnnotationRows.filter((r) => r.dock === 'top');
+  const bottomRows: LaneAnnotationRow[] = visibleAnnotationRows.filter((r) => r.dock === 'bottom');
+  const afterStripRowsByStripId = new Map<string, LaneAnnotationRow[]>();
+  for (const r of visibleAnnotationRows) {
+    if (r.dock !== 'after_strip') continue;
+    const targetStrip = visibleStrips.find(
+      (s) =>
+        s.id === r.afterStripId ||
+        (r.afterStripId && s.name.toLowerCase() === r.afterStripId.toLowerCase())
+    );
+    if (targetStrip) {
+      const list = afterStripRowsByStripId.get(targetStrip.id) ?? [];
+      list.push(r);
+      afterStripRowsByStripId.set(targetStrip.id, list);
+    } else {
+      bottomRows.push(r);
+    }
+  }
+  const hasTopTable = topRows.length > 0;
+  const hasBottomTable = bottomRows.length > 0;
+  const defaultRowLabelSide = settings.annotationRowLabelSide ?? 'left';
+  const rowGapPt = settings.annotationRowGapPt ?? 3.5;
+
+  // Measure left and right margins dynamically from MW labels, protein names, and table row headers
   let maxMwLabelW = settings.showMwHeaderKda
     ? estimateTextWidth('kDa', settings.mwLabelSizePt, false, settings.fontFamily)
     : 0;
@@ -230,21 +358,40 @@ export function computeFigureLayout(
     }
   }
 
+  let leftRowHeaderW = 0;
+  let rightRowHeaderW = 0;
+  if (useTable) {
+    for (const r of visibleAnnotationRows) {
+      const lbl = r.rowLabel.trim();
+      if (!lbl) continue;
+      const fs =
+        r.fontSizePt ??
+        (r.type === 'group' || r.type === 'wedge'
+          ? settings.groupLabelSizePt
+          : settings.laneLabelSizePt);
+      const w = estimateTextWidth(lbl, fs, r.bold, settings.fontFamily) + 10;
+      const side = r.rowLabelSide ?? defaultRowLabelSide;
+      if (side === 'left') leftRowHeaderW = Math.max(leftRowHeaderW, w);
+      else rightRowHeaderW = Math.max(rightRowHeaderW, w);
+    }
+  }
+
   const mwColW = maxMwLabelW > 0 ? maxMwLabelW + tickLen + 8 : 0;
   const proteinColW = maxProteinLabelW > 0 ? maxProteinLabelW + 12 : 0;
 
-  const leftMargin =
-    pad +
+  const stripLeftColW =
     (settings.mwSide === 'left' ? mwColW : 0) +
     (settings.proteinLabelSide === 'left' ? proteinColW : 0);
-  const rightMargin =
-    pad +
+  const stripRightColW =
     (settings.mwSide === 'right' ? mwColW : 0) +
     (settings.proteinLabelSide === 'right' ? proteinColW : 0);
 
-  // Measure top group brackets & angled lane labels
-  const topGroups = groups.filter((g) => g.position === 'top');
-  const bottomGroups = groups.filter((g) => g.position === 'bottom');
+  const leftMargin = pad + Math.max(stripLeftColW, leftRowHeaderW);
+  const rightMargin = pad + Math.max(stripRightColW, rightRowHeaderW);
+
+  // Measure legacy top/bottom group brackets & angled lane labels independently of each dock
+  const topGroups = hasTopTable ? [] : groups.filter((g) => g.position === 'top');
+  const bottomGroups = hasBottomTable ? [] : groups.filter((g) => g.position === 'bottom');
   const maxTopTier = topGroups.length > 0 ? Math.max(...topGroups.map((g) => g.tier)) + 1 : 0;
   const maxBottomTier = bottomGroups.length > 0 ? Math.max(...bottomGroups.map((g) => g.tier)) + 1 : 0;
 
@@ -296,7 +443,98 @@ export function computeFigureLayout(
     return ((idx + 0.5) / Math.max(1, lanes.length)) * stripW;
   };
 
-  if (nonSpacerLanes.length > 0) {
+  const getRowFontSize = (row: LaneAnnotationRow): number =>
+    row.fontSizePt ??
+    (row.type === 'group' || row.type === 'wedge'
+      ? settings.groupLabelSizePt
+      : settings.laneLabelSizePt);
+
+  const measureTableRowHeight = (row: LaneAnnotationRow): number => {
+    const fs = getRowFontSize(row);
+    if (row.type === 'group') {
+      const style = row.lineStyle ?? 'line';
+      const hasLine = style !== 'none';
+      const tickH = style === 'bracket' ? 3 : 0;
+      return fs + (hasLine ? 5 + tickH : 2);
+    }
+    if (row.type === 'binary') {
+      return fs + 2.5;
+    }
+    if (row.type === 'wedge') {
+      const wedgeH = row.wedgeHeightPt ?? 8;
+      return Math.max(wedgeH, fs) + 2;
+    }
+    if (row.type === 'divider') {
+      return 5;
+    }
+    // text row
+    const rAngle = row.angleDeg ?? 0;
+    if (Math.abs(rAngle) <= 1) {
+      let maxLines = 1;
+      for (let i = 0; i < lanes.length; i++) {
+        if (lanes[i].isSpacer) continue;
+        const raw = (row.cells[i] ?? '').trim();
+        if (!raw) continue;
+        maxLines = Math.max(maxLines, raw.split(/\r?\n/).length);
+      }
+      return maxLines * fs * 1.18 + 1.5;
+    }
+    const rRad = (Math.abs(rAngle) * Math.PI) / 180;
+    const sinA = Math.sin(rRad);
+    const cosA = Math.cos(rRad);
+    let maxW = 0;
+    for (let i = 0; i < lanes.length; i++) {
+      if (lanes[i].isSpacer) continue;
+      const raw = (row.cells[i] ?? '').trim();
+      if (!raw) continue;
+      const tw = estimateTextWidth(raw, fs, row.bold, settings.fontFamily);
+      maxW = Math.max(maxW, tw);
+      const cx = getCanonicalLocalX(i);
+      if (row.dock === 'top') {
+        if (rAngle < -1) {
+          const endX = cx + tw * cosA;
+          if (endX > stripW) laneRightOverhang = Math.max(laneRightOverhang, endX - stripW + 6);
+        } else if (rAngle > 1) {
+          const startX = cx - tw * cosA;
+          if (startX < 0) laneLeftOverhang = Math.max(laneLeftOverhang, -startX + 6);
+        }
+      } else {
+        // bottom dock: text radiates downward away from blot
+        if (rAngle < -1) {
+          const startX = cx - tw * cosA;
+          if (startX < 0) laneLeftOverhang = Math.max(laneLeftOverhang, -startX + 6);
+        } else if (rAngle > 1) {
+          const endX = cx + tw * cosA;
+          if (endX > stripW) laneRightOverhang = Math.max(laneRightOverhang, endX - stripW + 6);
+        }
+      }
+    }
+    return maxW * sinA + fs * cosA + 4;
+  };
+
+  let topTableH = 0;
+  let topRowHeights: number[] = [];
+  let bottomRowHeights: number[] = [];
+  let mwKdaGuardH = 0;
+
+  if (hasTopTable) {
+    topRowHeights = topRows.map(measureTableRowHeight);
+    topTableH =
+      topRowHeights.reduce((a, b) => a + b, 0) +
+      Math.max(0, topRows.length - 1) * rowGapPt +
+      5;
+    // Guard MW "kDa" header from colliding with the bottommost top-docked row header on the same side
+    const lastTop = topRows[topRows.length - 1];
+    const lastTopSide = lastTop.rowLabelSide ?? defaultRowLabelSide;
+    if (
+      settings.showMwHeaderKda &&
+      visibleStrips.length > 0 &&
+      lastTop.rowLabel.trim().length > 0 &&
+      lastTopSide === settings.mwSide
+    ) {
+      mwKdaGuardH = settings.mwLabelSizePt + 3;
+    }
+  } else if (nonSpacerLanes.length > 0) {
     let maxLaneTextW = 0;
     for (const l of nonSpacerLanes) {
       maxLaneTextW = Math.max(
@@ -331,8 +569,19 @@ export function computeFigureLayout(
     }
   }
 
+  if (hasBottomTable) {
+    bottomRowHeights = bottomRows.map(measureTableRowHeight);
+  }
+  // Pre-measure between-strip rows for any overhang contributions
+  const afterRowHeightsByStripId = new Map<string, number[]>();
+  for (const [sid, rows] of afterStripRowsByStripId.entries()) {
+    afterRowHeightsByStripId.set(sid, rows.map(measureTableRowHeight));
+  }
+
   const stripsAreaX = Math.max(leftMargin, pad + laneLeftOverhang);
-  const stripsAreaY = pad + topGroupsH + laneLabelsH;
+  const stripsAreaY = hasTopTable
+    ? pad + topTableH + mwKdaGuardH
+    : pad + topGroupsH + laneLabelsH;
   const canonicalLaneCentersPt = canonicalU.map((u) => stripsAreaX + u * stripW);
 
   // Compute smart horizontal pad for group brackets using canonical spacing
@@ -361,6 +610,11 @@ export function computeFigureLayout(
 
   // Stack strips vertically
   const placedStrips: PlacedStrip[] = [];
+  const afterStripPlacements: {
+    rows: LaneAnnotationRow[];
+    heights: number[];
+    startY: number;
+  }[] = [];
   let cursorY = stripsAreaY;
 
   for (let i = 0; i < visibleStrips.length; i++) {
@@ -445,12 +699,25 @@ export function computeFigureLayout(
           const res = Math.abs(beta + alpha * p.x - p.X);
           if (res > maxRes) maxRes = res;
         }
+        const shiftPt = imgX - (sx - s.crop.x * alpha);
+        let clippingRisk = Math.abs(shiftPt) > Math.max(8, minNeighborDist * 0.45);
+        for (let k = 0; k < lanes.length; k++) {
+          if (lanes[k].isSpacer) continue;
+          const m = stripMarks[k];
+          if (!m) continue;
+          const placedX = imgX + m.centerXPx * alpha;
+          if (placedX < sx + 2 || placedX > sx + stripW - 2) {
+            clippingRisk = true;
+            break;
+          }
+        }
         laneAlignment = {
           aligned: true,
           isReference: isRef,
           scaleRatio: alpha / Math.max(1e-6, baseScaleX),
-          shiftPt: imgX - (sx - s.crop.x * alpha),
+          shiftPt,
           maxResidualPt: maxRes,
+          clippingRisk,
         };
       }
     }
@@ -499,6 +766,11 @@ export function computeFigureLayout(
       settings.proteinLabelSide === 'right' ? sx + stripW + 9 : sx - 9;
     const proteinLabelAnchor = settings.proteinLabelSide === 'right' ? 'start' : 'end';
 
+    const effectivePpi = (rotDims.width / Math.max(1e-6, imgWidth)) * PT_PER_IN;
+    const outputDpi = Math.min(targetDpi, effectivePpi);
+    const isDownsampled = effectivePpi > targetDpi + 0.5;
+    const isBlotLimited = effectivePpi < targetDpi - 0.5;
+
     placedStrips.push({
       strip: s,
       blot,
@@ -517,78 +789,416 @@ export function computeFigureLayout(
       proteinLabelAnchor,
       mwMarkers,
       laneAlignment,
-      effectivePpi: (rotDims.width / Math.max(1e-6, imgWidth)) * PT_PER_IN,
+      effectivePpi,
+      outputDpi,
+      isDownsampled,
+      isBlotLimited,
     });
 
-    cursorY += stripH + (i < visibleStrips.length - 1 ? settings.stripGapPt : 0);
+    const afterRows = afterStripRowsByStripId.get(s.id);
+    const afterHeights = afterRowHeightsByStripId.get(s.id);
+    cursorY += stripH;
+    if (afterRows && afterRows.length > 0 && afterHeights) {
+      cursorY += 3;
+      // Record vertical slots so we emit between-strip primitives right after emitRowPrimitives is defined
+      afterStripPlacements.push({ rows: afterRows, heights: afterHeights, startY: cursorY });
+      cursorY +=
+        afterHeights.reduce((a, b) => a + b, 0) +
+        Math.max(0, afterRows.length - 1) * rowGapPt;
+    }
+    if (i < visibleStrips.length - 1) {
+      cursorY += settings.stripGapPt;
+    }
   }
 
   const stripsAreaHeight = Math.max(0, cursorY - stripsAreaY);
 
-  // Place lane labels right above the first strip
+  // Place legacy lane labels & group brackets, OR nested multi-tier annotation table primitives
   const placedLanes: PlacedLaneLabel[] = [];
-  const laneBaselineY = stripsAreaY - 5;
-  for (let i = 0; i < lanes.length; i++) {
-    const l = lanes[i];
-    if (l.isSpacer || !l.label.trim()) continue;
-    const cx = canonicalLaneCentersPt[i] ?? getLaneCenterX(i, lanes, stripsAreaX, stripW);
-    let anchor: 'start' | 'middle' | 'end' = 'middle';
-    if (angleDeg < -1) anchor = 'start';
-    else if (angleDeg > 1) anchor = 'end';
-    placedLanes.push({
-      id: l.id,
-      text: l.label,
-      x: cx,
-      y: laneBaselineY,
-      angleDeg,
-      color: l.color || '#000000',
-      bold: l.bold,
-      italic: l.italic,
-      anchor,
-    });
-  }
-
-  // Place group brackets
   const placedGroups: PlacedGroupBracket[] = [];
-  for (const g of topGroups) {
-    const [x1, x2] = getCanonicalSpanX(g.startLaneIdx, g.endLaneIdx);
-    const lineY = pad + topGroupsH - g.tier * groupRowH - 4;
-    placedGroups.push({
-      id: g.id,
-      label: g.label,
-      position: 'top',
-      tier: g.tier,
-      lineX1: x1,
-      lineX2: x2,
-      lineY,
-      textX: (x1 + x2) / 2,
-      textY: lineY - 3.5,
-      color: g.color || '#000000',
-      bold: g.bold,
-      showLine: g.showLine,
-    });
+  const placedAnnotations: PlacedAnnotationPrimitive[] = [];
+  let bottomExtraH = 0;
+
+  if (useTable) {
+    const strokeW = Math.max(0.85, settings.borderWidthPt * 0.9);
+    const dividerStrokeW = Math.max(0.5, settings.borderWidthPt * 0.55);
+
+    const emitRowHeader = (row: LaneAnnotationRow, baselineY: number, fs: number) => {
+      const lbl = row.rowLabel.trim();
+      if (!lbl) return;
+      const side = row.rowLabelSide ?? defaultRowLabelSide;
+      placedAnnotations.push({
+        kind: 'text',
+        id: `${row.id}_hdr`,
+        rowId: row.id,
+        text: lbl,
+        x: side === 'left' ? stripsAreaX - 8 : stripsAreaX + stripW + 8,
+        y: baselineY,
+        fontSizePt: fs,
+        angleDeg: 0,
+        color: row.color || '#000000',
+        bold: row.bold,
+        italic: false,
+        anchor: side === 'left' ? 'end' : 'start',
+      });
+    };
+
+    const emitRowPrimitives = (
+      row: LaneAnnotationRow,
+      rowTop: number,
+      rowH: number,
+      spans: { startIdx: number; endIdx: number; label: string }[]
+    ) => {
+      const fs = getRowFontSize(row);
+      const col = row.color || '#000000';
+
+      if (row.type === 'divider') {
+        const ly = rowTop + rowH / 2;
+        placedAnnotations.push({
+          kind: 'line',
+          id: `${row.id}_div`,
+          rowId: row.id,
+          x1: stripsAreaX,
+          y1: ly,
+          x2: stripsAreaX + stripW,
+          y2: ly,
+          color: col,
+          strokeWidthPt: dividerStrokeW,
+        });
+        return;
+      }
+
+      if (row.type === 'group') {
+        const style = row.lineStyle ?? 'line';
+        const hasLine = style !== 'none';
+        const tickH = style === 'bracket' ? 3 : 0;
+
+        let lineY = 0;
+        let textY = 0;
+        if (row.dock === 'top') {
+          textY = hasLine ? rowTop + fs * 0.85 : rowTop + fs * 0.9;
+          lineY = rowTop + fs + 3.5;
+        } else {
+          lineY = rowTop + tickH + 1;
+          textY = hasLine ? lineY + fs + 2.5 : rowTop + fs * 0.9;
+        }
+
+        emitRowHeader(row, textY, fs);
+
+        spans.forEach((sp, si) => {
+          const [x1, x2] = getCanonicalSpanX(sp.startIdx, sp.endIdx);
+          if (hasLine) {
+            placedAnnotations.push({
+              kind: 'line',
+              id: `${row.id}_ln_${si}`,
+              rowId: row.id,
+              x1,
+              y1: lineY,
+              x2,
+              y2: lineY,
+              color: col,
+              strokeWidthPt: strokeW,
+            });
+            if (style === 'bracket') {
+              const tickEndY = row.dock === 'top' ? lineY + tickH : lineY - tickH;
+              placedAnnotations.push({
+                kind: 'line',
+                id: `${row.id}_tkL_${si}`,
+                rowId: row.id,
+                x1,
+                y1: lineY,
+                x2: x1,
+                y2: tickEndY,
+                color: col,
+                strokeWidthPt: strokeW,
+              });
+              placedAnnotations.push({
+                kind: 'line',
+                id: `${row.id}_tkR_${si}`,
+                rowId: row.id,
+                x1: x2,
+                y1: lineY,
+                x2,
+                y2: tickEndY,
+                color: col,
+                strokeWidthPt: strokeW,
+              });
+            }
+          }
+          placedAnnotations.push({
+            kind: 'text',
+            id: `${row.id}_tx_${si}`,
+            rowId: row.id,
+            text: sp.label,
+            x: (x1 + x2) / 2,
+            y: textY,
+            fontSizePt: fs,
+            angleDeg: 0,
+            color: col,
+            bold: row.bold,
+            italic: row.italic,
+            anchor: 'middle',
+          });
+        });
+        return;
+      }
+
+      if (row.type === 'wedge') {
+        const wedgeH = row.wedgeHeightPt ?? 8;
+        const yBot = rowTop + rowH - 1;
+        const yTop = yBot - wedgeH;
+        const dir = row.wedgeDirection ?? 'asc';
+        const fillStyle = row.wedgeFill ?? 'filled';
+        emitRowHeader(row, rowTop + rowH / 2 + fs * 0.32, fs);
+
+        spans.forEach((sp, si) => {
+          const [x1, x2] = getCanonicalSpanX(sp.startIdx, sp.endIdx);
+          const points: [number, number][] =
+            dir === 'desc'
+              ? [
+                  [x1, yBot],
+                  [x2, yBot],
+                  [x1, yTop],
+                ]
+              : [
+                  [x1, yBot],
+                  [x2, yBot],
+                  [x2, yTop],
+                ];
+          placedAnnotations.push({
+            kind: 'polygon',
+            id: `${row.id}_wg_${si}`,
+            rowId: row.id,
+            points,
+            fill: fillStyle === 'filled' ? col : null,
+            stroke: col,
+            strokeWidthPt: Math.max(0.75, strokeW * 0.85),
+          });
+        });
+        return;
+      }
+
+      if (row.type === 'binary') {
+        const textY = rowTop + fs * 0.9;
+        const style = row.binaryStyle ?? 'plus-minus';
+        emitRowHeader(row, textY, fs);
+        for (let i = 0; i < lanes.length; i++) {
+          if (lanes[i].isSpacer) continue;
+          const sym = normalizeBinaryCell(row.cells[i] ?? '', style);
+          if (!sym) continue;
+          const cx = canonicalLaneCentersPt[i] ?? getLaneCenterX(i, lanes, stripsAreaX, stripW);
+          placedAnnotations.push({
+            kind: 'text',
+            id: `${row.id}_bn_${i}`,
+            rowId: row.id,
+            text: sym,
+            x: cx,
+            y: textY,
+            fontSizePt: fs,
+            angleDeg: 0,
+            color: col,
+            bold: row.bold,
+            italic: row.italic,
+            anchor: 'middle',
+          });
+        }
+        return;
+      }
+
+      // text row
+      const rAngle = row.angleDeg ?? 0;
+      if (Math.abs(rAngle) <= 1) {
+        const lineH = fs * 1.18;
+        const firstBaseline = rowTop + fs * 0.9;
+        emitRowHeader(row, firstBaseline, fs);
+        for (let i = 0; i < lanes.length; i++) {
+          if (lanes[i].isSpacer) continue;
+          const raw = (row.cells[i] ?? '').trim();
+          if (!raw) continue;
+          const cx = canonicalLaneCentersPt[i] ?? getLaneCenterX(i, lanes, stripsAreaX, stripW);
+          const lines = raw.split(/\r?\n/);
+          lines.forEach((lineText, li) => {
+            placedAnnotations.push({
+              kind: 'text',
+              id: `${row.id}_tx_${i}_${li}`,
+              rowId: row.id,
+              text: lineText,
+              x: cx,
+              y: firstBaseline + li * lineH,
+              fontSizePt: fs,
+              angleDeg: 0,
+              color: col,
+              bold: row.bold,
+              italic: row.italic,
+              anchor: 'middle',
+            });
+          });
+        }
+      } else {
+        const isTop = row.dock === 'top';
+        const baselineY = isTop ? rowTop + rowH - 2 : rowTop + fs * 0.9 + 1;
+        let anchor: 'start' | 'end' = 'start';
+        if (isTop) anchor = rAngle < -1 ? 'start' : 'end';
+        else anchor = rAngle < -1 ? 'end' : 'start';
+        emitRowHeader(row, baselineY, fs);
+        for (let i = 0; i < lanes.length; i++) {
+          if (lanes[i].isSpacer) continue;
+          const raw = (row.cells[i] ?? '').trim();
+          if (!raw) continue;
+          const cx = canonicalLaneCentersPt[i] ?? getLaneCenterX(i, lanes, stripsAreaX, stripW);
+          placedAnnotations.push({
+            kind: 'text',
+            id: `${row.id}_tx_${i}`,
+            rowId: row.id,
+            text: raw,
+            x: cx,
+            y: baselineY,
+            fontSizePt: fs,
+            angleDeg: rAngle,
+            color: col,
+            bold: row.bold,
+            italic: row.italic,
+            anchor,
+          });
+        }
+      }
+    };
+
+    // Compute & place TOP rows (outer -> inner, top -> bottom visually)
+    if (hasTopTable) {
+      const topParentBoundaries = new Set<number>();
+      let topCursorY = pad;
+      for (let ri = 0; ri < topRows.length; ri++) {
+        const row = topRows[ri];
+        const rh = topRowHeights[ri];
+        let spans: { startIdx: number; endIdx: number; label: string }[] = [];
+        if (row.type === 'group' || row.type === 'wedge') {
+          const activeParent = row.respectParentSpans !== false ? topParentBoundaries : undefined;
+          const computed = computeRowSpans(row.cells, lanes, activeParent);
+          spans = computed.spans;
+          if (row.type === 'group') {
+            for (const b of computed.boundaries) topParentBoundaries.add(b);
+          }
+        }
+        emitRowPrimitives(row, topCursorY, rh, spans);
+        topCursorY += rh + (ri < topRows.length - 1 ? rowGapPt : 0);
+      }
+    }
+
+    // Emit BETWEEN-STRIP (after_strip) rows anchored below their target strip
+    for (const block of afterStripPlacements) {
+      let midCursorY = block.startY;
+      const midParentBoundaries = new Set<number>();
+      for (let ri = 0; ri < block.rows.length; ri++) {
+        const row = block.rows[ri];
+        const rh = block.heights[ri];
+        let spans: { startIdx: number; endIdx: number; label: string }[] = [];
+        if (row.type === 'group' || row.type === 'wedge') {
+          const activeParent = row.respectParentSpans !== false ? midParentBoundaries : undefined;
+          const computed = computeRowSpans(row.cells, lanes, activeParent);
+          spans = computed.spans;
+          if (row.type === 'group') {
+            for (const b of computed.boundaries) midParentBoundaries.add(b);
+          }
+        }
+        emitRowPrimitives(row, midCursorY, rh, spans);
+        midCursorY += rh + (ri < block.rows.length - 1 ? rowGapPt : 0);
+      }
+    }
+
+    // Compute BOTTOM spans OUTER -> INNER (reverse order of bottomRows), then place top -> bottom
+    if (hasBottomTable) {
+      const bottomParentBoundaries = new Set<number>();
+      const bottomSpansByIdx: { startIdx: number; endIdx: number; label: string }[][] =
+        bottomRows.map(() => []);
+      for (let ri = bottomRows.length - 1; ri >= 0; ri--) {
+        const row = bottomRows[ri];
+        if (row.type === 'group' || row.type === 'wedge') {
+          const activeParent = row.respectParentSpans !== false ? bottomParentBoundaries : undefined;
+          const computed = computeRowSpans(row.cells, lanes, activeParent);
+          bottomSpansByIdx[ri] = computed.spans;
+          if (row.type === 'group') {
+            for (const b of computed.boundaries) bottomParentBoundaries.add(b);
+          }
+        }
+      }
+      let botCursorY = cursorY + 6;
+      for (let ri = 0; ri < bottomRows.length; ri++) {
+        const row = bottomRows[ri];
+        const rh = bottomRowHeights[ri];
+        emitRowPrimitives(row, botCursorY, rh, bottomSpansByIdx[ri]);
+        botCursorY += rh + (ri < bottomRows.length - 1 ? rowGapPt : 0);
+      }
+      bottomExtraH = botCursorY - cursorY + 2;
+    }
   }
 
-  for (const g of bottomGroups) {
-    const [x1, x2] = getCanonicalSpanX(g.startLaneIdx, g.endLaneIdx);
-    const lineY = cursorY + 7 + g.tier * groupRowH;
-    placedGroups.push({
-      id: g.id,
-      label: g.label,
-      position: 'bottom',
-      tier: g.tier,
-      lineX1: x1,
-      lineX2: x2,
-      lineY,
-      textX: (x1 + x2) / 2,
-      textY: lineY + settings.groupLabelSizePt + 2.5,
-      color: g.color || '#000000',
-      bold: g.bold,
-      showLine: g.showLine,
-    });
+  // Emit legacy top lane labels & top group brackets whenever no top-docked annotation row exists
+  if (!hasTopTable) {
+    const laneBaselineY = stripsAreaY - 5;
+    for (let i = 0; i < lanes.length; i++) {
+      const l = lanes[i];
+      if (l.isSpacer || !l.label.trim()) continue;
+      const cx = canonicalLaneCentersPt[i] ?? getLaneCenterX(i, lanes, stripsAreaX, stripW);
+      let anchor: 'start' | 'middle' | 'end' = 'middle';
+      if (angleDeg < -1) anchor = 'start';
+      else if (angleDeg > 1) anchor = 'end';
+      placedLanes.push({
+        id: l.id,
+        text: l.label,
+        x: cx,
+        y: laneBaselineY,
+        angleDeg,
+        color: l.color || '#000000',
+        bold: l.bold,
+        italic: l.italic,
+        anchor,
+      });
+    }
+
+    for (const g of topGroups) {
+      const [x1, x2] = getCanonicalSpanX(g.startLaneIdx, g.endLaneIdx);
+      const lineY = pad + topGroupsH - g.tier * groupRowH - 4;
+      placedGroups.push({
+        id: g.id,
+        label: g.label,
+        position: 'top',
+        tier: g.tier,
+        lineX1: x1,
+        lineX2: x2,
+        lineY,
+        textX: (x1 + x2) / 2,
+        textY: lineY - 3.5,
+        color: g.color || '#000000',
+        bold: g.bold,
+        showLine: g.showLine,
+      });
+    }
   }
 
-  const bottomGroupsH = maxBottomTier > 0 ? maxBottomTier * groupRowH + 8 : 0;
+  // Emit legacy bottom group brackets whenever no bottom-docked annotation row exists
+  if (!hasBottomTable) {
+    for (const g of bottomGroups) {
+      const [x1, x2] = getCanonicalSpanX(g.startLaneIdx, g.endLaneIdx);
+      const lineY = cursorY + 7 + g.tier * groupRowH;
+      placedGroups.push({
+        id: g.id,
+        label: g.label,
+        position: 'bottom',
+        tier: g.tier,
+        lineX1: x1,
+        lineX2: x2,
+        lineY,
+        textX: (x1 + x2) / 2,
+        textY: lineY + settings.groupLabelSizePt + 2.5,
+        color: g.color || '#000000',
+        bold: g.bold,
+        showLine: g.showLine,
+      });
+    }
+
+    bottomExtraH = maxBottomTier > 0 ? maxBottomTier * groupRowH + 8 : 0;
+  }
 
   // Footer lines (e.g. "MOLM-14\n30 min")
   const footerRaw = settings.footerText.trim();
@@ -597,7 +1207,7 @@ export function computeFigureLayout(
   if (footerRaw.length > 0) {
     const lines = footerRaw.split(/\r?\n/);
     const lineH = settings.fontSizePt * 1.28;
-    const footerStartY = cursorY + bottomGroupsH + settings.fontSizePt + 5;
+    const footerStartY = cursorY + bottomExtraH + settings.fontSizePt + 5;
     for (let i = 0; i < lines.length; i++) {
       placedFooter.push({
         text: lines[i],
@@ -623,11 +1233,20 @@ export function computeFigureLayout(
       : undefined;
 
   const totalW = stripsAreaX + stripW + Math.max(rightMargin, pad + laneRightOverhang);
-  const totalH = cursorY + bottomGroupsH + footerH + pad;
+  const totalH = cursorY + bottomExtraH + footerH + pad;
+
+  const hasVisibleStrips = placedStrips.length > 0;
+  const minNativePpi = hasVisibleStrips
+    ? placedStrips.reduce((m, ps) => Math.min(m, ps.effectivePpi), Infinity)
+    : targetDpi;
+  const minOutputDpi = hasVisibleStrips
+    ? placedStrips.reduce((m, ps) => Math.min(m, ps.outputDpi), Infinity)
+    : targetDpi;
+  const anyBlotLimited = hasVisibleStrips && placedStrips.some((ps) => ps.isBlotLimited);
 
   return {
-    widthPt: Math.max(60, Math.ceil(totalW)),
-    heightPt: Math.max(40, Math.ceil(totalH)),
+    widthPt: Math.max(36, Math.ceil(totalW * 10) / 10),
+    heightPt: Math.max(24, Math.ceil(totalH * 10) / 10),
     stripsAreaX,
     stripsAreaY,
     stripsAreaWidth: stripW,
@@ -636,9 +1255,189 @@ export function computeFigureLayout(
     placedStrips,
     placedLanes,
     placedGroups,
+    placedAnnotations,
     placedFooter,
     backgroundColor: settings.backgroundColor || '#FFFFFF',
     canonicalLaneCentersPt,
     hasLaneAlignment,
+    targetDpi,
+    minNativePpi,
+    minOutputDpi,
+    anyBlotLimited,
   };
+}
+
+export interface ResampledStripDimensions {
+  width: number;
+  height: number;
+  effectiveDpiX: number;
+  effectiveDpiY: number;
+  downsampled: boolean;
+}
+
+/**
+ * Compute target pixel dimensions for a placed blot image at targetDpi.
+ * High-resolution blots are downsampled; blot-limited images are never upsampled.
+ */
+export function computeResampledStripDimensions(
+  origW: number,
+  origH: number,
+  placedWidthPt: number,
+  placedHeightPt: number,
+  targetDpi: number
+): ResampledStripDimensions {
+  const safeOrigW = Math.max(1, Math.round(origW));
+  const safeOrigH = Math.max(1, Math.round(origH));
+  const targetW = Math.max(1, Math.round((placedWidthPt / PT_PER_IN) * targetDpi));
+  const targetH = Math.max(1, Math.round((placedHeightPt / PT_PER_IN) * targetDpi));
+
+  const width = Math.min(safeOrigW, targetW);
+  const height = Math.min(safeOrigH, targetH);
+  const effectiveDpiX = (width / Math.max(1e-6, placedWidthPt)) * PT_PER_IN;
+  const effectiveDpiY = (height / Math.max(1e-6, placedHeightPt)) * PT_PER_IN;
+  const downsampled = width < safeOrigW || height < safeOrigH;
+
+  return { width, height, effectiveDpiX, effectiveDpiY, downsampled };
+}
+
+export interface FigureSizeRange {
+  minWidthPt: number;
+  maxWidthPt: number;
+  minHeightPt: number;
+  maxHeightPt: number;
+}
+
+export function getFigureSizeRange(
+  blots: BlotAsset[],
+  strips: BlotStrip[],
+  lanes: LaneItem[],
+  groups: GroupBracket[],
+  settings: FigureSettings,
+  annotationRows?: LaneAnnotationRow[]
+): FigureSizeRange {
+  const minLayout = computeFigureLayout(
+    blots,
+    strips,
+    lanes,
+    groups,
+    { ...settings, stripWidthPt: 16 },
+    annotationRows
+  );
+  const maxLayout = computeFigureLayout(
+    blots,
+    strips,
+    lanes,
+    groups,
+    { ...settings, stripWidthPt: 600 },
+    annotationRows
+  );
+  return {
+    minWidthPt: minLayout.widthPt,
+    maxWidthPt: maxLayout.widthPt,
+    minHeightPt: minLayout.heightPt,
+    maxHeightPt: maxLayout.heightPt,
+  };
+}
+
+/**
+ * Binary-search stripWidthPt in [16, 1200] so the final figure matches targetPt
+ * on the requested dimension ('width' or 'height').
+ */
+export function solveStripWidthForTargetDimension(
+  blots: BlotAsset[],
+  strips: BlotStrip[],
+  lanes: LaneItem[],
+  groups: GroupBracket[],
+  settings: FigureSettings,
+  dimension: 'width' | 'height',
+  targetPt: number,
+  annotationRows?: LaneAnnotationRow[]
+): number {
+  let lo = 16;
+  let hi = 1200;
+  let bestMid = Math.max(lo, Math.min(hi, settings.stripWidthPt));
+  let bestErr = Infinity;
+
+  for (let i = 0; i < 24; i++) {
+    const mid = (lo + hi) / 2;
+    const layout = computeFigureLayout(
+      blots,
+      strips,
+      lanes,
+      groups,
+      { ...settings, stripWidthPt: mid },
+      annotationRows
+    );
+    const actual = dimension === 'width' ? layout.widthPt : layout.heightPt;
+    const err = Math.abs(actual - targetPt);
+    if (err < bestErr) {
+      bestErr = err;
+      bestMid = mid;
+    }
+    if (actual < targetPt) lo = mid;
+    else hi = mid;
+  }
+
+  return Math.round(bestMid * 100) / 100;
+}
+
+function clampRound1(val: number, min: number, max: number): number {
+  return Math.round(Math.max(min, Math.min(max, val)) * 10) / 10;
+}
+
+/**
+ * Proportionally scale strip width, spacing, border/tick strokes, and font sizes
+ * so the entire figure fits targetPt on the requested dimension.
+ */
+export function scaleFigureSettingsToTargetDimension(
+  blots: BlotAsset[],
+  strips: BlotStrip[],
+  lanes: LaneItem[],
+  groups: GroupBracket[],
+  settings: FigureSettings,
+  dimension: 'width' | 'height',
+  targetPt: number,
+  annotationRows?: LaneAnnotationRow[]
+): Partial<FigureSettings> {
+  const buildScaled = (k: number): Partial<FigureSettings> => ({
+    stripWidthPt: Math.round(Math.max(16, Math.min(1200, settings.stripWidthPt * k)) * 100) / 100,
+    stripGapPt: clampRound1(settings.stripGapPt * k, 0.5, 40),
+    paddingPt: clampRound1(settings.paddingPt * k, 0, 48),
+    borderWidthPt: Math.round(Math.max(0.25, Math.min(4, settings.borderWidthPt * k)) * 100) / 100,
+    mwTickLengthPt: clampRound1(settings.mwTickLengthPt * k, 1.5, 10),
+    annotationRowGapPt: clampRound1((settings.annotationRowGapPt ?? 3.5) * k, 1, 16),
+    fontSizePt: clampRound1(settings.fontSizePt * k, 4, 36),
+    proteinLabelSizePt: clampRound1(settings.proteinLabelSizePt * k, 4, 36),
+    mwLabelSizePt: clampRound1(settings.mwLabelSizePt * k, 4, 36),
+    laneLabelSizePt: clampRound1(settings.laneLabelSizePt * k, 4, 36),
+    groupLabelSizePt: clampRound1(settings.groupLabelSizePt * k, 4, 36),
+  });
+
+  let lo = 0.05;
+  let hi = 6.0;
+  let bestPatch = buildScaled(1);
+  let bestErr = Infinity;
+
+  for (let i = 0; i < 20; i++) {
+    const k = (lo + hi) / 2;
+    const patch = buildScaled(k);
+    const layout = computeFigureLayout(
+      blots,
+      strips,
+      lanes,
+      groups,
+      { ...settings, ...patch },
+      annotationRows
+    );
+    const actual = dimension === 'width' ? layout.widthPt : layout.heightPt;
+    const err = Math.abs(actual - targetPt);
+    if (err < bestErr) {
+      bestErr = err;
+      bestPatch = patch;
+    }
+    if (actual < targetPt) lo = k;
+    else hi = k;
+  }
+
+  return bestPatch;
 }

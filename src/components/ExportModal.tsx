@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   FileArchive,
   FileImage,
@@ -10,6 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import { exportAuditExcelBytes } from '../lib/excelMetadata';
+import { computeFigureLayout, formatDimInUnit } from '../lib/figureLayout';
 import { exportLayeredVectorPdf } from '../lib/pdfExporter';
 import { exportFlattenedPng, exportFlattenedTiff, triggerDownload } from '../lib/rasterExporter';
 import { exportSupplementPdf } from '../lib/supplementPdfExporter';
@@ -18,6 +19,14 @@ import { useProjectStore } from '../store/useProjectStore';
 export const ExportModal: React.FC = () => {
   const open = useProjectStore((s) => s.exportModalOpen);
   const setOpen = useProjectStore((s) => s.setExportModalOpen);
+  const blots = useProjectStore((s) => s.blots);
+  const strips = useProjectStore((s) => s.strips);
+  const lanes = useProjectStore((s) => s.lanes);
+  const groups = useProjectStore((s) => s.groups);
+  const annotationRows = useProjectStore((s) => s.annotationRows);
+  const quantification = useProjectStore((s) => s.quantification);
+  const figureSettings = useProjectStore((s) => s.figureSettings);
+  const updateFigureSettings = useProjectStore((s) => s.updateFigureSettings);
   const getProjectData = useProjectStore((s) => s.getProjectData);
   const saveBundle = useProjectStore((s) => s.saveBundle);
   const saveAllToWorkspace = useProjectStore((s) => s.saveAllToWorkspace);
@@ -25,9 +34,15 @@ export const ExportModal: React.FC = () => {
   const metadata = useProjectStore((s) => s.metadata);
   const showToast = useProjectStore((s) => s.showToast);
 
-  const [dpi, setDpi] = useState<300 | 600>(300);
+  const dpi = figureSettings.targetDpi ?? 300;
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const layout = useMemo(
+    () => computeFigureLayout(blots, strips, lanes, groups, figureSettings, annotationRows, quantification),
+    [blots, strips, lanes, groups, figureSettings, annotationRows, quantification]
+  );
+  const unit = figureSettings.displayUnit ?? 'mm';
 
   if (!open) return null;
 
@@ -55,8 +70,16 @@ export const ExportModal: React.FC = () => {
         <div className="px-5 py-4 border-b border-[var(--border)] bg-[var(--bg-panel)] flex items-center justify-between">
           <div>
             <h2 className="text-sm font-semibold text-[var(--fg)]">Quick Export</h2>
-            <p className="text-[11px] text-[var(--fg-muted)] mt-0.5">
+            <p className="text-[11px] text-[var(--fg-muted)] mt-0.5 tabular-nums">
               Base name: <code className="text-[var(--code-fg)]">{baseName}</code>
+              {layout.placedStrips.length > 0 && (
+                <span>
+                  {' '}· {formatDimInUnit(layout.widthPt, unit)} × {formatDimInUnit(layout.heightPt, unit)} {unit} ·{' '}
+                  {layout.anyBlotLimited
+                    ? `${Math.round(layout.minOutputDpi)} DPI (blot limit)`
+                    : `${dpi} DPI`}
+                </span>
+              )}
             </p>
           </div>
           <button onClick={() => setOpen(false)} disabled={Boolean(busy)} className="p-1 rounded text-[var(--fg-muted)] hover:text-[var(--fg)]">
@@ -94,7 +117,7 @@ export const ExportModal: React.FC = () => {
               <div><div className="text-xs font-semibold text-[var(--fg)]">Audit PDF</div><div className="text-[10px] text-[var(--fg-muted)]">Uncropped blots + SHA</div></div>
             </button>
 
-            <button disabled={Boolean(busy)} onClick={() => void runExport('xlsx', async () => { const bytes = exportAuditExcelBytes(getProjectData(), linkedTiffPaths); triggerDownload(bytes, `${baseName}_Audit.xlsx`, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'); showToast('Exported 4-sheet Excel workbook'); })} className="p-3 rounded-xl bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-left flex items-center gap-2.5">
+            <button disabled={Boolean(busy)} onClick={() => void runExport('xlsx', async () => { const bytes = exportAuditExcelBytes(getProjectData(), linkedTiffPaths); triggerDownload(bytes, `${baseName}_Audit.xlsx`, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'); showToast('Exported Excel Audit Workbook'); })} className="p-3 rounded-xl bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-left flex items-center gap-2.5">
               <FileSpreadsheet className="w-4 h-4 text-[var(--sheet-fg)] shrink-0" />
               <div><div className="text-xs font-semibold text-[var(--fg)]">Excel Audit (.xlsx)</div><div className="text-[10px] text-[var(--fg-muted)]">Metadata + audit trail</div></div>
             </button>
@@ -110,7 +133,7 @@ export const ExportModal: React.FC = () => {
               <FileImage className="w-4 h-4 text-[var(--fg-muted)]" />
               <span className="text-xs text-[var(--fg)]">Flattened Image</span>
               {([300, 600] as const).map((val) => (
-                <button key={val} onClick={() => setDpi(val)} className={`px-1.5 py-0.5 rounded text-[10px] border ${dpi === val ? 'bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--accent-text)] font-medium' : 'border-[var(--border)] text-[var(--fg-muted)]'}`}>
+                <button key={val} onClick={() => updateFigureSettings({ targetDpi: val })} className={`px-1.5 py-0.5 rounded text-[10px] border ${dpi === val ? 'bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--accent-text)] font-medium' : 'border-[var(--border)] text-[var(--fg-muted)]'}`}>
                   {val} DPI
                 </button>
               ))}

@@ -2,6 +2,8 @@ import React, { useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Columns3,
   Copy,
   Eye,
@@ -56,6 +58,10 @@ export const StripInspector: React.FC = () => {
 
   const [customKda, setCustomKda] = useState('50');
   const [abChannelTab, setAbChannelTab] = useState<'primary' | 'secondary'>('primary');
+  const [showFineCrop, setShowFineCrop] = useState(false);
+  const [laneMarksExpanded, setLaneMarksExpanded] = useState(false);
+  const [mwPickerOpen, setMwPickerOpen] = useState(false);
+  const [showAntibodyDetails, setShowAntibodyDetails] = useState(false);
 
   const strip = strips.find((s) => s.id === selectedStripId) ?? null;
   const blot = strip ? blots.find((b) => b.id === strip.blotId) ?? null : null;
@@ -108,6 +114,22 @@ export const StripInspector: React.FC = () => {
   const updateActiveAb = (field: keyof typeof activeAb, value: string) => {
     updateStripAntibody(strip.id, { [field]: value }, abChannelTab === 'secondary' && isDualMode);
   };
+
+  const abFieldsFilled = [
+    activeAb.primaryVendor,
+    activeAb.primaryCatalog,
+    activeAb.primaryHost,
+    activeAb.primaryDilution,
+    activeAb.primaryIncubation,
+    activeAb.secondaryAb,
+    activeAb.secondaryDilution,
+    isDualMode ? activeAb.target : '',
+  ].filter((v) => v && v.trim().length > 0).length;
+  const abFieldTotal = isDualMode ? 8 : 7;
+
+  const isLaneSectionOpen = editorTool === 'lanes' || laneMarksExpanded;
+  const isMwPickerOpen = editorTool === 'mw' || mwPickerOpen;
+  const hasFlipOrRightAngle = strip.flipH || strip.flipV || Math.abs(strip.rotationDeg) >= 15;
 
   const applyStandardSecondary = (presetKey: 'ch800' | 'ch700') => {
     const std = LAB_WORKFLOW_SUGGESTIONS.standardSecondaries[presetKey];
@@ -338,39 +360,59 @@ export const StripInspector: React.FC = () => {
           />
         </div>
 
-        <div className="grid grid-cols-4 gap-1">
-          <button onClick={() => updateStrip(strip.id, { rotationDeg: strip.rotationDeg - 90 }, true)} className="py-1 rounded bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-[10px] text-[var(--fg-secondary)] flex items-center justify-center gap-1">
-            <RotateCcw className="w-3 h-3" /> 90°
-          </button>
-          <button onClick={() => updateStrip(strip.id, { rotationDeg: strip.rotationDeg + 90 }, true)} className="py-1 rounded bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-[10px] text-[var(--fg-secondary)] flex items-center justify-center gap-1">
-            <RotateCw className="w-3 h-3" /> 90°
-          </button>
-          <button onClick={() => updateStrip(strip.id, { flipH: !strip.flipH }, true)} className={`py-1 rounded border text-[10px] flex items-center justify-center gap-1 ${strip.flipH ? 'bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--accent-text)]' : 'bg-[var(--bg-card)] border-[var(--border)] text-[var(--fg-secondary)]'}`}>
-            <FlipHorizontal2 className="w-3 h-3" /> H
-          </button>
-          <button onClick={() => updateStrip(strip.id, { flipV: !strip.flipV }, true)} className={`py-1 rounded border text-[10px] flex items-center justify-center gap-1 ${strip.flipV ? 'bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--accent-text)]' : 'bg-[var(--bg-card)] border-[var(--border)] text-[var(--fg-secondary)]'}`}>
-            <FlipVertical2 className="w-3 h-3" /> V
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={() => setShowFineCrop((v) => !v)}
+          className="w-full py-1 px-2 rounded bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-[10.5px] text-[var(--fg-secondary)] flex items-center justify-between"
+        >
+          <span className="flex items-center gap-1">
+            {showFineCrop ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+            90° Rotate, Flip &amp; Crop px
+          </span>
+          {hasFlipOrRightAngle && (
+            <span className="text-[9.5px] px-1.5 rounded bg-[var(--accent-soft)] text-[var(--accent-text)] font-medium">
+              Modified
+            </span>
+          )}
+        </button>
 
-        <div className="grid grid-cols-4 gap-1 text-[10px]">
-          {(['x', 'y', 'width', 'height'] as const).map((k) => (
-            <label key={k} className="space-y-0.5">
-              <span className="text-[var(--fg-muted)] uppercase">{k === 'width' ? 'W' : k === 'height' ? 'H' : k}</span>
-              <input
-                type="number"
-                value={Math.round(strip.crop[k])}
-                onChange={(e) => {
-                  const v = Number.parseInt(e.target.value, 10);
-                  if (Number.isFinite(v)) {
-                    updateStripCrop(strip.id, { ...strip.crop, [k]: Math.max(k === 'width' || k === 'height' ? 10 : 0, v) });
-                  }
-                }}
-                className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded px-1.5 py-0.5 text-[var(--fg)] tabular-nums"
-              />
-            </label>
-          ))}
-        </div>
+        {showFineCrop && (
+          <div className="space-y-2 pt-0.5">
+            <div className="grid grid-cols-4 gap-1">
+              <button onClick={() => updateStrip(strip.id, { rotationDeg: strip.rotationDeg - 90 }, true)} className="py-1 rounded bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-[10px] text-[var(--fg-secondary)] flex items-center justify-center gap-1">
+                <RotateCcw className="w-3 h-3" /> 90°
+              </button>
+              <button onClick={() => updateStrip(strip.id, { rotationDeg: strip.rotationDeg + 90 }, true)} className="py-1 rounded bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-[10px] text-[var(--fg-secondary)] flex items-center justify-center gap-1">
+                <RotateCw className="w-3 h-3" /> 90°
+              </button>
+              <button onClick={() => updateStrip(strip.id, { flipH: !strip.flipH }, true)} className={`py-1 rounded border text-[10px] flex items-center justify-center gap-1 ${strip.flipH ? 'bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--accent-text)]' : 'bg-[var(--bg-card)] border-[var(--border)] text-[var(--fg-secondary)]'}`}>
+                <FlipHorizontal2 className="w-3 h-3" /> H
+              </button>
+              <button onClick={() => updateStrip(strip.id, { flipV: !strip.flipV }, true)} className={`py-1 rounded border text-[10px] flex items-center justify-center gap-1 ${strip.flipV ? 'bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--accent-text)]' : 'bg-[var(--bg-card)] border-[var(--border)] text-[var(--fg-secondary)]'}`}>
+                <FlipVertical2 className="w-3 h-3" /> V
+              </button>
+            </div>
+
+            <div className="grid grid-cols-4 gap-1 text-[10px]">
+              {(['x', 'y', 'width', 'height'] as const).map((k) => (
+                <label key={k} className="space-y-0.5">
+                  <span className="text-[var(--fg-muted)] uppercase">{k === 'width' ? 'W' : k === 'height' ? 'H' : k}</span>
+                  <input
+                    type="number"
+                    value={Math.round(strip.crop[k])}
+                    onChange={(e) => {
+                      const v = Number.parseInt(e.target.value, 10);
+                      if (Number.isFinite(v)) {
+                        updateStripCrop(strip.id, { ...strip.crop, [k]: Math.max(k === 'width' || k === 'height' ? 10 : 0, v) });
+                      }
+                    }}
+                    className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded px-1.5 py-0.5 text-[var(--fg)] tabular-nums"
+                  />
+                </label>
+              ))}
+            </div>
+          </div>
+        )}
 
         {!isDualMode && otherChannels.length > 0 && refCh && (
           <div className="bg-[var(--bg-card)] border border-[var(--border)] rounded p-2 space-y-1.5">
@@ -409,200 +451,230 @@ export const StripInspector: React.FC = () => {
           </div>
         )}
 
-        {/* Lane Marking & Alignment */}
+        {/* Lane Marking & Alignment (auto-collapsed unless editing lanes or expanded) */}
         <div className="bg-[var(--bg-card)] border border-[var(--border)] rounded-lg p-2 space-y-2">
-          <div className="flex items-center justify-between">
-            <span className="text-[10.5px] font-medium text-[var(--fg-secondary)] flex items-center gap-1">
-              <Columns3 className="w-3 h-3 text-[var(--accent-text)]" />
-              Lane Marks
-            </span>
-            <span
-              className={`text-[9.5px] px-1.5 py-0.5 rounded font-medium ${
-                isLaneMarked
-                  ? 'bg-[var(--success-bg)] text-[var(--success-fg)] border border-[var(--success-border)]'
-                  : 'bg-[var(--bg-surface)] text-[var(--fg-muted)]'
-              }`}
+          <div className="flex items-center justify-between gap-1.5">
+            <button
+              type="button"
+              onClick={() => setLaneMarksExpanded((v) => !v)}
+              className="flex items-center gap-1 text-[10.5px] font-medium text-[var(--fg-secondary)] hover:text-[var(--fg)] min-w-0"
             >
-              {isLaneMarked ? `Marked (${strip.laneMarks!.length})` : 'Auto-grid'}
-            </span>
-          </div>
-
-          {/* Lane Count Stepper */}
-          <div className="flex items-center justify-between gap-2 text-[10.5px]">
-            <span className="text-[var(--fg-muted)]">Lane Count</span>
-            <div className="flex items-center gap-1">
-              <button
-                onClick={() => setLaneCount(lanes.length - 1)}
-                disabled={lanes.length <= 1}
-                className="w-6 h-5 rounded bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-[var(--fg)] font-semibold disabled:opacity-35"
-                title="Remove last lane"
+              {isLaneSectionOpen ? <ChevronDown className="w-3 h-3 shrink-0" /> : <ChevronRight className="w-3 h-3 shrink-0" />}
+              <Columns3 className="w-3 h-3 text-[var(--accent-text)] shrink-0" />
+              <span className="truncate">Lane Marks</span>
+            </button>
+            <div className="flex items-center gap-1 shrink-0">
+              <span
+                className={`text-[9.5px] px-1.5 py-0.5 rounded font-medium ${
+                  isLaneMarked
+                    ? 'bg-[var(--success-bg)] text-[var(--success-fg)] border border-[var(--success-border)]'
+                    : 'bg-[var(--bg-surface)] text-[var(--fg-muted)]'
+                }`}
               >
-                −
-              </button>
-              <input
-                type="number"
-                min={1}
-                max={40}
-                value={lanes.length}
-                onChange={(e) => {
-                  const v = Number.parseInt(e.target.value, 10);
-                  if (Number.isFinite(v) && v >= 1 && v <= 40) setLaneCount(v);
+                {isLaneMarked ? `${strip.laneMarks!.length} marked` : 'Auto'}
+              </span>
+              <button
+                onClick={() => {
+                  const next = editorTool === 'lanes' ? 'crop' : 'lanes';
+                  setEditorTool(next);
+                  if (next === 'lanes') setLaneMarksExpanded(true);
                 }}
-                className="w-11 h-5 bg-[var(--bg-input)] border border-[var(--border)] rounded px-1 text-center text-[10.5px] font-semibold text-[var(--fg)] tabular-nums"
-              />
-              <button
-                onClick={() => setLaneCount(lanes.length + 1)}
-                disabled={lanes.length >= 40}
-                className="w-6 h-5 rounded bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-[var(--fg)] font-semibold disabled:opacity-35"
-                title="Add lane"
+                className={`px-1.5 py-0.5 rounded border text-[9.5px] font-medium ${
+                  editorTool === 'lanes'
+                    ? 'bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--accent-text)]'
+                    : 'bg-[var(--bg-surface)] border-[var(--border)] text-[var(--fg)] hover:bg-[var(--bg-hover)]'
+                }`}
               >
-                +
+                {editorTool === 'lanes' ? 'Done' : 'Edit'}
               </button>
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-1">
-            <button
-              onClick={() => setEditorTool(editorTool === 'lanes' ? 'crop' : 'lanes')}
-              className={`py-1 rounded border text-[10px] font-medium ${
-                editorTool === 'lanes'
-                  ? 'bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--accent-text)]'
-                  : 'bg-[var(--bg-surface)] border-[var(--border)] text-[var(--fg)] hover:bg-[var(--bg-hover)]'
-              }`}
-            >
-              {editorTool === 'lanes' ? 'Done Editing' : 'Edit Lanes'}
-            </button>
-            <button
-              onClick={() => autoDetectStripLanes(strip.id, { detectCount: true })}
-              className="py-1 rounded bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-[10px] text-[var(--fg)] flex items-center justify-center gap-0.5"
-              title="Infer number of lanes and positions from raw band signal"
-            >
-              <Sparkles className="w-2.5 h-2.5 text-[var(--accent-text)]" />
-              Auto Count
-            </button>
-            <button
-              onClick={() => autoDetectStripLanes(strip.id)}
-              className="py-1 rounded bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-[10px] text-[var(--fg)] flex items-center justify-center gap-0.5"
-              title={`Fit ${lanes.length} lanes onto raw signal (best when some lanes are blank/KO)`}
-            >
-              Auto Fit ({lanes.length})
-            </button>
-            <button
-              onClick={() => distributeStripLanesEvenly(strip.id)}
-              className="py-1 rounded bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-[10px] text-[var(--fg-secondary)]"
-            >
-              Even Grid
-            </button>
-          </div>
+          {isLaneSectionOpen && (
+            <>
+              {/* Lane Count Stepper */}
+              <div className="flex items-center justify-between gap-2 text-[10.5px] pt-1 border-t border-[var(--border)]">
+                <span className="text-[var(--fg-muted)]">Lane Count</span>
+                <div className="flex items-center gap-1">
+                  <button
+                    onClick={() => setLaneCount(lanes.length - 1)}
+                    disabled={lanes.length <= 1}
+                    className="w-6 h-5 rounded bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-[var(--fg)] font-semibold disabled:opacity-35"
+                    title="Remove last lane"
+                  >
+                    −
+                  </button>
+                  <input
+                    type="number"
+                    min={1}
+                    max={40}
+                    value={lanes.length}
+                    onChange={(e) => {
+                      const v = Number.parseInt(e.target.value, 10);
+                      if (Number.isFinite(v) && v >= 1 && v <= 40) setLaneCount(v);
+                    }}
+                    className="w-11 h-5 bg-[var(--bg-input)] border border-[var(--border)] rounded px-1 text-center text-[10.5px] font-semibold text-[var(--fg)] tabular-nums"
+                  />
+                  <button
+                    onClick={() => setLaneCount(lanes.length + 1)}
+                    disabled={lanes.length >= 40}
+                    className="w-6 h-5 rounded bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-[var(--fg)] font-semibold disabled:opacity-35"
+                    title="Add lane"
+                  >
+                    +
+                  </button>
+                </div>
+              </div>
 
-          <div className="flex items-center gap-2 text-[10px]">
-            <span className="w-12 text-[var(--fg-muted)]">Width</span>
-            <input
-              type="range"
-              className="bwz-slider flex-1"
-              min={4}
-              max={Math.max(20, Math.round((strip.crop.width / Math.max(1, lanes.length)) * 1.1))}
-              step={0.5}
-              value={Math.min(
-                Math.max(4, avgLaneWidthPx),
-                Math.max(20, Math.round((strip.crop.width / Math.max(1, lanes.length)) * 1.1))
-              )}
-              onChange={(e) => {
-                const w = Number.parseFloat(e.target.value);
-                setStripLaneMarks(
-                  strip.id,
-                  resolvedLanes.map((m) => ({ ...m, widthPx: w })),
-                  { syncSameBlot: true, recordUndo: false }
-                );
-              }}
-            />
-            <span className="w-10 text-right tabular-nums text-[var(--fg)]">
-              {avgLaneWidthPx.toFixed(0)}px
-            </span>
-          </div>
+              <div className="grid grid-cols-3 gap-1">
+                <button
+                  onClick={() => autoDetectStripLanes(strip.id, { detectCount: true })}
+                  className="py-1 rounded bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-[9.5px] text-[var(--fg)] flex items-center justify-center gap-0.5"
+                  title="Infer number of lanes and positions from raw band signal"
+                >
+                  <Sparkles className="w-2.5 h-2.5 text-[var(--accent-text)]" />
+                  Auto
+                </button>
+                <button
+                  onClick={() => autoDetectStripLanes(strip.id)}
+                  className="py-1 rounded bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-[9.5px] text-[var(--fg)] flex items-center justify-center gap-0.5"
+                  title={`Fit ${lanes.length} lanes onto raw signal (best when some lanes are blank/KO)`}
+                >
+                  Fit ({lanes.length})
+                </button>
+                <button
+                  onClick={() => distributeStripLanesEvenly(strip.id)}
+                  className="py-1 rounded bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-[9.5px] text-[var(--fg-secondary)]"
+                >
+                  Even
+                </button>
+              </div>
 
-          {sameBlotStripCount >= 2 && (
-            <div className="space-y-1.5 pt-1 border-t border-[var(--border)]">
-              <label className="flex items-center justify-between text-[10px] text-[var(--fg-secondary)] cursor-pointer">
-                <span>Sync lanes across same scan</span>
+              <div className="flex items-center gap-2 text-[10px]">
+                <span className="w-12 text-[var(--fg-muted)]">Width</span>
                 <input
-                  type="checkbox"
-                  checked={strip.syncLanesAcrossBlot !== false}
-                  onChange={(e) => updateStrip(strip.id, { syncLanesAcrossBlot: e.target.checked })}
-                  className="accent-[var(--accent)]"
+                  type="range"
+                  className="bwz-slider flex-1"
+                  min={4}
+                  max={Math.max(20, Math.round((strip.crop.width / Math.max(1, lanes.length)) * 1.1))}
+                  step={0.5}
+                  value={Math.min(
+                    Math.max(4, avgLaneWidthPx),
+                    Math.max(20, Math.round((strip.crop.width / Math.max(1, lanes.length)) * 1.1))
+                  )}
+                  onChange={(e) => {
+                    const w = Number.parseFloat(e.target.value);
+                    setStripLaneMarks(
+                      strip.id,
+                      resolvedLanes.map((m) => ({ ...m, widthPx: w })),
+                      { syncSameBlot: true, recordUndo: false }
+                    );
+                  }}
                 />
-              </label>
-              <button
-                onClick={() => copyStripLanesToSameBlot(strip.id)}
-                className="w-full py-1 rounded bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-[10px] text-[var(--fg-secondary)] flex items-center justify-center gap-1"
-              >
-                <Copy className="w-2.5 h-2.5" />
-                Copy lanes to same scan ({sameBlotStripCount - 1} other)
-              </button>
-            </div>
+                <span className="w-10 text-right tabular-nums text-[var(--fg)]">
+                  {avgLaneWidthPx.toFixed(0)}px
+                </span>
+              </div>
+
+              {sameBlotStripCount >= 2 && (
+                <div className="space-y-1.5 pt-1 border-t border-[var(--border)]">
+                  <label className="flex items-center justify-between text-[10px] text-[var(--fg-secondary)] cursor-pointer">
+                    <span>Sync lanes across same scan</span>
+                    <input
+                      type="checkbox"
+                      checked={strip.syncLanesAcrossBlot !== false}
+                      onChange={(e) => updateStrip(strip.id, { syncLanesAcrossBlot: e.target.checked })}
+                      className="accent-[var(--accent)]"
+                    />
+                  </label>
+                  <button
+                    onClick={() => copyStripLanesToSameBlot(strip.id)}
+                    className="w-full py-1 rounded bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-[10px] text-[var(--fg-secondary)] flex items-center justify-center gap-1"
+                  >
+                    <Copy className="w-2.5 h-2.5" />
+                    Copy lanes to same scan ({sameBlotStripCount - 1} other)
+                  </button>
+                </div>
+              )}
+            </>
           )}
         </div>
 
         <div className="space-y-1.5 pt-1">
-          <div className="flex items-center justify-between">
-            <span className="text-[10.5px] font-medium text-[var(--fg-secondary)]">MW Markers ({strip.mwMarkers.length})</span>
+          <div className="flex items-center justify-between gap-1.5">
             <button
-              onClick={() => setEditorTool(editorTool === 'mw' ? 'crop' : 'mw')}
+              type="button"
+              onClick={() => setMwPickerOpen((v) => !v)}
+              className="flex items-center gap-1 text-[10.5px] font-medium text-[var(--fg-secondary)] hover:text-[var(--fg)]"
+            >
+              {isMwPickerOpen ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+              MW Markers ({strip.mwMarkers.length})
+            </button>
+            <button
+              onClick={() => {
+                const next = editorTool === 'mw' ? 'crop' : 'mw';
+                setEditorTool(next);
+                if (next === 'mw') setMwPickerOpen(true);
+              }}
               className={`text-[10px] px-2 py-0.5 rounded border ${
                 editorTool === 'mw'
                   ? 'border-[var(--warn-border)] bg-[var(--warn-bg)] text-[var(--warn-fg)] font-semibold'
                   : 'border-[var(--border)] bg-[var(--bg-card)] text-[var(--fg-secondary)]'
               }`}
             >
-              {editorTool === 'mw' ? 'Done picking' : 'Click band to place'}
+              {editorTool === 'mw' ? 'Done picking' : 'Pick MW'}
             </button>
           </div>
-          <select
-            value={activeMwPreset}
-            onChange={(e) => setActiveMwPreset(e.target.value)}
-            className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded px-2 py-1 text-[10.5px] text-[var(--fg)]"
-          >
-            {Object.entries(LADDER_PRESETS).map(([key, p]) => (
-              <option key={key} value={key}>{p.name}</option>
-            ))}
-          </select>
-          <div className="flex flex-wrap gap-1">
-            {preset.kDas.map((kDa) => (
-              <button
-                key={kDa}
-                onClick={() => {
-                  setActiveMwKda(kDa);
-                  setEditorTool('mw');
-                }}
-                className={`text-[10px] px-1.5 py-0.5 rounded border tabular-nums ${
-                  activeMwKda === kDa && editorTool === 'mw'
-                    ? 'bg-amber-400 text-[#0B0E12] border-amber-500 font-semibold'
-                    : 'bg-[var(--bg-card)] text-[var(--fg-secondary)] border-[var(--border)] hover:border-amber-500/60'
-                }`}
+          {isMwPickerOpen && (
+            <div className="space-y-1.5">
+              <select
+                value={activeMwPreset}
+                onChange={(e) => setActiveMwPreset(e.target.value)}
+                className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded px-2 py-1 text-[10.5px] text-[var(--fg)]"
               >
-                {kDa}
-              </button>
-            ))}
-            <input
-              type="number"
-              value={customKda}
-              onChange={(e) => setCustomKda(e.target.value)}
-              className="w-10 bg-[var(--bg-input)] border border-[var(--border)] rounded px-1 py-0.5 text-[10px] text-[var(--fg)] tabular-nums"
-              placeholder="kDa"
-            />
-            <button
-              onClick={() => {
-                const v = Number.parseFloat(customKda);
-                if (Number.isFinite(v) && v > 0) {
-                  setActiveMwKda(v);
-                  setEditorTool('mw');
-                }
-              }}
-              className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--bg-card)] border border-[var(--border)] text-[var(--warn-fg)]"
-            >
-              Set
-            </button>
-          </div>
+                {Object.entries(LADDER_PRESETS).map(([key, p]) => (
+                  <option key={key} value={key}>{p.name}</option>
+                ))}
+              </select>
+              <div className="flex flex-wrap gap-1">
+                {preset.kDas.map((kDa) => (
+                  <button
+                    key={kDa}
+                    onClick={() => {
+                      setActiveMwKda(kDa);
+                      setEditorTool('mw');
+                    }}
+                    className={`text-[10px] px-1.5 py-0.5 rounded border tabular-nums ${
+                      activeMwKda === kDa && editorTool === 'mw'
+                        ? 'bg-amber-400 text-[#0B0E12] border-amber-500 font-semibold'
+                        : 'bg-[var(--bg-card)] text-[var(--fg-secondary)] border-[var(--border)] hover:border-amber-500/60'
+                    }`}
+                  >
+                    {kDa}
+                  </button>
+                ))}
+                <input
+                  type="number"
+                  value={customKda}
+                  onChange={(e) => setCustomKda(e.target.value)}
+                  className="w-10 bg-[var(--bg-input)] border border-[var(--border)] rounded px-1 py-0.5 text-[10px] text-[var(--fg)] tabular-nums"
+                  placeholder="kDa"
+                />
+                <button
+                  onClick={() => {
+                    const v = Number.parseFloat(customKda);
+                    if (Number.isFinite(v) && v > 0) {
+                      setActiveMwKda(v);
+                      setEditorTool('mw');
+                    }
+                  }}
+                  className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--bg-card)] border border-[var(--border)] text-[var(--warn-fg)]"
+                >
+                  Set
+                </button>
+              </div>
+            </div>
+          )}
           {strip.mwMarkers.length > 0 && (
             <div className="space-y-1 max-h-28 overflow-y-auto pr-0.5">
               {strip.mwMarkers.map((m) => (
@@ -657,81 +729,99 @@ export const StripInspector: React.FC = () => {
           />
         </label>
 
-        {isDualMode && dc && (
-          <div className="grid grid-cols-2 gap-1 bg-[var(--bg-panel-bar)] border border-[var(--border)] rounded p-0.5 text-[10.5px]">
-            <button onClick={() => setAbChannelTab('primary')} className={`py-1 rounded font-medium ${abChannelTab === 'primary' ? 'bg-[var(--ch700-bg)] text-[var(--ch700-fg)]' : 'text-[var(--fg-muted)]'}`}>
-              {dc.ch700Key} nm Ab
-            </button>
-            <button onClick={() => setAbChannelTab('secondary')} className={`py-1 rounded font-medium ${abChannelTab === 'secondary' ? 'bg-[var(--ch800-bg)] text-[var(--ch800-fg)]' : 'text-[var(--fg-muted)]'}`}>
-              {dc.ch800Key} nm Ab
-            </button>
+        <button
+          type="button"
+          onClick={() => setShowAntibodyDetails((v) => !v)}
+          className="w-full py-1 px-2 rounded bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-[10.5px] text-[var(--fg-secondary)] flex items-center justify-between"
+        >
+          <span className="flex items-center gap-1">
+            {showAntibodyDetails ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+            Antibody Details
+          </span>
+          <span className="text-[9.5px] text-[var(--fg-muted)] tabular-nums">
+            {abFieldsFilled}/{abFieldTotal} filled
+          </span>
+        </button>
+
+        {showAntibodyDetails && (
+          <div className="space-y-2 pt-0.5">
+            {isDualMode && dc && (
+              <div className="grid grid-cols-2 gap-1 bg-[var(--bg-panel-bar)] border border-[var(--border)] rounded p-0.5 text-[10.5px]">
+                <button onClick={() => setAbChannelTab('primary')} className={`py-1 rounded font-medium ${abChannelTab === 'primary' ? 'bg-[var(--ch700-bg)] text-[var(--ch700-fg)]' : 'text-[var(--fg-muted)]'}`}>
+                  {dc.ch700Key} nm Ab
+                </button>
+                <button onClick={() => setAbChannelTab('secondary')} className={`py-1 rounded font-medium ${abChannelTab === 'secondary' ? 'bg-[var(--ch800-bg)] text-[var(--ch800-fg)]' : 'text-[var(--fg-muted)]'}`}>
+                  {dc.ch800Key} nm Ab
+                </button>
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 gap-1.5 text-[10.5px]">
+              {isDualMode && (
+                <label className="col-span-2 space-y-0.5">
+                  <span className="text-[10px] text-[var(--fg-muted)]">Target ({abChannelTab === 'secondary' ? dc?.ch800Key : dc?.ch700Key} nm)</span>
+                  <input type="text" value={activeAb.target} onChange={(e) => updateActiveAb('target', e.target.value)} placeholder="Protein target" className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded px-1.5 py-1 text-[var(--fg)] placeholder:text-[var(--fg-muted)] placeholder:opacity-60" />
+                </label>
+              )}
+              <label className="space-y-0.5">
+                <span className="text-[10px] text-[var(--fg-muted)]">Vendor</span>
+                <input type="text" value={activeAb.primaryVendor} onChange={(e) => updateActiveAb('primaryVendor', e.target.value)} placeholder="e.g. CST" className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded px-1.5 py-1 text-[var(--fg)] placeholder:text-[var(--fg-muted)] placeholder:opacity-60" />
+              </label>
+              <label className="space-y-0.5">
+                <span className="text-[10px] text-[var(--fg-muted)]">Catalog #</span>
+                <input type="text" value={activeAb.primaryCatalog} onChange={(e) => updateActiveAb('primaryCatalog', e.target.value)} placeholder="e.g. #2535" className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded px-1.5 py-1 text-[var(--fg)] placeholder:text-[var(--fg-muted)] placeholder:opacity-60" />
+              </label>
+              <label className="space-y-0.5">
+                <span className="text-[10px] text-[var(--fg-muted)]">Host</span>
+                <input type="text" list="bwz-primary-host" value={activeAb.primaryHost} onChange={(e) => updateActiveAb('primaryHost', e.target.value)} placeholder="e.g. Rabbit" className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded px-1.5 py-1 text-[var(--fg)] placeholder:text-[var(--fg-muted)] placeholder:opacity-60" />
+              </label>
+              <label className="space-y-0.5">
+                <span className="text-[10px] text-[var(--fg-muted)]">Dilution</span>
+                <input type="text" value={activeAb.primaryDilution} onChange={(e) => updateActiveAb('primaryDilution', e.target.value)} placeholder="e.g. 1:1000" className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded px-1.5 py-1 text-[var(--fg)] placeholder:text-[var(--fg-muted)] placeholder:opacity-60" />
+              </label>
+              <label className="col-span-2 space-y-0.5">
+                <span className="text-[10px] text-[var(--fg-muted)]">Incubation</span>
+                <input type="text" list="bwz-primary-incubation" value={activeAb.primaryIncubation} onChange={(e) => updateActiveAb('primaryIncubation', e.target.value)} placeholder="e.g. Overnight at 4°C" className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded px-1.5 py-1 text-[var(--fg)] placeholder:text-[var(--fg-muted)] placeholder:opacity-60" />
+              </label>
+              <label className="space-y-0.5">
+                <span className="text-[10px] text-[var(--fg-muted)]">Secondary Ab</span>
+                <input type="text" list="bwz-secondary-ab" value={activeAb.secondaryAb} onChange={(e) => updateActiveAb('secondaryAb', e.target.value)} placeholder={secondaryPlaceholder} className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded px-1.5 py-1 text-[var(--fg)] placeholder:text-[var(--fg-muted)] placeholder:opacity-60" />
+              </label>
+              <label className="space-y-0.5">
+                <span className="text-[10px] text-[var(--fg-muted)]">Sec. Dilution</span>
+                <input type="text" list="bwz-secondary-dilution" value={activeAb.secondaryDilution} onChange={(e) => updateActiveAb('secondaryDilution', e.target.value)} placeholder="e.g. 1:20000" className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded px-1.5 py-1 text-[var(--fg)] placeholder:text-[var(--fg-muted)] placeholder:opacity-60" />
+              </label>
+            </div>
+
+            <div className="space-y-1 pt-0.5">
+              <span className="text-[10px] text-[var(--fg-muted)] block">Quick-fill secondary:</span>
+              <div className="flex flex-col gap-1">
+                <button
+                  type="button"
+                  onClick={() => applyStandardSecondary('ch800')}
+                  className={`w-full text-left px-2 py-1 rounded text-[10px] border transition-colors ${
+                    isEditing800
+                      ? 'bg-[var(--ch800-bg)] border-[var(--ch800-border)] text-[var(--ch800-fg)] font-medium'
+                      : 'bg-[var(--bg-card)] border-[var(--border)] text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)]'
+                  }`}
+                >
+                  800 nm: LiCor 800 CW · 1:20000
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applyStandardSecondary('ch700')}
+                  className={`w-full text-left px-2 py-1 rounded text-[10px] border transition-colors ${
+                    isEditing700
+                      ? 'bg-[var(--ch700-bg)] border-[var(--ch700-border)] text-[var(--ch700-fg)] font-medium'
+                      : 'bg-[var(--bg-card)] border-[var(--border)] text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)]'
+                  }`}
+                >
+                  700 nm: AlexaFluor 680+ · 1:20000
+                </button>
+              </div>
+            </div>
           </div>
         )}
-
-        <div className="grid grid-cols-2 gap-1.5 text-[10.5px]">
-          {isDualMode && (
-            <label className="col-span-2 space-y-0.5">
-              <span className="text-[10px] text-[var(--fg-muted)]">Target ({abChannelTab === 'secondary' ? dc?.ch800Key : dc?.ch700Key} nm)</span>
-              <input type="text" value={activeAb.target} onChange={(e) => updateActiveAb('target', e.target.value)} placeholder="Protein target" className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded px-1.5 py-1 text-[var(--fg)] placeholder:text-[var(--fg-muted)] placeholder:opacity-60" />
-            </label>
-          )}
-          <label className="space-y-0.5">
-            <span className="text-[10px] text-[var(--fg-muted)]">Vendor</span>
-            <input type="text" value={activeAb.primaryVendor} onChange={(e) => updateActiveAb('primaryVendor', e.target.value)} placeholder="e.g. CST" className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded px-1.5 py-1 text-[var(--fg)] placeholder:text-[var(--fg-muted)] placeholder:opacity-60" />
-          </label>
-          <label className="space-y-0.5">
-            <span className="text-[10px] text-[var(--fg-muted)]">Catalog #</span>
-            <input type="text" value={activeAb.primaryCatalog} onChange={(e) => updateActiveAb('primaryCatalog', e.target.value)} placeholder="e.g. #2535" className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded px-1.5 py-1 text-[var(--fg)] placeholder:text-[var(--fg-muted)] placeholder:opacity-60" />
-          </label>
-          <label className="space-y-0.5">
-            <span className="text-[10px] text-[var(--fg-muted)]">Host</span>
-            <input type="text" list="bwz-primary-host" value={activeAb.primaryHost} onChange={(e) => updateActiveAb('primaryHost', e.target.value)} placeholder="e.g. Rabbit" className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded px-1.5 py-1 text-[var(--fg)] placeholder:text-[var(--fg-muted)] placeholder:opacity-60" />
-          </label>
-          <label className="space-y-0.5">
-            <span className="text-[10px] text-[var(--fg-muted)]">Dilution</span>
-            <input type="text" value={activeAb.primaryDilution} onChange={(e) => updateActiveAb('primaryDilution', e.target.value)} placeholder="e.g. 1:1000" className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded px-1.5 py-1 text-[var(--fg)] placeholder:text-[var(--fg-muted)] placeholder:opacity-60" />
-          </label>
-          <label className="col-span-2 space-y-0.5">
-            <span className="text-[10px] text-[var(--fg-muted)]">Incubation</span>
-            <input type="text" list="bwz-primary-incubation" value={activeAb.primaryIncubation} onChange={(e) => updateActiveAb('primaryIncubation', e.target.value)} placeholder="e.g. Overnight at 4°C" className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded px-1.5 py-1 text-[var(--fg)] placeholder:text-[var(--fg-muted)] placeholder:opacity-60" />
-          </label>
-          <label className="space-y-0.5">
-            <span className="text-[10px] text-[var(--fg-muted)]">Secondary Ab</span>
-            <input type="text" list="bwz-secondary-ab" value={activeAb.secondaryAb} onChange={(e) => updateActiveAb('secondaryAb', e.target.value)} placeholder={secondaryPlaceholder} className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded px-1.5 py-1 text-[var(--fg)] placeholder:text-[var(--fg-muted)] placeholder:opacity-60" />
-          </label>
-          <label className="space-y-0.5">
-            <span className="text-[10px] text-[var(--fg-muted)]">Sec. Dilution</span>
-            <input type="text" list="bwz-secondary-dilution" value={activeAb.secondaryDilution} onChange={(e) => updateActiveAb('secondaryDilution', e.target.value)} placeholder="e.g. 1:20000" className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded px-1.5 py-1 text-[var(--fg)] placeholder:text-[var(--fg-muted)] placeholder:opacity-60" />
-          </label>
-        </div>
-
-        <div className="space-y-1 pt-0.5">
-          <span className="text-[10px] text-[var(--fg-muted)] block">Quick-fill secondary:</span>
-          <div className="flex flex-col gap-1">
-            <button
-              type="button"
-              onClick={() => applyStandardSecondary('ch800')}
-              className={`w-full text-left px-2 py-1 rounded text-[10px] border transition-colors ${
-                isEditing800
-                  ? 'bg-[var(--ch800-bg)] border-[var(--ch800-border)] text-[var(--ch800-fg)] font-medium'
-                  : 'bg-[var(--bg-card)] border-[var(--border)] text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)]'
-              }`}
-            >
-              800 nm: LiCor 800 CW · 1:20000
-            </button>
-            <button
-              type="button"
-              onClick={() => applyStandardSecondary('ch700')}
-              className={`w-full text-left px-2 py-1 rounded text-[10px] border transition-colors ${
-                isEditing700
-                  ? 'bg-[var(--ch700-bg)] border-[var(--ch700-border)] text-[var(--ch700-fg)] font-medium'
-                  : 'bg-[var(--bg-card)] border-[var(--border)] text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)]'
-              }`}
-            >
-              700 nm: AlexaFluor 680+ · 1:20000
-            </button>
-          </div>
-        </div>
 
         <datalist id="bwz-primary-host">
           {LAB_WORKFLOW_SUGGESTIONS.primaryHost.map((v) => <option key={v} value={v} />)}

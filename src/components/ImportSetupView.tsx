@@ -15,6 +15,7 @@ import { useProjectStore } from '../store/useProjectStore';
 
 export const ImportSetupView: React.FC = () => {
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const bundleInputRef = useRef<HTMLInputElement>(null);
   const excelInputRef = useRef<HTMLInputElement>(null);
 
   const blots = useProjectStore((s) => s.blots);
@@ -26,6 +27,7 @@ export const ImportSetupView: React.FC = () => {
   const localFsAvailable = useProjectStore((s) => s.localFsAvailable);
 
   const importViaNativeOrFallback = useProjectStore((s) => s.importViaNativeOrFallback);
+  const openSavedSessionViaNativeOrFallback = useProjectStore((s) => s.openSavedSessionViaNativeOrFallback);
   const importFiles = useProjectStore((s) => s.importFiles);
   const importExcelFile = useProjectStore((s) => s.importExcelFile);
   const chooseWorkspaceFolder = useProjectStore((s) => s.chooseWorkspaceFolder);
@@ -43,6 +45,11 @@ export const ImportSetupView: React.FC = () => {
   const handleLoadClick = async () => {
     const handled = await importViaNativeOrFallback();
     if (!handled) fileInputRef.current?.click();
+  };
+
+  const handleOpenSavedSession = async () => {
+    const handled = await openSavedSessionViaNativeOrFallback();
+    if (!handled) bundleInputRef.current?.click();
   };
 
   const handleNext = () => {
@@ -80,15 +87,35 @@ export const ImportSetupView: React.FC = () => {
               Load your raw LI-COR Odyssey files, pick where linked TIFFs & audit files will be saved, and optionally attach experiment metadata.
             </p>
           </div>
-          {blots.length > 0 && (
+          <div className="flex items-center gap-2 shrink-0">
+            <input
+              ref={bundleInputRef}
+              type="file"
+              accept=".bwz.zip,.wbs.zip,.zip"
+              className="hidden"
+              onChange={(e) => {
+                if (e.target.files) void importFiles(e.target.files);
+                e.target.value = '';
+              }}
+            />
             <button
-              onClick={handleNext}
-              className="shrink-0 px-4 py-2 rounded-lg text-xs font-semibold bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-fg)] flex items-center gap-1.5 shadow-sm"
+              type="button"
+              onClick={() => void handleOpenSavedSession()}
+              className="shrink-0 px-3 py-2 rounded-lg text-xs font-medium bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] text-[var(--fg)] border border-[var(--border-strong)] flex items-center gap-1.5 shadow-xs"
             >
-              <span>Next: Process Strips</span>
-              <ArrowRight className="w-3.5 h-3.5" />
+              <FolderOpen className="w-3.5 h-3.5 text-[var(--folder-fg)]" />
+              <span>Open Saved Session (.bwz.zip)</span>
             </button>
-          )}
+            {blots.length > 0 && (
+              <button
+                onClick={handleNext}
+                className="shrink-0 px-4 py-2 rounded-lg text-xs font-semibold bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-fg)] flex items-center gap-1.5 shadow-sm"
+              >
+                <span>Next: Process Strips</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Step 1A */}
@@ -132,7 +159,7 @@ export const ImportSetupView: React.FC = () => {
           >
             <Upload className="w-6 h-6 text-[var(--accent-text)] mx-auto mb-2" />
             <div className="text-xs font-medium text-[var(--fg)]">
-              Click to choose LI-COR <span className="text-[var(--code-fg)] font-semibold">.zip</span> or TIFF/PNG files (or drag & drop here)
+              Click to choose LI-COR <span className="text-[var(--code-fg)] font-semibold">.zip</span>, TIFF/PNG, or a saved <span className="text-[var(--code-fg)] font-semibold">.bwz.zip</span> session (or drag & drop here)
             </div>
             <div className="text-[10px] text-[var(--fg-muted)] mt-1">
               {localFsAvailable
@@ -217,7 +244,7 @@ export const ImportSetupView: React.FC = () => {
               <div>
                 <h2 className="text-sm font-semibold text-[var(--fg)]">Experiment Metadata</h2>
                 <p className="text-[11px] text-[var(--fg-muted)]">
-                  Optional — enter key details now, fill per strip later, or import a <span className="text-[var(--sheet-fg)] font-medium">structured Excel</span> layout sheet.
+                  Optional — enter key details now, fill per strip later, or prefill the <span className="text-[var(--sheet-fg)] font-medium">structured Excel</span> template (including the editable <code className="text-[var(--code-fg)]">Lane_Table</code> sheet for nested labels &amp; +/− matrices).
                 </p>
               </div>
             </div>
