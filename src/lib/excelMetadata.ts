@@ -9,6 +9,11 @@ import {
   isStripLinear,
   makeId,
 } from '../types/project';
+import {
+  QUANT_EXPORT_HEADERS,
+  buildQuantificationExportRows,
+  computeProjectQuantification,
+} from './quantification';
 
 export interface ImportedExcelMetadata {
   experiment: Partial<ExperimentMetadata>;
@@ -284,6 +289,23 @@ export function exportAuditExcelBytes(
   const wsAudit = XLSX.utils.aoa_to_sheet(auditRows);
   wsAudit['!cols'] = auditRows[0].map((h) => ({ wch: Math.max(12, String(h).length + 3) }));
   XLSX.utils.book_append_sheet(wb, wsAudit, 'Audit_Trail');
+
+  // Optional 5th sheet: Quantification (when configured on the project)
+  if (project.quantification && project.strips.length > 0) {
+    const qResult = computeProjectQuantification(project);
+    const qDataRows = buildQuantificationExportRows(qResult);
+    if (qDataRows.length > 0) {
+      const qSheetRows: (string | number)[][] = [
+        [...QUANT_EXPORT_HEADERS],
+        ...qDataRows,
+      ];
+      const wsQuant = XLSX.utils.aoa_to_sheet(qSheetRows);
+      wsQuant['!cols'] = QUANT_EXPORT_HEADERS.map((h) => ({
+        wch: Math.max(12, h.length + 3),
+      }));
+      XLSX.utils.book_append_sheet(wb, wsQuant, 'Quantification');
+    }
+  }
 
   const out = XLSX.write(wb, { bookType: 'xlsx', type: 'array' }) as ArrayBuffer;
   return new Uint8Array(out);

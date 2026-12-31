@@ -6,6 +6,7 @@ import {
 import { exportAuditExcelBytes } from './excelMetadata';
 import { renderStripFullBlotCanvas } from './imageRenderer';
 import { exportLayeredVectorPdf } from './pdfExporter';
+import { buildQuantificationExportRows, computeProjectQuantification } from './quantification';
 import { exportSupplementPdf } from './supplementPdfExporter';
 import { exportLinkedSvg, stripSafeFileName } from './svgLinkedExporter';
 import { encodeTiffFromRgba } from './tiffEncoder';
@@ -114,12 +115,27 @@ export async function saveWorkspaceFolder(
         levels: st.displayMode === 'dual' && st.dualChannels ? st.dualChannels : st.levels,
         linearCompliant: isStripLinear(st),
         mwMarkers: st.mwMarkers,
+        laneMarks: st.laneMarks,
         rawSha256: ch?.sha256 || '',
         linkedTiff: linkedTiffPaths[st.id] || '',
         antibody: st.antibody,
         antibodySecondaryChannel: st.antibodySecondaryChannel,
       };
     }),
+    quantification: project.quantification
+      ? (() => {
+          const qr = computeProjectQuantification(project);
+          return {
+            backgroundMethod: qr.config.backgroundMethod,
+            borderSides: qr.config.borderSides,
+            borderWidthPx: qr.config.borderWidthPx,
+            normalizationMode: qr.config.normalizationMode,
+            loadingControl: qr.loadingControlTarget?.label ?? null,
+            referenceBaseline: qr.referenceBaselineLabel,
+            rowCount: buildQuantificationExportRows(qr).length,
+          };
+        })()
+      : undefined,
   };
   files.push({
     relPath: 'audit_trail.json',
@@ -151,6 +167,7 @@ export async function saveWorkspaceFolder(
     groups: project.groups,
     figureSettings: project.figureSettings,
     metadata: project.metadata,
+    quantification: project.quantification,
   };
   files.push({
     relPath: 'project.bwz.json',

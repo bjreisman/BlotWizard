@@ -10,7 +10,7 @@ import {
 } from 'pdf-lib';
 import type { BlotStrip, ProjectData } from '../types/project';
 import { computeFigureLayout } from './figureLayout';
-import { type FontBytesBundle, embedFontSet, pickFont } from './fontLoader';
+import { type FontBytesBundle, embedFigureFontSets, pickSafePdfFont } from './fontLoader';
 import { canvasToPngBytes, renderStripFullBlotCanvas } from './imageRenderer';
 
 export interface PdfExportOptions {
@@ -67,10 +67,10 @@ export async function exportLayeredVectorPdf(
     `Notebook: ${project.metadata.notebookId || 'N/A'} | Date: ${project.metadata.date || ''}`
   );
 
-  const fonts = await embedFontSet(pdfDoc, options.fontBytes);
+  const s = project.figureSettings;
+  const fontSets = await embedFigureFontSets(pdfDoc, s.fontFamily, options.fontBytes);
   const page = pdfDoc.addPage([layout.widthPt, layout.heightPt]);
   const H = layout.heightPt;
-  const s = project.figureSettings;
 
   // Fill page background
   page.drawRectangle({
@@ -141,7 +141,7 @@ export async function exportLayeredVectorPdf(
     }
 
     // Protein label (vertically centered next to strip)
-    const pFont = fonts.regular;
+    const pFont = pickSafePdfFont(fontSets, ps.strip.name, false, false);
     const pSize = s.proteinLabelSizePt;
     const pW = pFont.widthOfTextAtSize(ps.strip.name, pSize);
     const pCapHeight = pFont.heightAtSize(pSize, { descender: false });
@@ -157,7 +157,6 @@ export async function exportLayeredVectorPdf(
 
     // Molecular weight ticks + labels
     const mwSize = s.mwLabelSizePt;
-    const mwCapH = fonts.regular.heightAtSize(mwSize, { descender: false });
     for (const m of ps.mwMarkers) {
       const my = H - m.y;
       page.drawLine({
@@ -166,13 +165,15 @@ export async function exportLayeredVectorPdf(
         thickness: Math.max(0.75, s.borderWidthPt * 0.85),
         color: borderCol,
       });
-      const tw = fonts.regular.widthOfTextAtSize(m.label, mwSize);
+      const mwFont = pickSafePdfFont(fontSets, m.label, false, false);
+      const mwCapH = mwFont.heightAtSize(mwSize, { descender: false });
+      const tw = mwFont.widthOfTextAtSize(m.label, mwSize);
       const tx = m.anchor === 'end' ? m.textX - tw : m.textX;
       page.drawText(m.label, {
         x: tx,
         y: my - mwCapH * 0.35,
         size: mwSize,
-        font: fonts.regular,
+        font: mwFont,
         color: rgb(0, 0, 0),
       });
     }
@@ -180,7 +181,7 @@ export async function exportLayeredVectorPdf(
 
   // Optional kDa header
   if (layout.mwHeader) {
-    const f = fonts.regular;
+    const f = pickSafePdfFont(fontSets, layout.mwHeader.text, false, false);
     const size = s.mwLabelSizePt;
     const tw = f.widthOfTextAtSize(layout.mwHeader.text, size);
     const x = layout.mwHeader.anchor === 'end' ? layout.mwHeader.x - tw : layout.mwHeader.x;
@@ -195,7 +196,7 @@ export async function exportLayeredVectorPdf(
 
   // 2. Lane labels (angled or horizontal, styled color/bold/italic)
   for (const lane of layout.placedLanes) {
-    const font = pickFont(fonts, lane.bold, lane.italic);
+    const font = pickSafePdfFont(fontSets, lane.text, lane.bold, lane.italic);
     const size = s.laneLabelSizePt;
     const tw = font.widthOfTextAtSize(lane.text, size);
     let drawX = lane.x;
@@ -228,7 +229,7 @@ export async function exportLayeredVectorPdf(
         color: col,
       });
     }
-    const font = pickFont(fonts, g.bold, false);
+    const font = pickSafePdfFont(fontSets, g.label, g.bold, false);
     const size = s.groupLabelSizePt;
     const tw = font.widthOfTextAtSize(g.label, size);
     page.drawText(g.label, {
@@ -242,7 +243,7 @@ export async function exportLayeredVectorPdf(
 
   // 4. Footer / caption block
   for (const line of layout.placedFooter) {
-    const font = fonts.regular;
+    const font = pickSafePdfFont(fontSets, line.text, false, false);
     const size = s.fontSizePt;
     const tw = font.widthOfTextAtSize(line.text, size);
     const x = line.align === 'center' ? line.x - tw / 2 : line.x;

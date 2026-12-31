@@ -1,4 +1,4 @@
-import type { ProjectData } from '../types/project';
+import { type ProjectData, getFigureFontCssStack } from '../types/project';
 import { computeFigureLayout } from './figureLayout';
 
 function escapeXml(s: string): string {
@@ -38,8 +38,9 @@ export function exportLinkedSvg(
 
   const lines: string[] = [];
   lines.push('<?xml version="1.0" encoding="UTF-8"?>');
+  const fontStack = getFigureFontCssStack(s.fontFamily).replace(/"/g, "'");
   lines.push(
-    `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${layout.widthPt}pt" height="${layout.heightPt}pt" viewBox="0 0 ${layout.widthPt} ${layout.heightPt}" style="font-family: 'Liberation Sans', Arial, Helvetica, sans-serif;">`
+    `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${layout.widthPt}pt" height="${layout.heightPt}pt" viewBox="0 0 ${layout.widthPt} ${layout.heightPt}" style="font-family: ${escapeXml(fontStack)};">`
   );
 
   lines.push('  <defs>');

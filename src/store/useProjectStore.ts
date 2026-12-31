@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import {
   type AntibodyRecord,
+  type BandRoiOverride,
   type BlotAsset,
   type BlotStrip,
   type CropRect,
@@ -14,17 +15,36 @@ import {
   type MetadataSuggestions,
   type MwMarker,
   type ProjectData,
+  type QuantBandSpec,
+  type QuantificationSettings,
   type StripDisplayMode,
+  type StripLaneMark,
+  type StripQuantSettings,
   createDefaultAntibody,
   createDefaultFigureSettings,
   createDefaultMetadata,
+  createDefaultQuantificationSettings,
   makeId,
+  makeQuantBandTargetKey,
   parseFilenameSuggestions,
+  parseQuantTargetKey,
 } from '../types/project';
 import { importExcelMetadataBytes } from '../lib/excelMetadata';
 import { computeAutoLevels, getRotatedDimensions } from '../lib/imageRenderer';
+import {
+  autoDetectLanesForStrip,
+  createEvenLaneMarks,
+  resolveStripLaneMarks,
+  stripsShareHorizontalGel,
+} from '../lib/laneDetection';
 import { importBlotFile } from '../lib/licorParser';
 import { exportProjectBundle, importProjectBundle } from '../lib/projectBundle';
+import {
+  autoFitBandRois,
+  fitBandRoisAtY,
+  getDefaultStripQuantSettings,
+  listQuantTargets,
+} from '../lib/quantification';
 import {
   checkLocalFsAvailable,
   localFileToFile,
@@ -34,8 +54,8 @@ import {
 } from '../lib/workspaceFs';
 import { saveWorkspaceFolder } from '../lib/workspaceSaver';
 
-export type WorkspaceTab = 'import' | 'blots' | 'figure' | 'export';
-export type EditorTool = 'crop' | 'horizon' | 'mw';
+export type WorkspaceTab = 'import' | 'blots' | 'figure' | 'quantify' | 'export';
+export type EditorTool = 'crop' | 'horizon' | 'mw' | 'lanes';
 export type AppTheme = 'light' | 'dark';
 
 function readInitialTheme(): AppTheme {
@@ -67,6 +87,7 @@ interface Snapshot {
   lanes: LaneItem[];
   groups: GroupBracket[];
   figureSettings: FigureSettings;
+  quantification: QuantificationSettings;
 }
 
 interface ProjectStore {
@@ -76,6 +97,7 @@ interface ProjectStore {
   groups: GroupBracket[];
   figureSettings: FigureSettings;
   metadata: ExperimentMetadata;
+  quantification: QuantificationSettings;
   metadataSuggestions: MetadataSuggestions | null;
 
   localFsAvailable: boolean;
@@ -166,6 +188,32 @@ interface ProjectStore {
   updateMwMarker: (stripId: string, markerId: string, patch: Partial<MwMarker>) => void;
   removeMwMarker: (stripId: string, markerId: string) => void;
 
+  setStripLaneMarks: (
+    stripId: string,
+    marks: StripLaneMark[],
+    options?: { syncSameBlot?: boolean; recordUndo?: boolean }
+  ) => void;
+  autoDetectStripLanes: (stripId: string, options?: { detectCount?: boolean }) => void;
+  distributeStripLanesEvenly: (stripId: string) => void;
+  copyStripLanesToSameBlot: (stripId: string) => void;
+
+  updateQuantificationSettings: (patch: Partial<QuantificationSettings>, recordUndo?: boolean) => void;
+  updateStripQuantSettings: (targetKey: string, patch: Partial<StripQuantSettings>, recordUndo?: boolean) => void;
+  updateBandRoiOverride: (
+    targetKey: string,
+    laneId: string,
+    override: Partial<BandRoiOverride>,
+    recordUndo?: boolean
+  ) => void;
+  autoFitQuantBandRois: (targetKey: string) => void;
+  autoFitAllQuantBandRois: () => void;
+  resetQuantTargetRois: (targetKey: string) => void;
+  pickQuantBandAtY: (targetKey: string, yPx: number) => void;
+  setQuantBandHeight: (targetKey: string, heightPx: number) => void;
+  addExtraQuantBand: (baseTargetKey: string, options?: { name?: string; clickYPx?: number }) => string | null;
+  renameQuantBand: (targetKey: string, name: string) => void;
+  removeExtraQuantBand: (targetKey: string) => void;
+
   setLaneCount: (count: number) => void;
   setLanesFromText: (text: string) => void;
   updateLane: (laneId: string, patch: Partial<LaneItem>) => void;
@@ -192,7 +240,27 @@ function takeSnapshot(state: ProjectStore): Snapshot {
     lanes: structuredClone(state.lanes),
     groups: structuredClone(state.groups),
     figureSettings: structuredClone(state.figureSettings),
+    quantification: structuredClone(state.quantification),
   };
+}
+
+function rebindLaneMarksIfSameCount(
+  strips: BlotStrip[],
+  oldLanes: LaneItem[],
+  newLanes: LaneItem[]
+): BlotStrip[] {
+  if (oldLanes.length !== newLanes.length) return strips;
+  return strips.map((st) => {
+    if (!st.laneMarks || st.laneMarks.length === 0) return st;
+    const resolved = resolveStripLaneMarks(st, oldLanes);
+    return {
+      ...st,
+      laneMarks: resolved.map((m, i) => ({
+        ...m,
+        laneId: newLanes[i].id,
+      })),
+    };
+  });
 }
 
 function makeDefaultLanes(count = 3): LaneItem[] {
@@ -241,6 +309,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
   groups: [],
   figureSettings: createDefaultFigureSettings(),
   metadata: createDefaultMetadata(),
+  quantification: createDefaultQuantificationSettings(),
   metadataSuggestions: null,
 
   localFsAvailable: false,
@@ -503,9 +572,14 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
           });
         }
 
+        const nextLanes = parsed.lanes && parsed.lanes.length > 0 ? parsed.lanes : s.lanes;
+        if (parsed.lanes && parsed.lanes.length > 0 && parsed.lanes.length === s.lanes.length) {
+          nextStrips = rebindLaneMarksIfSameCount(nextStrips, s.lanes, parsed.lanes);
+        }
+
         return {
           metadata: nextMeta,
-          lanes: parsed.lanes && parsed.lanes.length > 0 ? parsed.lanes : s.lanes,
+          lanes: nextLanes,
           groups: parsed.groups && parsed.groups.length > 0 ? parsed.groups : s.groups,
           strips: nextStrips,
         };
@@ -613,6 +687,25 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
       height: Math.max(24, Math.round(ch.height * 0.28)),
     };
 
+    // Inherit orientation, horizontal crop span, and lane marks from an existing strip on the same blot
+    const siblingWithLanes = get().strips.find(
+      (s) => s.blotId === blotId && s.laneMarks && s.laneMarks.length > 0
+    );
+    const shouldInherit =
+      Boolean(siblingWithLanes) &&
+      (siblingWithLanes!.syncLanesAcrossBlot !== false);
+    const cropToUse: CropRect = shouldInherit
+      ? {
+          ...defaultCrop,
+          x: siblingWithLanes!.crop.x,
+          width: siblingWithLanes!.crop.width,
+        }
+      : defaultCrop;
+    const inheritedMarks =
+      shouldInherit && siblingWithLanes?.laneMarks
+        ? structuredClone(siblingWithLanes.laneMarks)
+        : undefined;
+
     const dualChannels = initDualChannels(blot);
     const displayMode: StripDisplayMode =
       options?.displayMode === 'dual' && dualChannels ? 'dual' : 'single';
@@ -640,11 +733,13 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
       referenceLevels: refAuto ? { ...refAuto, invert: false } : undefined,
       referenceColor: 'red',
       levels: auto,
-      rotationDeg: 0,
-      flipH: false,
-      flipV: false,
-      crop: defaultCrop,
+      rotationDeg: shouldInherit ? siblingWithLanes!.rotationDeg : 0,
+      flipH: shouldInherit ? siblingWithLanes!.flipH : false,
+      flipV: shouldInherit ? siblingWithLanes!.flipV : false,
+      crop: cropToUse,
       mwMarkers: [],
+      laneMarks: inheritedMarks,
+      syncLanesAcrossBlot: true,
       visibleInFigure: true,
       xOffsetPt: 0,
       antibody: createDefaultAntibody(''),
@@ -855,6 +950,16 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
   },
 
   updateStripCrop: (stripId, crop, recordUndo = false) => {
+    const existing = get().strips.find((st) => st.id === stripId);
+    if (
+      !existing ||
+      (existing.crop.x === crop.x &&
+        existing.crop.y === crop.y &&
+        existing.crop.width === crop.width &&
+        existing.crop.height === crop.height)
+    ) {
+      return;
+    }
     if (recordUndo) get().pushUndoSnapshot();
     set((s) => ({
       strips: s.strips.map((st) => (st.id === stripId ? { ...st, crop } : st)),
@@ -927,21 +1032,483 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
     }));
   },
 
+  setStripLaneMarks: (stripId, marks, options) => {
+    const syncSameBlot = options?.syncSameBlot ?? true;
+    if (options?.recordUndo) get().pushUndoSnapshot();
+    set((s) => {
+      const src = s.strips.find((st) => st.id === stripId);
+      if (!src) return s;
+      const shouldSync = syncSameBlot && src.syncLanesAcrossBlot !== false;
+      return {
+        strips: s.strips.map((st) => {
+          if (st.id === stripId) {
+            return { ...st, laneMarks: structuredClone(marks) };
+          }
+          if (
+            shouldSync &&
+            st.syncLanesAcrossBlot !== false &&
+            stripsShareHorizontalGel(src, st)
+          ) {
+            return { ...st, laneMarks: structuredClone(marks) };
+          }
+          return st;
+        }),
+      };
+    });
+  },
+
+  autoDetectStripLanes: (stripId, options) => {
+    const state = get();
+    const strip = state.strips.find((st) => st.id === stripId);
+    const blot = strip ? state.blots.find((b) => b.id === strip.blotId) : undefined;
+    if (!strip || !blot) return;
+
+    const result = autoDetectLanesForStrip(strip, blot, state.lanes, options);
+    get().pushUndoSnapshot();
+
+    let nextLanes = state.lanes;
+    if (options?.detectCount && result.detectedCount !== state.lanes.length) {
+      if (result.detectedCount < state.lanes.length) {
+        nextLanes = state.lanes.slice(0, result.detectedCount);
+      } else {
+        const extra: LaneItem[] = Array.from(
+          { length: result.detectedCount - state.lanes.length },
+          (_, i) => ({
+            id: makeId('lane'),
+            label: `L${state.lanes.length + i + 1}`,
+            isSpacer: false,
+            color: '#000000',
+            bold: false,
+            italic: false,
+          })
+        );
+        nextLanes = [...state.lanes, ...extra];
+      }
+      result.marks = result.marks.map((m, i) => ({
+        ...m,
+        laneId: nextLanes[i]?.id ?? m.laneId,
+      }));
+      set({ lanes: nextLanes });
+    }
+
+    get().setStripLaneMarks(stripId, result.marks, { syncSameBlot: true, recordUndo: false });
+    get().showToast(
+      `Auto-detected ${result.marks.length} lane${result.marks.length === 1 ? '' : 's'} (confidence ${Math.round(result.confidence * 100)}%)`
+    );
+  },
+
+  distributeStripLanesEvenly: (stripId) => {
+    const state = get();
+    const strip = state.strips.find((st) => st.id === stripId);
+    if (!strip) return;
+    const marks = createEvenLaneMarks(strip.crop, state.lanes);
+    get().setStripLaneMarks(stripId, marks, { syncSameBlot: true, recordUndo: true });
+    get().showToast('Distributed lanes evenly across crop');
+  },
+
+  copyStripLanesToSameBlot: (stripId) => {
+    const state = get();
+    const src = state.strips.find((st) => st.id === stripId);
+    if (!src) return;
+    const marks = resolveStripLaneMarks(src, state.lanes);
+    get().pushUndoSnapshot();
+    let count = 0;
+    set((s) => ({
+      strips: s.strips.map((st) => {
+        if (st.id === stripId) {
+          return { ...st, laneMarks: structuredClone(marks) };
+        }
+        if (st.blotId === src.blotId) {
+          count++;
+          return {
+            ...st,
+            laneMarks: structuredClone(marks),
+            crop: { ...st.crop, x: src.crop.x, width: src.crop.width },
+          };
+        }
+        return st;
+      }),
+    }));
+    get().showToast(
+      count > 0
+        ? `Copied lane marks to ${count} other strip${count === 1 ? '' : 's'} on this scan`
+        : 'No other strips share this scan'
+    );
+  },
+
+  updateQuantificationSettings: (patch, recordUndo = false) => {
+    if (recordUndo) get().pushUndoSnapshot();
+    set((s) => ({
+      quantification: { ...s.quantification, ...patch },
+    }));
+  },
+
+  updateStripQuantSettings: (targetKey, patch, recordUndo = false) => {
+    if (recordUndo) get().pushUndoSnapshot();
+    set((s) => {
+      const { stripId, channelKey } = parseQuantTargetKey(targetKey);
+      const strip = s.strips.find((st) => st.id === stripId);
+      const blot = strip ? s.blots.find((b) => b.id === strip.blotId) : undefined;
+      const existing =
+        s.quantification.perTarget[targetKey] ??
+        (strip ? getDefaultStripQuantSettings(strip, blot, channelKey) : {
+          enabled: true,
+          bandYPx: 0,
+          bandHeightPx: 16,
+          laneOverrides: {},
+        });
+      return {
+        quantification: {
+          ...s.quantification,
+          perTarget: {
+            ...s.quantification.perTarget,
+            [targetKey]: { ...existing, ...patch },
+          },
+        },
+      };
+    });
+  },
+
+  updateBandRoiOverride: (targetKey, laneId, override, recordUndo = false) => {
+    if (recordUndo) get().pushUndoSnapshot();
+    set((s) => {
+      const { stripId, channelKey } = parseQuantTargetKey(targetKey);
+      const strip = s.strips.find((st) => st.id === stripId);
+      const blot = strip ? s.blots.find((b) => b.id === strip.blotId) : undefined;
+      const existing =
+        s.quantification.perTarget[targetKey] ??
+        (strip ? getDefaultStripQuantSettings(strip, blot, channelKey) : {
+          enabled: true,
+          bandYPx: 0,
+          bandHeightPx: 16,
+          laneOverrides: {},
+        });
+      const prevLane = existing.laneOverrides[laneId] ?? {
+        yPx: existing.bandYPx,
+        heightPx: existing.bandHeightPx,
+      };
+      return {
+        quantification: {
+          ...s.quantification,
+          perTarget: {
+            ...s.quantification.perTarget,
+            [targetKey]: {
+              ...existing,
+              laneOverrides: {
+                ...existing.laneOverrides,
+                [laneId]: { ...prevLane, ...override },
+              },
+            },
+          },
+        },
+      };
+    });
+  },
+
+  autoFitQuantBandRois: (targetKey) => {
+    const s = get();
+    const { stripId, channelKey } = parseQuantTargetKey(targetKey);
+    const strip = s.strips.find((st) => st.id === stripId);
+    const blot = strip ? s.blots.find((b) => b.id === strip.blotId) : undefined;
+    if (!strip || !blot) return;
+    const prev =
+      s.quantification.perTarget[targetKey] ??
+      getDefaultStripQuantSettings(strip, blot, channelKey);
+    const fit = autoFitBandRois(strip, blot, channelKey, s.lanes, prev.invertSignal);
+    get().updateStripQuantSettings(
+      targetKey,
+      {
+        bandYPx: fit.bandYPx,
+        bandHeightPx: fit.bandHeightPx,
+        laneOverrides: fit.laneOverrides,
+      },
+      true
+    );
+    get().showToast(`Auto-fitted band boxes for ${strip.name}`);
+  },
+
+  autoFitAllQuantBandRois: () => {
+    const s = get();
+    const targets = listQuantTargets(s.strips, s.blots, s.quantification);
+    if (targets.length === 0) return;
+    get().pushUndoSnapshot();
+    const nextPerTarget = { ...s.quantification.perTarget };
+    for (const t of targets) {
+      const strip = s.strips.find((st) => st.id === t.stripId);
+      const blot = strip ? s.blots.find((b) => b.id === strip.blotId) : undefined;
+      if (!strip || !blot) continue;
+      const prev =
+        nextPerTarget[t.key] ?? getDefaultStripQuantSettings(strip, blot, t.channelKey);
+      const fit = autoFitBandRois(strip, blot, t.channelKey, s.lanes, prev.invertSignal);
+      nextPerTarget[t.key] = {
+        ...prev,
+        bandYPx: fit.bandYPx,
+        bandHeightPx: fit.bandHeightPx,
+        laneOverrides: fit.laneOverrides,
+      };
+    }
+    set((cur) => ({
+      quantification: { ...cur.quantification, perTarget: nextPerTarget },
+    }));
+    get().showToast(`Auto-fitted band boxes for ${targets.length} target${targets.length === 1 ? '' : 's'}`);
+  },
+
+  resetQuantTargetRois: (targetKey) => {
+    const s = get();
+    const { stripId, channelKey } = parseQuantTargetKey(targetKey);
+    const strip = s.strips.find((st) => st.id === stripId);
+    const blot = strip ? s.blots.find((b) => b.id === strip.blotId) : undefined;
+    if (!strip || !blot) return;
+    const def = getDefaultStripQuantSettings(strip, blot, channelKey);
+    const prev = s.quantification.perTarget[targetKey];
+    get().updateStripQuantSettings(
+      targetKey,
+      {
+        ...def,
+        enabled: prev?.enabled ?? true,
+        invertSignal: prev?.invertSignal,
+        customLabel: prev?.customLabel,
+      },
+      true
+    );
+    get().showToast('Reset band boxes to crop center');
+  },
+
+  pickQuantBandAtY: (targetKey, yPx) => {
+    const s = get();
+    const { stripId, channelKey } = parseQuantTargetKey(targetKey);
+    const strip = s.strips.find((st) => st.id === stripId);
+    const blot = strip ? s.blots.find((b) => b.id === strip.blotId) : undefined;
+    if (!strip || !blot) return;
+    const prev =
+      s.quantification.perTarget[targetKey] ??
+      getDefaultStripQuantSettings(strip, blot, channelKey);
+    const fit = fitBandRoisAtY(strip, blot, channelKey, s.lanes, yPx, {
+      invertSignal: prev.invertSignal,
+      lockBandRowY: s.quantification.lockBandRowY,
+    });
+    get().updateStripQuantSettings(
+      targetKey,
+      {
+        bandYPx: fit.bandYPx,
+        bandHeightPx: fit.bandHeightPx,
+        laneOverrides: fit.laneOverrides,
+      },
+      true
+    );
+    get().showToast(`Snapped band at y=${Math.round(fit.bandYPx + fit.bandHeightPx / 2)} px (h=${fit.bandHeightPx} px)`);
+  },
+
+  setQuantBandHeight: (targetKey, heightPx) => {
+    const s = get();
+    const { stripId, channelKey } = parseQuantTargetKey(targetKey);
+    const strip = s.strips.find((st) => st.id === stripId);
+    const blot = strip ? s.blots.find((b) => b.id === strip.blotId) : undefined;
+    if (!strip || !blot) return;
+    const ch = blot.channels[channelKey];
+    const rotH = ch ? getRotatedDimensions(ch.width, ch.height, strip.rotationDeg).height : 9999;
+    const h = Math.max(6, Math.min(rotH, Math.round(heightPx)));
+    const prev =
+      s.quantification.perTarget[targetKey] ??
+      getDefaultStripQuantSettings(strip, blot, channelKey);
+    const prevCenter = prev.bandYPx + prev.bandHeightPx / 2;
+    const newY = Math.max(0, Math.min(rotH - h, Math.round(prevCenter - h / 2)));
+
+    const nextOverrides: Record<string, BandRoiOverride> = {};
+    for (const [laneId, ov] of Object.entries(prev.laneOverrides ?? {})) {
+      const ovCenter = ov.yPx + ov.heightPx / 2;
+      nextOverrides[laneId] = {
+        ...ov,
+        heightPx: h,
+        yPx: Math.max(0, Math.min(rotH - h, Math.round(ovCenter - h / 2))),
+      };
+    }
+
+    get().updateStripQuantSettings(
+      targetKey,
+      {
+        bandYPx: newY,
+        bandHeightPx: h,
+        laneOverrides: nextOverrides,
+      },
+      false
+    );
+  },
+
+  addExtraQuantBand: (baseTargetKey, options) => {
+    const s = get();
+    const { stripId, channelKey } = parseQuantTargetKey(baseTargetKey);
+    const cleanBase = makeQuantBandTargetKey(stripId, channelKey);
+    const strip = s.strips.find((st) => st.id === stripId);
+    const blot = strip ? s.blots.find((b) => b.id === strip.blotId) : undefined;
+    if (!strip || !blot) return null;
+
+    const existingExtras = (s.quantification.extraBands ?? []).filter(
+      (eb) => eb.baseTargetKey === cleanBase
+    );
+    const bandId = makeId('band');
+    const bandName = options?.name?.trim() || `Band ${existingExtras.length + 2}`;
+    const spec: QuantBandSpec = {
+      id: bandId,
+      baseTargetKey: cleanBase,
+      name: bandName,
+    };
+    const newKey = makeQuantBandTargetKey(stripId, channelKey, bandId);
+    const baseSettings =
+      s.quantification.perTarget[cleanBase] ??
+      getDefaultStripQuantSettings(strip, blot, channelKey);
+
+    let newSettings: StripQuantSettings;
+    if (options?.clickYPx !== undefined && Number.isFinite(options.clickYPx)) {
+      const fit = fitBandRoisAtY(strip, blot, channelKey, s.lanes, options.clickYPx, {
+        invertSignal: baseSettings.invertSignal,
+        lockBandRowY: s.quantification.lockBandRowY,
+      });
+      newSettings = {
+        enabled: true,
+        bandYPx: fit.bandYPx,
+        bandHeightPx: fit.bandHeightPx,
+        laneOverrides: fit.laneOverrides,
+        userBgRoi: baseSettings.userBgRoi ? { ...baseSettings.userBgRoi } : undefined,
+        invertSignal: baseSettings.invertSignal,
+      };
+    } else {
+      newSettings = {
+        ...getDefaultStripQuantSettings(strip, blot, channelKey),
+        userBgRoi: baseSettings.userBgRoi ? { ...baseSettings.userBgRoi } : undefined,
+        invertSignal: baseSettings.invertSignal,
+      };
+    }
+
+    get().pushUndoSnapshot();
+    set((cur) => ({
+      quantification: {
+        ...cur.quantification,
+        extraBands: [...(cur.quantification.extraBands ?? []), spec],
+        perTarget: {
+          ...cur.quantification.perTarget,
+          [newKey]: newSettings,
+        },
+      },
+    }));
+    get().showToast(`Added "${bandName}" on ${strip.name}`);
+    return newKey;
+  },
+
+  renameQuantBand: (targetKey, name) => {
+    const clean = name.trim();
+    const { stripId, channelKey, bandId } = parseQuantTargetKey(targetKey);
+    if (bandId) {
+      set((cur) => ({
+        quantification: {
+          ...cur.quantification,
+          extraBands: (cur.quantification.extraBands ?? []).map((eb) =>
+            eb.id === bandId ? { ...eb, name: clean || eb.name } : eb
+          ),
+          perTarget: {
+            ...cur.quantification.perTarget,
+            ...(cur.quantification.perTarget[targetKey]
+              ? {
+                  [targetKey]: {
+                    ...cur.quantification.perTarget[targetKey],
+                    customLabel: undefined,
+                  },
+                }
+              : {}),
+          },
+        },
+      }));
+    } else {
+      const strip = get().strips.find((st) => st.id === stripId);
+      const blot = strip ? get().blots.find((b) => b.id === strip.blotId) : undefined;
+      const existing =
+        get().quantification.perTarget[targetKey] ??
+        (strip ? getDefaultStripQuantSettings(strip, blot, channelKey) : undefined);
+      if (!existing) return;
+      get().updateStripQuantSettings(
+        targetKey,
+        { customLabel: clean || undefined },
+        false
+      );
+    }
+  },
+
+  removeExtraQuantBand: (targetKey) => {
+    const { bandId } = parseQuantTargetKey(targetKey);
+    if (!bandId) return;
+    get().pushUndoSnapshot();
+    set((cur) => {
+      const nextPer = { ...cur.quantification.perTarget };
+      delete nextPer[targetKey];
+      return {
+        quantification: {
+          ...cur.quantification,
+          extraBands: (cur.quantification.extraBands ?? []).filter((eb) => eb.id !== bandId),
+          perTarget: nextPer,
+          loadingControlTargetKey:
+            cur.quantification.loadingControlTargetKey === targetKey
+              ? null
+              : cur.quantification.loadingControlTargetKey,
+        },
+      };
+    });
+    get().showToast('Removed extra band');
+  },
+
   setLaneCount: (count) => {
-    const n = Math.max(1, Math.min(40, count));
+    const n = Math.max(1, Math.min(40, Math.round(count)));
     get().pushUndoSnapshot();
     set((s) => {
-      if (n === s.lanes.length) return s;
-      if (n < s.lanes.length) return { lanes: s.lanes.slice(0, n) };
-      const extra = Array.from({ length: n - s.lanes.length }, (_, i) => ({
-        id: makeId('lane'),
-        label: `L${s.lanes.length + i + 1}`,
-        isSpacer: false,
-        color: '#000000',
-        bold: false,
-        italic: false,
-      }));
-      return { lanes: [...s.lanes, ...extra] };
+      const oldLen = s.lanes.length;
+      if (n === oldLen) return s;
+
+      let nextLanes: LaneItem[];
+      if (n < oldLen) {
+        nextLanes = s.lanes.slice(0, n);
+      } else {
+        const extra = Array.from({ length: n - oldLen }, (_, i) => ({
+          id: makeId('lane'),
+          label: `Sample ${oldLen + i + 1}`,
+          isSpacer: false,
+          color: '#000000',
+          bold: false,
+          italic: false,
+        }));
+        nextLanes = [...s.lanes, ...extra];
+      }
+
+      const validIds = new Set(nextLanes.map((l) => l.id));
+      const nextStrips = s.strips.map((st) => {
+        if (!st.laneMarks || st.laneMarks.length === 0) return st;
+        if (n < oldLen) {
+          return {
+            ...st,
+            laneMarks: st.laneMarks.filter((m) => validIds.has(m.laneId)),
+          };
+        }
+        return {
+          ...st,
+          laneMarks: createEvenLaneMarks(st.crop, nextLanes),
+        };
+      });
+
+      const nextGroups = s.groups
+        .map((g) => ({
+          ...g,
+          startLaneIdx: Math.max(0, Math.min(n - 1, g.startLaneIdx)),
+          endLaneIdx: Math.max(0, Math.min(n - 1, g.endLaneIdx)),
+        }))
+        .filter((g) => g.startLaneIdx <= g.endLaneIdx);
+
+      return {
+        lanes: nextLanes,
+        strips: nextStrips,
+        groups: nextGroups,
+        quantification: {
+          ...s.quantification,
+          referenceLaneIds: s.quantification.referenceLaneIds.filter((id) => validIds.has(id)),
+        },
+      };
     });
   },
 
@@ -960,7 +1527,10 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
       bold: false,
       italic: false,
     }));
-    set({ lanes });
+    set((s) => ({
+      lanes,
+      strips: rebindLaneMarksIfSameCount(s.strips, s.lanes, lanes),
+    }));
     get().showToast(`Loaded ${lanes.length} lane labels`);
   },
 
@@ -972,25 +1542,40 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
 
   addLane: (isSpacer = false) => {
     get().pushUndoSnapshot();
-    set((s) => ({
-      lanes: [
-        ...s.lanes,
-        {
-          id: makeId('lane'),
-          label: isSpacer ? '' : `L${s.lanes.length + 1}`,
-          isSpacer,
-          color: '#000000',
-          bold: false,
-          italic: false,
-        },
-      ],
-    }));
+    set((s) => {
+      const newLane: LaneItem = {
+        id: makeId('lane'),
+        label: isSpacer ? '' : `L${s.lanes.length + 1}`,
+        isSpacer,
+        color: '#000000',
+        bold: false,
+        italic: false,
+      };
+      const nextLanes = [...s.lanes, newLane];
+      const nextStrips = s.strips.map((st) => {
+        if (!st.laneMarks || st.laneMarks.length === 0) return st;
+        const resolved = resolveStripLaneMarks(st, nextLanes);
+        return { ...st, laneMarks: resolved };
+      });
+      return { lanes: nextLanes, strips: nextStrips };
+    });
   },
 
   removeLane: (laneId) => {
     if (get().lanes.length <= 1) return;
     get().pushUndoSnapshot();
-    set((s) => ({ lanes: s.lanes.filter((l) => l.id !== laneId) }));
+    set((s) => ({
+      lanes: s.lanes.filter((l) => l.id !== laneId),
+      strips: s.strips.map((st) =>
+        st.laneMarks && st.laneMarks.length > 0
+          ? { ...st, laneMarks: st.laneMarks.filter((m) => m.laneId !== laneId) }
+          : st
+      ),
+      quantification: {
+        ...s.quantification,
+        referenceLaneIds: s.quantification.referenceLaneIds.filter((id) => id !== laneId),
+      },
+    }));
   },
 
   addGroupBracket: (position) => {
@@ -1039,6 +1624,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
       groups: s.groups,
       figureSettings: s.figureSettings,
       metadata: s.metadata,
+      quantification: s.quantification,
     };
   },
 
@@ -1057,6 +1643,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
       groups: data.groups,
       figureSettings: data.figureSettings,
       metadata: data.metadata,
+      quantification: data.quantification ?? createDefaultQuantificationSettings(),
       selectedBlotId: data.blots[0]?.id ?? null,
       selectedStripId: strips[0]?.id ?? null,
       activeTab: strips.length > 0 ? 'blots' : 'import',

@@ -1,10 +1,35 @@
 import type {
   BlotAsset,
   BlotStrip,
+  DisplayUnit,
+  FigureFontFamily,
   FigureSettings,
   GroupBracket,
   LaneItem,
 } from '../types/project';
+import { resolveStripLaneMarks } from './laneDetection';
+
+export const PT_PER_IN = 72;
+export const PT_PER_MM = 72 / 25.4;
+
+export function ptToUnit(pt: number, unit: DisplayUnit): number {
+  if (unit === 'in') return pt / PT_PER_IN;
+  if (unit === 'mm') return pt / PT_PER_MM;
+  return pt;
+}
+
+export function unitToPt(val: number, unit: DisplayUnit): number {
+  if (unit === 'in') return val * PT_PER_IN;
+  if (unit === 'mm') return val * PT_PER_MM;
+  return val;
+}
+
+export function formatDimInUnit(pt: number, unit: DisplayUnit): string {
+  const v = ptToUnit(pt, unit);
+  if (unit === 'in') return v.toFixed(2);
+  if (unit === 'mm') return v.toFixed(1);
+  return Math.abs(v - Math.round(v)) < 0.05 ? String(Math.round(v)) : v.toFixed(1);
+}
 
 export interface PlacedMwMarker {
   id: string;
@@ -16,6 +41,14 @@ export interface PlacedMwMarker {
   textX: number;
   textY: number;
   anchor: 'end' | 'start';
+}
+
+export interface StripLaneAlignmentInfo {
+  aligned: boolean;
+  isReference: boolean;
+  scaleRatio: number;
+  shiftPt: number;
+  maxResidualPt: number;
 }
 
 export interface PlacedStrip {
@@ -36,6 +69,9 @@ export interface PlacedStrip {
   proteinLabelY: number;
   proteinLabelAnchor: 'start' | 'end';
   mwMarkers: PlacedMwMarker[];
+  laneAlignment?: StripLaneAlignmentInfo;
+  /** True effective print resolution in pixels per inch at the strip's rendered physical width. */
+  effectivePpi: number;
 }
 
 export interface PlacedLaneLabel {
@@ -85,10 +121,20 @@ export interface FigureLayout {
   placedGroups: PlacedGroupBracket[];
   placedFooter: PlacedFooterLine[];
   backgroundColor: string;
+  canonicalLaneCentersPt: number[];
+  hasLaneAlignment: boolean;
 }
 
-/** Deterministic sans-serif text width estimate in pt (matches Liberation Sans closely). */
-export function estimateTextWidth(text: string, fontSizePt: number, bold = false): number {
+/** Deterministic text width estimate in pt (matches Liberation Sans / Serif / Mono closely). */
+export function estimateTextWidth(
+  text: string,
+  fontSizePt: number,
+  bold = false,
+  fontFamily?: FigureFontFamily
+): number {
+  if (fontFamily === 'courier') {
+    return text.length * 0.6 * fontSizePt;
+  }
   let w = 0;
   for (const ch of text) {
     if (ch === 'i' || ch === 'l' || ch === 'I' || ch === '.' || ch === ',' || ch === ':' || ch === ' ') {
@@ -105,7 +151,8 @@ export function estimateTextWidth(text: string, fontSizePt: number, bold = false
       w += 0.54;
     }
   }
-  return w * fontSizePt * (bold ? 1.05 : 1.0);
+  const familyScale = fontFamily === 'times' || fontFamily === 'georgia' ? 0.95 : 1.0;
+  return w * fontSizePt * familyScale * (bold ? 1.05 : 1.0);
 }
 
 function getRotatedDims(w: number, h: number, deg: number): { width: number; height: number } {
@@ -159,26 +206,26 @@ export function computeFigureLayout(
   const blotMap = new Map(blots.map((b) => [b.id, b]));
   const visibleStrips = strips.filter((s) => s.visibleInFigure && blotMap.has(s.blotId));
 
-  const stripW = Math.max(40, settings.stripWidthPt);
+  const stripW = Math.max(16, settings.stripWidthPt);
   const pad = Math.max(4, settings.paddingPt);
   const tickLen = settings.mwTickLengthPt;
 
   // Measure left and right margins dynamically from MW labels and protein names
   let maxMwLabelW = settings.showMwHeaderKda
-    ? estimateTextWidth('kDa', settings.mwLabelSizePt, false)
+    ? estimateTextWidth('kDa', settings.mwLabelSizePt, false, settings.fontFamily)
     : 0;
   let maxProteinLabelW = 0;
 
   for (const s of visibleStrips) {
     maxProteinLabelW = Math.max(
       maxProteinLabelW,
-      estimateTextWidth(s.name, settings.proteinLabelSizePt, false)
+      estimateTextWidth(s.name, settings.proteinLabelSizePt, false, settings.fontFamily)
     );
     for (const m of s.mwMarkers) {
       if (!m.visible) continue;
       maxMwLabelW = Math.max(
         maxMwLabelW,
-        estimateTextWidth(String(m.kDa), settings.mwLabelSizePt, false)
+        estimateTextWidth(String(m.kDa), settings.mwLabelSizePt, false, settings.fontFamily)
       );
     }
   }
@@ -211,12 +258,50 @@ export function computeFigureLayout(
   let laneRightOverhang = 0;
   let laneLeftOverhang = 0;
 
+  // Determine canonical normalized lane centers [0..1] when cross-gel lane alignment is active
+  const alignEnabled = settings.alignStripsToLanes !== false;
+  const markedStrips = alignEnabled
+    ? visibleStrips.filter((s) => s.laneMarks && s.laneMarks.length > 0)
+    : [];
+  const refStrip = markedStrips.length > 0 && lanes.length > 0 ? markedStrips[0] : null;
+  const hasLaneAlignment = refStrip !== null;
+  const canonicalU: number[] = [];
+
+  if (refStrip) {
+    const refMarks = resolveStripLaneMarks(refStrip, lanes);
+    const refCropW = Math.max(1, refStrip.crop.width);
+    for (let i = 0; i < lanes.length; i++) {
+      const m = refMarks[i];
+      if (m && Number.isFinite(m.centerXPx)) {
+        canonicalU.push((m.centerXPx - refStrip.crop.x) / refCropW);
+      } else {
+        canonicalU.push((i + 0.5) / Math.max(1, lanes.length));
+      }
+    }
+  } else {
+    const n = Math.max(1, lanes.length);
+    for (let i = 0; i < lanes.length; i++) {
+      const lane = lanes[i];
+      if (lane && lane.xNormalized !== undefined && Number.isFinite(lane.xNormalized)) {
+        canonicalU.push(lane.xNormalized);
+      } else {
+        canonicalU.push((i + 0.5) / n);
+      }
+    }
+  }
+
+  const getCanonicalLocalX = (idx: number): number => {
+    const u = canonicalU[idx];
+    if (u !== undefined && Number.isFinite(u)) return u * stripW;
+    return ((idx + 0.5) / Math.max(1, lanes.length)) * stripW;
+  };
+
   if (nonSpacerLanes.length > 0) {
     let maxLaneTextW = 0;
     for (const l of nonSpacerLanes) {
       maxLaneTextW = Math.max(
         maxLaneTextW,
-        estimateTextWidth(l.label, settings.laneLabelSizePt, l.bold)
+        estimateTextWidth(l.label, settings.laneLabelSizePt, l.bold, settings.fontFamily)
       );
     }
     const sinA = Math.sin(angleRad);
@@ -224,22 +309,20 @@ export function computeFigureLayout(
     laneLabelsH = maxLaneTextW * sinA + settings.laneLabelSizePt * cosA + 8;
     // Account for rightmost angled lane text extending past strip right edge
     if (angleDeg < -1) {
-      const lastIdx = lanes.length - 1;
       for (let i = 0; i < lanes.length; i++) {
         if (lanes[i].isSpacer || !lanes[i].label.trim()) continue;
-        const tw = estimateTextWidth(lanes[i].label, settings.laneLabelSizePt, lanes[i].bold);
-        const cx = ((i + 0.5) / Math.max(1, lanes.length)) * stripW;
+        const tw = estimateTextWidth(lanes[i].label, settings.laneLabelSizePt, lanes[i].bold, settings.fontFamily);
+        const cx = getCanonicalLocalX(i);
         const endX = cx + tw * cosA;
         if (endX > stripW) {
           laneRightOverhang = Math.max(laneRightOverhang, endX - stripW + 6);
         }
       }
-      void lastIdx;
     } else if (angleDeg > 1) {
       for (let i = 0; i < lanes.length; i++) {
         if (lanes[i].isSpacer || !lanes[i].label.trim()) continue;
-        const tw = estimateTextWidth(lanes[i].label, settings.laneLabelSizePt, lanes[i].bold);
-        const cx = ((i + 0.5) / Math.max(1, lanes.length)) * stripW;
+        const tw = estimateTextWidth(lanes[i].label, settings.laneLabelSizePt, lanes[i].bold, settings.fontFamily);
+        const cx = getCanonicalLocalX(i);
         const startX = cx - tw * cosA;
         if (startX < 0) {
           laneLeftOverhang = Math.max(laneLeftOverhang, -startX + 6);
@@ -250,6 +333,31 @@ export function computeFigureLayout(
 
   const stripsAreaX = Math.max(leftMargin, pad + laneLeftOverhang);
   const stripsAreaY = pad + topGroupsH + laneLabelsH;
+  const canonicalLaneCentersPt = canonicalU.map((u) => stripsAreaX + u * stripW);
+
+  // Compute smart horizontal pad for group brackets using canonical spacing
+  let minNeighborDist = stripW / Math.max(1, lanes.length);
+  if (canonicalLaneCentersPt.length >= 2) {
+    const sortedC = [...canonicalLaneCentersPt].sort((a, b) => a - b);
+    let minD = Infinity;
+    for (let i = 1; i < sortedC.length; i++) {
+      const d = sortedC[i] - sortedC[i - 1];
+      if (d > 0.5 && d < minD) minD = d;
+    }
+    if (Number.isFinite(minD)) minNeighborDist = minD;
+  }
+  const getCanonicalSpanX = (startIdx: number, endIdx: number): [number, number] => {
+    const n = Math.max(1, lanes.length);
+    const sIdx = Math.max(0, Math.min(n - 1, startIdx));
+    const eIdx = Math.max(sIdx, Math.min(n - 1, endIdx));
+    if (!hasLaneAlignment) {
+      return getLaneSpanX(sIdx, eIdx, lanes, stripsAreaX, stripW);
+    }
+    const c1 = canonicalLaneCentersPt[sIdx] ?? stripsAreaX;
+    const c2 = canonicalLaneCentersPt[eIdx] ?? stripsAreaX + stripW;
+    const gPad = Math.min(minNeighborDist * 0.42, 14);
+    return [Math.max(stripsAreaX, Math.min(c1, c2) - gPad), Math.min(stripsAreaX + stripW, Math.max(c1, c2) + gPad)];
+  };
 
   // Stack strips vertically
   const placedStrips: PlacedStrip[] = [];
@@ -263,15 +371,91 @@ export function computeFigureLayout(
 
     const cropW = Math.max(1, s.crop.width);
     const cropH = Math.max(1, s.crop.height);
-    const stripH = s.customHeightPt && s.customHeightPt > 8 ? s.customHeightPt : (cropH / cropW) * stripW;
+    const baseScaleX = stripW / cropW;
     const sx = stripsAreaX + s.xOffsetPt;
     const sy = cursorY;
 
-    const scaleX = stripW / cropW;
-    const scaleY = stripH / cropH;
+    let scaleX = baseScaleX;
+    let stripH =
+      s.customHeightPt && s.customHeightPt > 8 ? s.customHeightPt : (cropH / cropW) * stripW;
+    let scaleY = stripH / cropH;
+    let imgX = sx - s.crop.x * scaleX;
+    let laneAlignment: StripLaneAlignmentInfo | undefined;
+
+    if (refStrip && s.laneMarks && s.laneMarks.length > 0 && lanes.length > 0) {
+      const stripMarks = resolveStripLaneMarks(s, lanes);
+      const pairs: { x: number; X: number }[] = [];
+      for (let k = 0; k < lanes.length; k++) {
+        const m = stripMarks[k];
+        const targetX = canonicalLaneCentersPt[k];
+        if (m && Number.isFinite(m.centerXPx) && Number.isFinite(targetX)) {
+          pairs.push({ x: m.centerXPx, X: targetX });
+        }
+      }
+
+      const isRef = s.id === refStrip.id;
+      let alpha = baseScaleX;
+      let beta = sx - s.crop.x * baseScaleX;
+      let aligned = false;
+
+      if (pairs.length >= 2) {
+        let sumX = 0;
+        let sumY = 0;
+        for (const p of pairs) {
+          sumX += p.x;
+          sumY += p.X;
+        }
+        const meanX = sumX / pairs.length;
+        const meanY = sumY / pairs.length;
+        let varX = 0;
+        let covXY = 0;
+        for (const p of pairs) {
+          const dx = p.x - meanX;
+          varX += dx * dx;
+          covXY += dx * (p.X - meanY);
+        }
+        if (varX > 1e-6) {
+          const fitAlpha = covXY / varX;
+          if (
+            Number.isFinite(fitAlpha) &&
+            fitAlpha >= 0.25 * baseScaleX &&
+            fitAlpha <= 4 * baseScaleX
+          ) {
+            alpha = fitAlpha;
+            beta = meanY - alpha * meanX;
+            aligned = true;
+          }
+        }
+      } else if (pairs.length === 1) {
+        alpha = baseScaleX;
+        beta = pairs[0].X - alpha * pairs[0].x;
+        aligned = true;
+      }
+
+      if (aligned) {
+        scaleX = alpha;
+        scaleY =
+          s.customHeightPt && s.customHeightPt > 8 ? s.customHeightPt / cropH : alpha;
+        stripH =
+          s.customHeightPt && s.customHeightPt > 8 ? s.customHeightPt : cropH * alpha;
+        imgX = beta + s.xOffsetPt;
+
+        let maxRes = 0;
+        for (const p of pairs) {
+          const res = Math.abs(beta + alpha * p.x - p.X);
+          if (res > maxRes) maxRes = res;
+        }
+        laneAlignment = {
+          aligned: true,
+          isReference: isRef,
+          scaleRatio: alpha / Math.max(1e-6, baseScaleX),
+          shiftPt: imgX - (sx - s.crop.x * alpha),
+          maxResidualPt: maxRes,
+        };
+      }
+    }
 
     // Full uncropped rotated blot placement (so clip rect [sx, sy, stripW, stripH] reveals crop exactly)
-    const imgX = sx - s.crop.x * scaleX;
     const imgY = sy - s.crop.y * scaleY;
     const imgWidth = rotDims.width * scaleX;
     const imgHeight = rotDims.height * scaleY;
@@ -332,6 +516,8 @@ export function computeFigureLayout(
       proteinLabelY: sy + stripH / 2,
       proteinLabelAnchor,
       mwMarkers,
+      laneAlignment,
+      effectivePpi: (rotDims.width / Math.max(1e-6, imgWidth)) * PT_PER_IN,
     });
 
     cursorY += stripH + (i < visibleStrips.length - 1 ? settings.stripGapPt : 0);
@@ -345,7 +531,7 @@ export function computeFigureLayout(
   for (let i = 0; i < lanes.length; i++) {
     const l = lanes[i];
     if (l.isSpacer || !l.label.trim()) continue;
-    const cx = getLaneCenterX(i, lanes, stripsAreaX, stripW);
+    const cx = canonicalLaneCentersPt[i] ?? getLaneCenterX(i, lanes, stripsAreaX, stripW);
     let anchor: 'start' | 'middle' | 'end' = 'middle';
     if (angleDeg < -1) anchor = 'start';
     else if (angleDeg > 1) anchor = 'end';
@@ -365,7 +551,7 @@ export function computeFigureLayout(
   // Place group brackets
   const placedGroups: PlacedGroupBracket[] = [];
   for (const g of topGroups) {
-    const [x1, x2] = getLaneSpanX(g.startLaneIdx, g.endLaneIdx, lanes, stripsAreaX, stripW);
+    const [x1, x2] = getCanonicalSpanX(g.startLaneIdx, g.endLaneIdx);
     const lineY = pad + topGroupsH - g.tier * groupRowH - 4;
     placedGroups.push({
       id: g.id,
@@ -384,7 +570,7 @@ export function computeFigureLayout(
   }
 
   for (const g of bottomGroups) {
-    const [x1, x2] = getLaneSpanX(g.startLaneIdx, g.endLaneIdx, lanes, stripsAreaX, stripW);
+    const [x1, x2] = getCanonicalSpanX(g.startLaneIdx, g.endLaneIdx);
     const lineY = cursorY + 7 + g.tier * groupRowH;
     placedGroups.push({
       id: g.id,
@@ -440,8 +626,8 @@ export function computeFigureLayout(
   const totalH = cursorY + bottomGroupsH + footerH + pad;
 
   return {
-    widthPt: Math.max(120, Math.ceil(totalW)),
-    heightPt: Math.max(80, Math.ceil(totalH)),
+    widthPt: Math.max(60, Math.ceil(totalW)),
+    heightPt: Math.max(40, Math.ceil(totalH)),
     stripsAreaX,
     stripsAreaY,
     stripsAreaWidth: stripW,
@@ -452,5 +638,7 @@ export function computeFigureLayout(
     placedGroups,
     placedFooter,
     backgroundColor: settings.backgroundColor || '#FFFFFF',
+    canonicalLaneCentersPt,
+    hasLaneAlignment,
   };
 }

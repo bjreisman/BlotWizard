@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
+  Columns3,
   Crop,
   Grid,
   Maximize2,
@@ -14,13 +15,18 @@ import {
   getRotatedDimensions,
   renderCompositePreviewCanvas,
 } from '../lib/imageRenderer';
+import { createEvenLaneMarks, resolveStripLaneMarks } from '../lib/laneDetection';
 import { useProjectStore } from '../store/useProjectStore';
+import type { CropRect, StripLaneMark } from '../types/project';
 
 type DragMode =
   | { kind: 'move'; startX: number; startY: number; origCrop: { x: number; y: number; width: number; height: number } }
   | { kind: 'handle'; handle: string; startX: number; startY: number; origCrop: { x: number; y: number; width: number; height: number } }
   | { kind: 'horizon'; x1: number; y1: number; x2: number; y2: number }
-  | { kind: 'pan'; startX: number; startY: number; origPanX: number; origPanY: number };
+  | { kind: 'pan'; startX: number; startY: number; origPanX: number; origPanY: number }
+  | { kind: 'lane_move'; laneIdx: number; startX: number; origMarks: StripLaneMark[] }
+  | { kind: 'lane_width'; laneIdx: number; side: 'l' | 'r'; startX: number; origMarks: StripLaneMark[]; singleOnly: boolean }
+  | { kind: 'lane_comb'; end: 'first' | 'last'; startX: number; origMarks: StripLaneMark[] };
 
 export const BlotEditorCanvas: React.FC = () => {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -40,6 +46,7 @@ export const BlotEditorCanvas: React.FC = () => {
   const updateStrip = useProjectStore((s) => s.updateStrip);
   const updateStripCrop = useProjectStore((s) => s.updateStripCrop);
   const addMwMarker = useProjectStore((s) => s.addMwMarker);
+  const setStripLaneMarks = useProjectStore((s) => s.setStripLaneMarks);
   const importFiles = useProjectStore((s) => s.importFiles);
   const setActiveTab = useProjectStore((s) => s.setActiveTab);
   const showToast = useProjectStore((s) => s.showToast);
@@ -51,6 +58,54 @@ export const BlotEditorCanvas: React.FC = () => {
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [drag, setDrag] = useState<DragMode | null>(null);
   const [hoverY, setHoverY] = useState<number | null>(null);
+  const [draftCrop, setDraftCrop] = useState<CropRect | null>(null);
+  const [draftMarks, setDraftMarks] = useState<StripLaneMark[] | null>(null);
+
+  const rafIdRef = useRef<number | null>(null);
+  const pendingCropRef = useRef<CropRect | null>(null);
+  const pendingMarksRef = useRef<StripLaneMark[] | null>(null);
+  const capturedPointerIdRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (rafIdRef.current !== null) {
+        cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = null;
+      }
+    };
+  }, []);
+
+  const capturePointer = (pointerId: number) => {
+    try {
+      containerRef.current?.setPointerCapture?.(pointerId);
+      capturedPointerIdRef.current = pointerId;
+    } catch {
+      // ignore if capture unsupported
+    }
+  };
+
+  const releasePointer = () => {
+    const id = capturedPointerIdRef.current;
+    if (id !== null) {
+      try {
+        if (containerRef.current?.hasPointerCapture?.(id)) {
+          containerRef.current.releasePointerCapture(id);
+        }
+      } catch {
+        // ignore
+      }
+      capturedPointerIdRef.current = null;
+    }
+  };
+
+  const scheduleDraftFlush = () => {
+    if (rafIdRef.current !== null) return;
+    rafIdRef.current = requestAnimationFrame(() => {
+      rafIdRef.current = null;
+      if (pendingCropRef.current) setDraftCrop(pendingCropRef.current);
+      if (pendingMarksRef.current) setDraftMarks(pendingMarksRef.current);
+    });
+  };
 
   const rotatedCanvas = useMemo(() => {
     if (!strip || !blot) return null;
@@ -92,6 +147,11 @@ export const BlotEditorCanvas: React.FC = () => {
     const ch = blot.channels[strip.channel] ?? Object.values(blot.channels)[0];
     return getRotatedDimensions(ch.width, ch.height, strip.rotationDeg);
   }, [strip?.channel, strip?.rotationDeg, blot]);
+
+  const resolvedMarks = useMemo(() => {
+    if (!strip) return [];
+    return resolveStripLaneMarks(strip, lanes);
+  }, [strip, lanes]);
 
   const fitToView = () => {
     const el = containerRef.current;
@@ -138,6 +198,7 @@ export const BlotEditorCanvas: React.FC = () => {
   const handlePointerDown = (e: React.PointerEvent) => {
     if (!strip) return;
     if (e.button === 1 || (e.button === 0 && e.altKey)) {
+      capturePointer(e.pointerId);
       setDrag({ kind: 'pan', startX: e.clientX, startY: e.clientY, origPanX: pan.x, origPanY: pan.y });
       return;
     }
@@ -152,12 +213,21 @@ export const BlotEditorCanvas: React.FC = () => {
     }
 
     if (editorTool === 'horizon') {
+      capturePointer(e.pointerId);
       setDrag({ kind: 'horizon', x1: pt.x, y1: pt.y, x2: pt.x, y2: pt.y });
       return;
     }
 
+    if (editorTool === 'lanes') {
+      capturePointer(e.pointerId);
+      setDrag({ kind: 'pan', startX: e.clientX, startY: e.clientY, origPanX: pan.x, origPanY: pan.y });
+      return;
+    }
+
     const c = strip.crop;
+    capturePointer(e.pointerId);
     if (pt.x >= c.x && pt.x <= c.x + c.width && pt.y >= c.y && pt.y <= c.y + c.height) {
+      pendingCropRef.current = { ...c };
       setDrag({ kind: 'move', startX: pt.x, startY: pt.y, origCrop: { ...c } });
     } else {
       setDrag({ kind: 'pan', startX: e.clientX, startY: e.clientY, origPanX: pan.x, origPanY: pan.y });
@@ -167,7 +237,9 @@ export const BlotEditorCanvas: React.FC = () => {
   const handleHandleDown = (handle: string) => (e: React.PointerEvent) => {
     if (!strip) return;
     e.stopPropagation();
+    capturePointer(e.pointerId);
     const pt = clientToImg(e.clientX, e.clientY);
+    pendingCropRef.current = { ...strip.crop };
     setDrag({ kind: 'handle', handle, startX: pt.x, startY: pt.y, origCrop: { ...strip.crop } });
   };
 
@@ -187,14 +259,79 @@ export const BlotEditorCanvas: React.FC = () => {
       return;
     }
 
+    if (drag.kind === 'lane_move') {
+      const dx = pt.x - drag.startX;
+      pendingMarksRef.current = drag.origMarks.map((m, i) =>
+        i === drag.laneIdx
+          ? {
+              ...m,
+              centerXPx: Math.max(2, Math.min(imgDims.width - 2, m.centerXPx + dx)),
+            }
+          : m
+      );
+      scheduleDraftFlush();
+      return;
+    }
+
+    if (drag.kind === 'lane_width') {
+      const dx = pt.x - drag.startX;
+      const deltaW = drag.side === 'r' ? dx * 2 : -dx * 2;
+      const baseW = drag.origMarks[drag.laneIdx]?.widthPx ?? 20;
+      const newW = Math.max(4, Math.min(imgDims.width * 0.8, baseW + deltaW));
+      pendingMarksRef.current = drag.origMarks.map((m, i) =>
+        drag.singleOnly ? (i === drag.laneIdx ? { ...m, widthPx: newW } : m) : { ...m, widthPx: newW }
+      );
+      scheduleDraftFlush();
+      return;
+    }
+
+    if (drag.kind === 'lane_comb') {
+      const orig = drag.origMarks;
+      if (orig.length < 2) return;
+      const firstX = orig[0].centerXPx;
+      const lastX = orig[orig.length - 1].centerXPx;
+      const origSpan = lastX - firstX;
+      if (Math.abs(origSpan) < 1e-3) return;
+      const dx = pt.x - drag.startX;
+      const newFirst =
+        drag.end === 'first'
+          ? Math.max(2, Math.min(lastX - (orig.length - 1) * 4, firstX + dx))
+          : firstX;
+      const newLast =
+        drag.end === 'last'
+          ? Math.min(imgDims.width - 2, Math.max(firstX + (orig.length - 1) * 4, lastX + dx))
+          : lastX;
+      const newSpan = newLast - newFirst;
+      const scale = newSpan / origSpan;
+      pendingMarksRef.current = orig.map((m) => ({
+        ...m,
+        centerXPx: newFirst + (m.centerXPx - firstX) * scale,
+        widthPx: Math.max(4, m.widthPx * scale),
+      }));
+      scheduleDraftFlush();
+      return;
+    }
+
     const dx = pt.x - drag.startX;
     const dy = pt.y - drag.startY;
     const orig = drag.origCrop;
 
     if (drag.kind === 'move') {
-      const x = Math.max(0, Math.min(imgDims.width - orig.width, orig.x + dx));
-      const y = Math.max(0, Math.min(imgDims.height - orig.height, orig.y + dy));
-      updateStripCrop(strip.id, { ...orig, x: Math.round(x), y: Math.round(y) });
+      const nextCrop: CropRect = {
+        ...orig,
+        x: Math.round(Math.max(0, Math.min(imgDims.width - orig.width, orig.x + dx))),
+        y: Math.round(Math.max(0, Math.min(imgDims.height - orig.height, orig.y + dy))),
+      };
+      const prev = pendingCropRef.current ?? draftCrop ?? strip.crop;
+      if (
+        prev.x !== nextCrop.x ||
+        prev.y !== nextCrop.y ||
+        prev.width !== nextCrop.width ||
+        prev.height !== nextCrop.height
+      ) {
+        pendingCropRef.current = nextCrop;
+        scheduleDraftFlush();
+      }
       return;
     }
 
@@ -217,20 +354,41 @@ export const BlotEditorCanvas: React.FC = () => {
       if (h.includes('s')) {
         height = Math.max(10, Math.min(imgDims.height - orig.y, orig.height + dy));
       }
-      updateStripCrop(strip.id, {
+      const nextCrop: CropRect = {
         x: Math.round(x),
         y: Math.round(y),
         width: Math.round(width),
         height: Math.round(height),
-      });
+      };
+      const prev = pendingCropRef.current ?? draftCrop ?? strip.crop;
+      if (
+        prev.x !== nextCrop.x ||
+        prev.y !== nextCrop.y ||
+        prev.width !== nextCrop.width ||
+        prev.height !== nextCrop.height
+      ) {
+        pendingCropRef.current = nextCrop;
+        scheduleDraftFlush();
+      }
     }
   };
 
-  const handlePointerUp = () => {
+  const finishDrag = () => {
+    if (rafIdRef.current !== null) {
+      cancelAnimationFrame(rafIdRef.current);
+      rafIdRef.current = null;
+    }
+    releasePointer();
+
     if (!drag || !strip) {
+      pendingCropRef.current = null;
+      pendingMarksRef.current = null;
+      setDraftCrop(null);
+      setDraftMarks(null);
       setDrag(null);
       return;
     }
+
     if (drag.kind === 'horizon') {
       const dx = drag.x2 - drag.x1;
       const dy = drag.y2 - drag.y1;
@@ -243,7 +401,32 @@ export const BlotEditorCanvas: React.FC = () => {
         setEditorTool('crop');
         showToast(`Leveled blot by ${(-angle).toFixed(1)}°`);
       }
+    } else if (drag.kind === 'move' || drag.kind === 'handle') {
+      const finalCrop = pendingCropRef.current ?? draftCrop;
+      if (
+        finalCrop &&
+        (finalCrop.x !== strip.crop.x ||
+          finalCrop.y !== strip.crop.y ||
+          finalCrop.width !== strip.crop.width ||
+          finalCrop.height !== strip.crop.height)
+      ) {
+        updateStripCrop(strip.id, finalCrop, true);
+      }
+    } else if (
+      drag.kind === 'lane_move' ||
+      drag.kind === 'lane_width' ||
+      drag.kind === 'lane_comb'
+    ) {
+      const finalMarks = pendingMarksRef.current ?? draftMarks;
+      if (finalMarks) {
+        setStripLaneMarks(strip.id, finalMarks, { syncSameBlot: true, recordUndo: true });
+      }
     }
+
+    pendingCropRef.current = null;
+    pendingMarksRef.current = null;
+    setDraftCrop(null);
+    setDraftMarks(null);
     setDrag(null);
   };
 
@@ -270,7 +453,13 @@ export const BlotEditorCanvas: React.FC = () => {
     );
   }
 
-  const c = strip.crop;
+  const c = draftCrop ?? strip.crop;
+  const activeMarks =
+    draftMarks ??
+    (draftCrop && (!strip.laneMarks || strip.laneMarks.length === 0)
+      ? createEvenLaneMarks(draftCrop, lanes)
+      : resolvedMarks);
+  const isCropDragging = drag?.kind === 'move' || drag?.kind === 'handle';
   const cursorClass = editorTool === 'mw' || editorTool === 'horizon' ? 'cursor-crosshair' : 'cursor-default';
 
   return (
@@ -329,6 +518,16 @@ export const BlotEditorCanvas: React.FC = () => {
           >
             <Tag className="w-3 h-3" /> MW ({activeMwKda} kDa)
           </button>
+          <button
+            onClick={() => setEditorTool('lanes')}
+            className={`px-2 py-1 rounded text-[11px] font-medium flex items-center gap-1 border ${
+              editorTool === 'lanes'
+                ? 'bg-[var(--accent-soft)] text-[var(--accent-text)] border-[var(--accent-border)] shadow-xs'
+                : 'text-[var(--fg-muted)] border-transparent hover:text-[var(--fg)] hover:bg-[var(--bg-hover)]'
+            }`}
+          >
+            <Columns3 className="w-3 h-3" /> Lanes
+          </button>
         </div>
 
         <div className="flex items-center gap-2 text-[11px]">
@@ -370,10 +569,10 @@ export const BlotEditorCanvas: React.FC = () => {
         onWheel={handleWheel}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
-        onPointerUp={handlePointerUp}
+        onPointerUp={finishDrag}
+        onPointerCancel={finishDrag}
         onPointerLeave={() => {
           setHoverY(null);
-          if (drag) setDrag(null);
         }}
         onDragOver={(e) => e.preventDefault()}
         onDrop={handleDrop}
@@ -393,7 +592,7 @@ export const BlotEditorCanvas: React.FC = () => {
           <canvas
             ref={canvasRef}
             className="block shadow-xl shadow-black/25 select-none pointer-events-none"
-            style={{ imageRendering: zoom >= 2 ? 'pixelated' : 'auto' }}
+            style={{ imageRendering: zoom >= 2 ? 'pixelated' : 'auto', willChange: 'transform' }}
           />
 
           <svg
@@ -402,12 +601,19 @@ export const BlotEditorCanvas: React.FC = () => {
             viewBox={`0 0 ${imgDims.width} ${imgDims.height}`}
             className="absolute inset-0 overflow-visible"
           >
-            <path
-              fillRule="evenodd"
-              fill="var(--crop-mask)"
-              d={`M0,0 H${imgDims.width} V${imgDims.height} H0 Z M${c.x},${c.y} H${c.x + c.width} V${c.y + c.height} H${c.x} Z`}
-              className="pointer-events-none"
-            />
+            {/* 4 simple non-overlapping mask rects instead of compound evenodd path for fast GPU compositing */}
+            {c.y > 0 && (
+              <rect x={0} y={0} width={imgDims.width} height={Math.max(0, c.y)} fill="var(--crop-mask)" className="pointer-events-none" />
+            )}
+            {c.y + c.height < imgDims.height && (
+              <rect x={0} y={c.y + c.height} width={imgDims.width} height={Math.max(0, imgDims.height - (c.y + c.height))} fill="var(--crop-mask)" className="pointer-events-none" />
+            )}
+            {c.x > 0 && (
+              <rect x={0} y={c.y} width={Math.max(0, c.x)} height={c.height} fill="var(--crop-mask)" className="pointer-events-none" />
+            )}
+            {c.x + c.width < imgDims.width && (
+              <rect x={c.x + c.width} y={c.y} width={Math.max(0, imgDims.width - (c.x + c.width))} height={c.height} fill="var(--crop-mask)" className="pointer-events-none" />
+            )}
             <rect
               x={c.x}
               y={c.y}
@@ -419,25 +625,203 @@ export const BlotEditorCanvas: React.FC = () => {
               className="pointer-events-none"
             />
 
-            {showLaneGuides &&
-              lanes.map((lane, i) => {
-                if (i === 0) return null;
-                const gx = c.x + (i / lanes.length) * c.width;
+            {(showLaneGuides || editorTool === 'lanes') &&
+              activeMarks.map((mark, i) => {
+                const lane = lanes[i];
+                if (!lane) return null;
+                const halfW = mark.widthPx / 2;
+                const isEditing = editorTool === 'lanes';
                 return (
-                  <line
-                    key={lane.id}
-                    x1={gx}
-                    y1={c.y}
-                    x2={gx}
-                    y2={c.y + c.height}
-                    stroke="var(--crop-stroke)"
-                    strokeOpacity={0.45}
-                    strokeWidth={1 / zoom}
-                    strokeDasharray={`${4 / zoom},${3 / zoom}`}
-                    className="pointer-events-none"
-                  />
+                  <g key={lane.id}>
+                    {isEditing && (
+                      <rect
+                        x={mark.centerXPx - halfW}
+                        y={c.y}
+                        width={mark.widthPx}
+                        height={c.height}
+                        fill="var(--crop-stroke)"
+                        fillOpacity={lane.isSpacer ? 0.05 : 0.14}
+                        stroke="var(--crop-stroke)"
+                        strokeOpacity={0.6}
+                        strokeWidth={1 / zoom}
+                        style={{ cursor: 'ew-resize' }}
+                        onPointerDown={(e) => {
+                          e.stopPropagation();
+                          capturePointer(e.pointerId);
+                          const pt = clientToImg(e.clientX, e.clientY);
+                          const copy = structuredClone(activeMarks);
+                          pendingMarksRef.current = copy;
+                          setDrag({
+                            kind: 'lane_move',
+                            laneIdx: i,
+                            startX: pt.x,
+                            origMarks: copy,
+                          });
+                        }}
+                      />
+                    )}
+                    <line
+                      x1={mark.centerXPx}
+                      y1={c.y}
+                      x2={mark.centerXPx}
+                      y2={c.y + c.height}
+                      stroke="var(--crop-stroke)"
+                      strokeOpacity={isEditing ? 0.9 : 0.55}
+                      strokeWidth={(isEditing ? 1.4 : 1) / zoom}
+                      strokeDasharray={`${4 / zoom},${3 / zoom}`}
+                      className="pointer-events-none"
+                    />
+                    {isEditing && (
+                      <>
+                        {/* Left/right width resize edges */}
+                        <line
+                          x1={mark.centerXPx - halfW}
+                          y1={c.y}
+                          x2={mark.centerXPx - halfW}
+                          y2={c.y + c.height}
+                          stroke="transparent"
+                          strokeWidth={7 / zoom}
+                          style={{ cursor: 'col-resize' }}
+                          onPointerDown={(e) => {
+                            e.stopPropagation();
+                            capturePointer(e.pointerId);
+                            const pt = clientToImg(e.clientX, e.clientY);
+                            const copy = structuredClone(activeMarks);
+                            pendingMarksRef.current = copy;
+                            setDrag({
+                              kind: 'lane_width',
+                              laneIdx: i,
+                              side: 'l',
+                              startX: pt.x,
+                              origMarks: copy,
+                              singleOnly: e.altKey,
+                            });
+                          }}
+                        />
+                        <line
+                          x1={mark.centerXPx + halfW}
+                          y1={c.y}
+                          x2={mark.centerXPx + halfW}
+                          y2={c.y + c.height}
+                          stroke="transparent"
+                          strokeWidth={7 / zoom}
+                          style={{ cursor: 'col-resize' }}
+                          onPointerDown={(e) => {
+                            e.stopPropagation();
+                            capturePointer(e.pointerId);
+                            const pt = clientToImg(e.clientX, e.clientY);
+                            const copy = structuredClone(activeMarks);
+                            pendingMarksRef.current = copy;
+                            setDrag({
+                              kind: 'lane_width',
+                              laneIdx: i,
+                              side: 'r',
+                              startX: pt.x,
+                              origMarks: copy,
+                              singleOnly: e.altKey,
+                            });
+                          }}
+                        />
+                        {/* Lane badge */}
+                        <g
+                          style={{ cursor: 'ew-resize' }}
+                          onPointerDown={(e) => {
+                            e.stopPropagation();
+                            capturePointer(e.pointerId);
+                            const pt = clientToImg(e.clientX, e.clientY);
+                            const copy = structuredClone(activeMarks);
+                            pendingMarksRef.current = copy;
+                            setDrag({
+                              kind: 'lane_move',
+                              laneIdx: i,
+                              startX: pt.x,
+                              origMarks: copy,
+                            });
+                          }}
+                        >
+                          <rect
+                            x={mark.centerXPx - 10 / zoom}
+                            y={c.y - 16 / zoom}
+                            width={20 / zoom}
+                            height={14 / zoom}
+                            rx={3 / zoom}
+                            fill={lane.isSpacer ? '#64748b' : 'var(--crop-stroke)'}
+                          />
+                          <text
+                            x={mark.centerXPx}
+                            y={c.y - 6 / zoom}
+                            fontSize={9 / zoom}
+                            fontWeight={700}
+                            fill="#ffffff"
+                            textAnchor="middle"
+                          >
+                            {i + 1}
+                          </text>
+                        </g>
+                      </>
+                    )}
+                    {!isEditing && !isCropDragging && showLaneGuides && (
+                      <text
+                        x={mark.centerXPx}
+                        y={c.y - 4 / zoom}
+                        fontSize={8.5 / zoom}
+                        fontWeight={600}
+                        fill="var(--crop-stroke)"
+                        textAnchor="middle"
+                        className="pointer-events-none"
+                        opacity={0.8}
+                      >
+                        {i + 1}
+                      </text>
+                    )}
+                  </g>
                 );
               })}
+
+            {editorTool === 'lanes' && activeMarks.length >= 2 && (
+              <g>
+                <line
+                  x1={activeMarks[0].centerXPx}
+                  y1={c.y - 24 / zoom}
+                  x2={activeMarks[activeMarks.length - 1].centerXPx}
+                  y2={c.y - 24 / zoom}
+                  stroke="var(--crop-stroke)"
+                  strokeWidth={2 / zoom}
+                  className="pointer-events-none"
+                />
+                {(['first', 'last'] as const).map((end) => {
+                  const mx =
+                    end === 'first'
+                      ? activeMarks[0].centerXPx
+                      : activeMarks[activeMarks.length - 1].centerXPx;
+                  return (
+                    <circle
+                      key={end}
+                      cx={mx}
+                      cy={c.y - 24 / zoom}
+                      r={5.5 / zoom}
+                      fill="var(--bg-card)"
+                      stroke="var(--crop-stroke)"
+                      strokeWidth={2 / zoom}
+                      style={{ cursor: 'ew-resize' }}
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        capturePointer(e.pointerId);
+                        const pt = clientToImg(e.clientX, e.clientY);
+                        const copy = structuredClone(activeMarks);
+                        pendingMarksRef.current = copy;
+                        setDrag({
+                          kind: 'lane_comb',
+                          end,
+                          startX: pt.x,
+                          origMarks: copy,
+                        });
+                      }}
+                    />
+                  );
+                })}
+              </g>
+            )}
 
             {strip.mwMarkers.map((m) => (
               <g key={m.id} className="pointer-events-none">
@@ -517,6 +901,7 @@ export const BlotEditorCanvas: React.FC = () => {
             {editorTool === 'crop' && 'Drag crop box or handles · Alt+Drag / scroll to pan & zoom'}
             {editorTool === 'horizon' && 'Drag along a tilted band to auto-level rotation'}
             {editorTool === 'mw' && `Click the ${activeMwKda} kDa ladder band`}
+            {editorTool === 'lanes' && 'Drag lane columns to move · Edges resize width (Alt=single) · Top comb bar scales all'}
           </span>
           <span className="opacity-35">|</span>
           <span className="tabular-nums font-medium text-[var(--accent-text)]">{c.width}×{c.height} px</span>

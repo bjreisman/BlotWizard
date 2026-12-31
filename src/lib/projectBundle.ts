@@ -20,6 +20,7 @@ interface SerializedProject {
   groups: ProjectData['groups'];
   figureSettings: ProjectData['figureSettings'];
   metadata: ProjectData['metadata'];
+  quantification?: ProjectData['quantification'];
 }
 
 function isTiffHeader(bytes: Uint8Array): boolean {
@@ -73,6 +74,7 @@ export async function exportProjectBundle(project: ProjectData): Promise<Uint8Ar
     groups: project.groups,
     figureSettings: project.figureSettings,
     metadata: project.metadata,
+    quantification: project.quantification,
   };
 
   zip.file('project.json', JSON.stringify(serialized, null, 2));
@@ -179,5 +181,6 @@ export async function importProjectBundle(bytes: Uint8Array): Promise<ProjectDat
     groups: serialized.groups,
     figureSettings: serialized.figureSettings,
     metadata: serialized.metadata,
+    quantification: serialized.quantification,
   };
 }

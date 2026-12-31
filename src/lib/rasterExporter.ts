@@ -1,9 +1,7 @@
-import type { ProjectData } from '../types/project';
+import { type ProjectData, getFigureFontCssStack } from '../types/project';
 import { computeFigureLayout } from './figureLayout';
 import { renderStripFullBlotCanvas } from './imageRenderer';
 import { encodeTiffFromRgba } from './tiffEncoder';
-
-const FONT_STACK = '"Liberation Sans", "Helvetica Neue", Arial, Helvetica, sans-serif';
 
 /**
  * Render the exact figure layout onto a high-DPI HTMLCanvasElement (300 or 600 DPI).
@@ -18,6 +16,7 @@ export function renderFigureToHighDpiCanvas(project: ProjectData, dpi = 300): HT
   );
   const scale = dpi / 72;
   const s = project.figureSettings;
+  const FONT_STACK = getFigureFontCssStack(s.fontFamily);
 
   const canvas = document.createElement('canvas');
   canvas.width = Math.max(1, Math.round(layout.widthPt * scale));

@@ -11,7 +11,7 @@ interface Props {
   title?: string;
 }
 
-export const HistogramControl: React.FC<Props> = ({
+const HistogramControlInner: React.FC<Props> = ({
   channel,
   levels,
   onChange,
@@ -163,3 +163,17 @@ export const HistogramControl: React.FC<Props> = ({
     </div>
   );
 };
+
+export const HistogramControl = React.memo(
+  HistogramControlInner,
+  (prev, next) =>
+    prev.channel.sha256 === next.channel.sha256 &&
+    prev.levels.min === next.levels.min &&
+    prev.levels.max === next.levels.max &&
+    prev.levels.gamma === next.levels.gamma &&
+    prev.levels.invert === next.levels.invert &&
+    prev.levels.colormap === next.levels.colormap &&
+    prev.height === next.height &&
+    prev.accent === next.accent &&
+    prev.title === next.title
+);

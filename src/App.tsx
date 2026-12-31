@@ -7,6 +7,7 @@ import { ExportModal } from './components/ExportModal';
 import { FigureComposer } from './components/FigureComposer';
 import { ImportSetupView } from './components/ImportSetupView';
 import { NotebookAndExportView } from './components/NotebookAndExportView';
+import { QuantificationView } from './components/QuantificationView';
 import { StripInspector } from './components/StripInspector';
 import { TopBar } from './components/TopBar';
 import { useProjectStore } from './store/useProjectStore';
@@ -96,6 +97,7 @@ export const App: React.FC = () => {
           </>
         )}
         {activeTab === 'figure' && <FigureComposer />}
+        {activeTab === 'quantify' && <QuantificationView />}
         {activeTab === 'export' && <NotebookAndExportView />}
       </div>
 

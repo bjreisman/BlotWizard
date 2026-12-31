@@ -2,6 +2,72 @@ export type ChannelColormap = 'grayscale' | 'red' | 'green' | 'cyan' | 'magenta'
 export type ReferenceColor = 'red' | 'cyan' | 'magenta' | 'green';
 export type StripDisplayMode = 'single' | 'dual';
 export type DualColorScheme = 'red-green' | 'magenta-green' | 'cyan-magenta';
+export type DisplayUnit = 'mm' | 'in' | 'pt';
+export type FigureFontFamily =
+  | 'liberation-sans'
+  | 'arial'
+  | 'helvetica'
+  | 'calibri'
+  | 'times'
+  | 'georgia'
+  | 'courier';
+
+export interface FigureFontOption {
+  id: FigureFontFamily;
+  label: string;
+  cssStack: string;
+  category: 'sans' | 'serif' | 'mono';
+}
+
+export const FIGURE_FONT_OPTIONS: FigureFontOption[] = [
+  {
+    id: 'liberation-sans',
+    label: 'Liberation Sans (Default)',
+    cssStack: '"Liberation Sans", "Helvetica Neue", Arial, Helvetica, sans-serif',
+    category: 'sans',
+  },
+  {
+    id: 'arial',
+    label: 'Arial',
+    cssStack: 'Arial, "Liberation Sans", Helvetica, sans-serif',
+    category: 'sans',
+  },
+  {
+    id: 'helvetica',
+    label: 'Helvetica Neue',
+    cssStack: '"Helvetica Neue", Helvetica, "Liberation Sans", Arial, sans-serif',
+    category: 'sans',
+  },
+  {
+    id: 'calibri',
+    label: 'Calibri',
+    cssStack: 'Calibri, "Segoe UI", "Liberation Sans", Arial, sans-serif',
+    category: 'sans',
+  },
+  {
+    id: 'times',
+    label: 'Times New Roman',
+    cssStack: '"Times New Roman", Times, Georgia, serif',
+    category: 'serif',
+  },
+  {
+    id: 'georgia',
+    label: 'Georgia',
+    cssStack: 'Georgia, "Times New Roman", Times, serif',
+    category: 'serif',
+  },
+  {
+    id: 'courier',
+    label: 'Courier New',
+    cssStack: '"Courier New", Courier, monospace',
+    category: 'mono',
+  },
+];
+
+export function getFigureFontCssStack(family?: FigureFontFamily): string {
+  const hit = FIGURE_FONT_OPTIONS.find((f) => f.id === family);
+  return hit?.cssStack ?? FIGURE_FONT_OPTIONS[0].cssStack;
+}
 
 export interface DefaultLevels {
   min: number;
@@ -87,6 +153,100 @@ export interface MwMarker {
   sourceChannel?: string;
 }
 
+export interface StripLaneMark {
+  laneId: string;
+  centerXPx: number;
+  widthPx: number;
+}
+
+export type BackgroundMethod =
+  | 'local_median'
+  | 'local_average'
+  | 'lane_profile'
+  | 'user_roi'
+  | 'none';
+export type BorderSides = 'top_bottom' | 'all' | 'left_right';
+export type NormalizationMode = 'none' | 'loading_control';
+export type ReferenceBaselineMode = 'control_lane' | 'max_lane' | 'mean_all';
+
+export interface BandRoiOverride {
+  yPx: number;
+  heightPx: number;
+  xPx?: number;
+  widthPx?: number;
+}
+
+export interface QuantBandSpec {
+  id: string;
+  baseTargetKey: string; // `${stripId}::${channelKey}`
+  name: string;
+}
+
+export interface StripQuantSettings {
+  enabled: boolean;
+  bandYPx: number;
+  bandHeightPx: number;
+  laneOverrides: Record<string, BandRoiOverride>;
+  userBgRoi?: CropRect;
+  invertSignal?: boolean;
+  customLabel?: string;
+}
+
+export interface QuantificationSettings {
+  backgroundMethod: BackgroundMethod;
+  borderSides: BorderSides;
+  borderWidthPx: number;
+  normalizationMode: NormalizationMode;
+  loadingControlTargetKey: string | null;
+  referenceMode: ReferenceBaselineMode;
+  referenceLaneIds: string[];
+  lockBandRowY: boolean;
+  showBackgroundOverlay: boolean;
+  perTarget: Record<string, StripQuantSettings>;
+  extraBands?: QuantBandSpec[];
+}
+
+export function makeQuantTargetKey(stripId: string, channelKey: string): string {
+  return `${stripId}::${channelKey}`;
+}
+
+export function makeQuantBandTargetKey(
+  stripId: string,
+  channelKey: string,
+  bandId?: string
+): string {
+  return bandId ? `${stripId}::${channelKey}::${bandId}` : `${stripId}::${channelKey}`;
+}
+
+export function parseQuantTargetKey(targetKey: string): {
+  stripId: string;
+  channelKey: string;
+  bandId?: string;
+} {
+  const parts = targetKey.split('::');
+  return {
+    stripId: parts[0] ?? '',
+    channelKey: parts[1] ?? '',
+    bandId: parts[2] || undefined,
+  };
+}
+
+export function createDefaultQuantificationSettings(): QuantificationSettings {
+  return {
+    backgroundMethod: 'local_median',
+    borderSides: 'top_bottom',
+    borderWidthPx: 3,
+    normalizationMode: 'loading_control',
+    loadingControlTargetKey: null,
+    referenceMode: 'control_lane',
+    referenceLaneIds: [],
+    lockBandRowY: true,
+    showBackgroundOverlay: true,
+    perTarget: {},
+    extraBands: [],
+  };
+}
+
 export interface AntibodyRecord {
   target: string;
   primaryVendor: string;
@@ -121,6 +281,8 @@ export interface BlotStrip {
   flipV: boolean;
   crop: CropRect;
   mwMarkers: MwMarker[];
+  laneMarks?: StripLaneMark[];
+  syncLanesAcrossBlot?: boolean;
   visibleInFigure: boolean;
   customHeightPt?: number;
   xOffsetPt: number;
@@ -166,6 +328,9 @@ export interface FigureSettings {
   showMwHeaderKda: boolean;
   mwTickLengthPt: number;
   showStripBorders: boolean;
+  alignStripsToLanes?: boolean;
+  displayUnit?: DisplayUnit;
+  fontFamily?: FigureFontFamily;
   paddingPt: number;
   footerText: string;
   footerAlign: 'left' | 'center';
@@ -204,6 +369,7 @@ export interface ProjectData {
   groups: GroupBracket[];
   figureSettings: FigureSettings;
   metadata: ExperimentMetadata;
+  quantification?: QuantificationSettings;
 }
 
 export const LADDER_PRESETS: Record<string, { name: string; kDas: number[]; note: string }> = {
@@ -288,6 +454,9 @@ export function createDefaultFigureSettings(): FigureSettings {
     showMwHeaderKda: false,
     mwTickLengthPt: 3.5,
     showStripBorders: true,
+    alignStripsToLanes: true,
+    displayUnit: 'mm',
+    fontFamily: 'liberation-sans',
     paddingPt: 18,
     footerText: '',
     footerAlign: 'left',

@@ -1,5 +1,6 @@
 import React, { useRef } from 'react';
 import {
+  BarChart3,
   Check,
   Download,
   Folder,
@@ -16,6 +17,7 @@ import {
 } from 'lucide-react';
 import { revealPathInFinder } from '../lib/workspaceFs';
 import { useProjectStore, type WorkspaceTab } from '../store/useProjectStore';
+import { BlotWizardLogo } from './BlotWizardLogo';
 
 export const TopBar: React.FC = () => {
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -28,8 +30,8 @@ export const TopBar: React.FC = () => {
   const importViaNativeOrFallback = useProjectStore((s) => s.importViaNativeOrFallback);
   const importFiles = useProjectStore((s) => s.importFiles);
   const loadBundle = useProjectStore((s) => s.loadBundle);
-  const blots = useProjectStore((s) => s.blots);
-  const strips = useProjectStore((s) => s.strips);
+  const blotCount = useProjectStore((s) => s.blots.length);
+  const stripCount = useProjectStore((s) => s.strips.length);
   const workspaceDirPath = useProjectStore((s) => s.workspaceDirPath);
   const localFsAvailable = useProjectStore((s) => s.localFsAvailable);
   const chooseWorkspaceFolder = useProjectStore((s) => s.chooseWorkspaceFolder);
@@ -57,15 +59,15 @@ export const TopBar: React.FC = () => {
       num: 1,
       label: 'Import',
       icon: <Upload className="w-3 h-3" />,
-      done: blots.length > 0,
+      done: blotCount > 0,
     },
     {
       id: 'blots',
       num: 2,
       label: 'Process Strips',
       icon: <Layers className="w-3 h-3" />,
-      done: strips.length > 0,
-      badge: strips.length || undefined,
+      done: stripCount > 0,
+      badge: stripCount || undefined,
     },
     {
       id: 'figure',
@@ -87,56 +89,68 @@ export const TopBar: React.FC = () => {
     <header className="h-12 shrink-0 bg-[var(--bg-panel)] border-b border-[var(--border)] px-3 flex items-center justify-between gap-2 select-none shadow-[0_1px_2px_rgba(0,0,0,0.04)]">
       {/* Left: Branding */}
       <div className="flex items-center gap-2 min-w-0">
-        <div className="w-7 h-7 rounded bg-gradient-to-br from-rose-500 via-amber-400 to-emerald-500 flex items-center justify-center shadow-sm">
-          <svg viewBox="0 0 24 24" className="w-4 h-4 text-[#0D0F12]" fill="currentColor">
-            <rect x="3" y="5" width="18" height="2.6" rx="0.8" />
-            <rect x="3" y="10.7" width="14" height="2.6" rx="0.8" />
-            <rect x="3" y="16.4" width="18" height="2.6" rx="0.8" opacity="0.7" />
-          </svg>
-        </div>
+        <BlotWizardLogo size={30} variant="mark" theme={theme} className="shrink-0" />
         <div className="leading-tight">
           <div className="text-[13px] font-semibold tracking-tight text-[var(--fg)]">BlotWizard</div>
           <div className="text-[10px] text-[var(--fg-muted)]">Western Blot Builder</div>
         </div>
       </div>
 
-      {/* Center: 4-Step Guided Stepper */}
-      <nav className="flex items-center bg-[var(--bg-panel-bar)] border border-[var(--border)] rounded-lg p-0.5 gap-0.5">
-        {steps.map((step, i) => {
-          const active = activeTab === step.id;
-          return (
-            <React.Fragment key={step.id}>
-              <button
-                onClick={() => setActiveTab(step.id)}
-                className={`px-2.5 py-1 rounded-md text-xs font-medium flex items-center gap-1.5 transition-colors ${
-                  active
-                    ? 'bg-[var(--bg-card)] text-[var(--fg)] border border-[var(--border-strong)] shadow-xs'
-                    : 'text-[var(--fg-muted)] hover:text-[var(--fg)] hover:bg-[var(--bg-hover)] border border-transparent'
-                }`}
-              >
-                <span
-                  className={`w-4 h-4 rounded-full text-[10px] font-bold flex items-center justify-center ${
+      {/* Center: 4-Step Guided Stepper + Optional Quantify */}
+      <div className="flex items-center gap-1.5">
+        <nav className="flex items-center bg-[var(--bg-panel-bar)] border border-[var(--border)] rounded-lg p-0.5 gap-0.5">
+          {steps.map((step, i) => {
+            const active = activeTab === step.id;
+            return (
+              <React.Fragment key={step.id}>
+                <button
+                  onClick={() => setActiveTab(step.id)}
+                  className={`px-2.5 py-1 rounded-md text-xs font-medium flex items-center gap-1.5 transition-colors ${
                     active
-                      ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
-                      : step.done
-                        ? 'bg-[var(--success-bg)] text-[var(--success-fg)] border border-[var(--success-border)]'
-                        : 'bg-[var(--bg-surface)] text-[var(--fg-muted)]'
+                      ? 'bg-[var(--bg-card)] text-[var(--fg)] border border-[var(--border-strong)] shadow-xs'
+                      : 'text-[var(--fg-muted)] hover:text-[var(--fg)] hover:bg-[var(--bg-hover)] border border-transparent'
                   }`}
                 >
-                  {step.done && !active ? <Check className="w-2.5 h-2.5" /> : step.num}
-                </span>
-                <span>{step.label}</span>
-                {step.badge !== undefined && (
-                  <span className="text-[10px] px-1 rounded bg-[var(--accent-soft)] text-[var(--accent-text)] tabular-nums">
-                    {step.badge}
+                  <span
+                    className={`w-4 h-4 rounded-full text-[10px] font-bold flex items-center justify-center ${
+                      active
+                        ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                        : step.done
+                          ? 'bg-[var(--success-bg)] text-[var(--success-fg)] border border-[var(--success-border)]'
+                          : 'bg-[var(--bg-surface)] text-[var(--fg-muted)]'
+                    }`}
+                  >
+                    {step.done && !active ? <Check className="w-2.5 h-2.5" /> : step.num}
                   </span>
-                )}
-              </button>
-              {i < steps.length - 1 && <span className="text-[var(--fg-muted)] opacity-50 text-[10px] px-0.5">›</span>}
-            </React.Fragment>
-          );
-        })}
-      </nav>
+                  <span>{step.label}</span>
+                  {step.badge !== undefined && (
+                    <span className="text-[10px] px-1 rounded bg-[var(--accent-soft)] text-[var(--accent-text)] tabular-nums">
+                      {step.badge}
+                    </span>
+                  )}
+                </button>
+                {i < steps.length - 1 && <span className="text-[var(--fg-muted)] opacity-50 text-[10px] px-0.5">›</span>}
+              </React.Fragment>
+            );
+          })}
+        </nav>
+
+        <button
+          onClick={() => setActiveTab('quantify')}
+          title="Optional densitometry & loading-control quantification"
+          className={`px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 border transition-colors ${
+            activeTab === 'quantify'
+              ? 'bg-[var(--bg-card)] text-[var(--accent-text)] border-[var(--accent-border)] shadow-xs'
+              : 'bg-[var(--bg-panel-bar)] text-[var(--fg-secondary)] hover:text-[var(--fg)] hover:bg-[var(--bg-hover)] border-[var(--border)]'
+          }`}
+        >
+          <BarChart3 className="w-3.5 h-3.5 text-[var(--accent-text)]" />
+          <span>Quantify</span>
+          <span className="text-[9px] uppercase tracking-wider px-1 rounded bg-[var(--bg-surface)] text-[var(--fg-muted)]">
+            Opt
+          </span>
+        </button>
+      </div>
 
       {/* Right: Theme Slider + Workspace Folder + Actions */}
       <div className="flex items-center gap-1.5">
@@ -248,7 +262,7 @@ export const TopBar: React.FC = () => {
 
         <button
           onClick={() => setExportModalOpen(true)}
-          disabled={strips.length === 0}
+          disabled={stripCount === 0}
           className="px-2.5 py-1.5 rounded text-xs font-semibold text-[var(--accent-fg)] bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-40 flex items-center gap-1.5"
         >
           <Download className="w-3.5 h-3.5" />

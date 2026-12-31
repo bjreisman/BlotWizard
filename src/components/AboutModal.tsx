@@ -1,10 +1,12 @@
 import React, { useEffect } from 'react';
 import { Sparkles, User, X } from 'lucide-react';
 import { useProjectStore } from '../store/useProjectStore';
+import { BlotWizardLogo } from './BlotWizardLogo';
 
 export const AboutModal: React.FC = () => {
   const open = useProjectStore((s) => s.aboutModalOpen);
   const setOpen = useProjectStore((s) => s.setAboutModalOpen);
+  const theme = useProjectStore((s) => s.theme);
 
   useEffect(() => {
     if (!open) return;
@@ -32,13 +34,7 @@ export const AboutModal: React.FC = () => {
         {/* Brand Header */}
         <div className="px-5 py-4 border-b border-[var(--border)] bg-[var(--bg-panel)] flex items-start justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-lg bg-gradient-to-br from-rose-500 via-amber-400 to-emerald-500 flex items-center justify-center shadow-sm shrink-0">
-              <svg viewBox="0 0 24 24" className="w-5 h-5 text-[#0D0F12]" fill="currentColor">
-                <rect x="3" y="5" width="18" height="2.6" rx="0.8" />
-                <rect x="3" y="10.7" width="14" height="2.6" rx="0.8" />
-                <rect x="3" y="16.4" width="18" height="2.6" rx="0.8" opacity="0.7" />
-              </svg>
-            </div>
+            <BlotWizardLogo size={44} variant="squircle" theme={theme} className="shrink-0 drop-shadow-xs" />
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <h2 id="about-blotwizard-title" className="text-base font-semibold tracking-tight text-[var(--fg)]">

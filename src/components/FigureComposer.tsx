@@ -1,9 +1,11 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowDown,
   ArrowLeft,
   ArrowRight,
   ArrowUp,
+  CheckCircle2,
   Eye,
   EyeOff,
   FileSpreadsheet,
@@ -12,9 +14,20 @@ import {
   Plus,
   Trash2,
 } from 'lucide-react';
-import { computeFigureLayout } from '../lib/figureLayout';
+import {
+  computeFigureLayout,
+  formatDimInUnit,
+  ptToUnit,
+  unitToPt,
+} from '../lib/figureLayout';
 import { renderStripFullBlotCanvas } from '../lib/imageRenderer';
 import { useProjectStore } from '../store/useProjectStore';
+import {
+  type DisplayUnit,
+  FIGURE_FONT_OPTIONS,
+  type FigureFontFamily,
+  getFigureFontCssStack,
+} from '../types/project';
 
 const LANE_COLORS = ['#000000', '#dc2626', '#2563eb', '#059669', '#7c3aed'];
 
@@ -29,9 +42,12 @@ export const FigureComposer: React.FC = () => {
   const showClipOverflow = useProjectStore((s) => s.showClipOverflow);
   const setShowClipOverflow = useProjectStore((s) => s.setShowClipOverflow);
   const setActiveTab = useProjectStore((s) => s.setActiveTab);
+  const setSelectedStripId = useProjectStore((s) => s.setSelectedStripId);
+  const setEditorTool = useProjectStore((s) => s.setEditorTool);
 
   const updateStrip = useProjectStore((s) => s.updateStrip);
   const moveStrip = useProjectStore((s) => s.moveStrip);
+  const setLaneCount = useProjectStore((s) => s.setLaneCount);
   const setLanesFromText = useProjectStore((s) => s.setLanesFromText);
   const importExcelFile = useProjectStore((s) => s.importExcelFile);
   const updateLane = useProjectStore((s) => s.updateLane);
@@ -45,6 +61,7 @@ export const FigureComposer: React.FC = () => {
   const [zoom, setZoom] = useState(1.25);
   const [leftTab, setLeftTab] = useState<'strips' | 'lanes' | 'groups'>('lanes');
   const [pasteBox, setPasteBox] = useState('');
+  const [showAlignGuides, setShowAlignGuides] = useState(false);
 
   const layout = useMemo(
     () => computeFigureLayout(blots, strips, lanes, groups, settings),
@@ -59,6 +76,34 @@ export const FigureComposer: React.FC = () => {
     }
     return map;
   }, [layout.placedStrips]);
+
+  const unit: DisplayUnit = settings.displayUnit ?? 'mm';
+  const unitDecimals = unit === 'in' ? 2 : unit === 'mm' ? 1 : 0;
+  const unitInputStep = unit === 'in' ? 0.05 : unit === 'mm' ? 0.5 : 1;
+
+  const minEffectivePpi = layout.placedStrips.reduce(
+    (m, ps) => Math.min(m, ps.effectivePpi),
+    Infinity
+  );
+  const hasStrips = layout.placedStrips.length > 0 && Number.isFinite(minEffectivePpi);
+  const allAt300Ppi = hasStrips && minEffectivePpi >= 299.5;
+  const snapTo300PpiWidthPt = hasStrips
+    ? Math.max(20, Math.min(600, Math.round(settings.stripWidthPt * (minEffectivePpi / 300) * 10) / 10))
+    : settings.stripWidthPt;
+
+  const alignedCount = layout.placedStrips.filter((ps) => ps.laneAlignment?.aligned).length;
+  const maxResidualPt = layout.placedStrips.reduce(
+    (m, ps) => Math.max(m, ps.laneAlignment?.maxResidualPt ?? 0),
+    0
+  );
+  const distinctAlignedBlots = new Set(
+    layout.placedStrips.filter((ps) => ps.laneAlignment?.aligned).map((ps) => ps.strip.blotId)
+  ).size;
+  const jumpToMarkLanes = (stripId: string) => {
+    setSelectedStripId(stripId);
+    setEditorTool('lanes');
+    setActiveTab('blots');
+  };
 
   return (
     <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
@@ -114,28 +159,128 @@ export const FigureComposer: React.FC = () => {
           <div className="flex-1 overflow-y-auto p-3 space-y-3">
             {leftTab === 'strips' && (
               <div className="space-y-2">
-                {strips.map((s, idx) => (
-                  <div key={s.id} className="bg-[var(--bg-card)] border border-[var(--border)] rounded-lg p-2 space-y-1.5">
-                    <div className="flex items-center gap-1.5">
-                      <input type="text" value={s.name} onChange={(e) => updateStrip(s.id, { name: e.target.value })} className="flex-1 bg-[var(--bg-input)] border border-[var(--border)] rounded px-2 py-1 text-xs text-[var(--fg)]" />
-                      <button onClick={() => moveStrip(s.id, -1)} disabled={idx === 0} className="p-1 text-[var(--fg-muted)] hover:text-[var(--fg)] disabled:opacity-25"><ArrowUp className="w-3 h-3" /></button>
-                      <button onClick={() => moveStrip(s.id, 1)} disabled={idx === strips.length - 1} className="p-1 text-[var(--fg-muted)] hover:text-[var(--fg)] disabled:opacity-25"><ArrowDown className="w-3 h-3" /></button>
-                      <button onClick={() => updateStrip(s.id, { visibleInFigure: !s.visibleInFigure })} className="p-1 text-[var(--fg-muted)] hover:text-[var(--fg)]">
-                        {s.visibleInFigure ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3 opacity-45" />}
-                      </button>
+                {strips.map((s, idx) => {
+                  const ps = layout.placedStrips.find((p) => p.strip.id === s.id);
+                  const al = ps?.laneAlignment;
+                  return (
+                    <div key={s.id} className="bg-[var(--bg-card)] border border-[var(--border)] rounded-lg p-2 space-y-1.5">
+                      <div className="flex items-center gap-1.5">
+                        <input type="text" value={s.name} onChange={(e) => updateStrip(s.id, { name: e.target.value })} className="flex-1 bg-[var(--bg-input)] border border-[var(--border)] rounded px-2 py-1 text-xs text-[var(--fg)]" />
+                        <button onClick={() => moveStrip(s.id, -1)} disabled={idx === 0} className="p-1 text-[var(--fg-muted)] hover:text-[var(--fg)] disabled:opacity-25"><ArrowUp className="w-3 h-3" /></button>
+                        <button onClick={() => moveStrip(s.id, 1)} disabled={idx === strips.length - 1} className="p-1 text-[var(--fg-muted)] hover:text-[var(--fg)] disabled:opacity-25"><ArrowDown className="w-3 h-3" /></button>
+                        <button onClick={() => updateStrip(s.id, { visibleInFigure: !s.visibleInFigure })} className="p-1 text-[var(--fg-muted)] hover:text-[var(--fg)]">
+                          {s.visibleInFigure ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3 opacity-45" />}
+                        </button>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 text-[10px]">
+                        {al?.aligned ? (
+                          <span className="px-1.5 py-0.5 rounded bg-[var(--success-bg)] text-[var(--success-fg)] border border-[var(--success-border)] font-medium">
+                            {al.isReference ? 'Lane Ref' : `Aligned (${al.maxResidualPt.toFixed(1)} pt)`}
+                          </span>
+                        ) : (
+                          <button
+                            onClick={() => jumpToMarkLanes(s.id)}
+                            className="px-1.5 py-0.5 rounded bg-[var(--bg-surface)] hover:bg-[var(--accent-soft)] text-[var(--fg-muted)] hover:text-[var(--accent-text)] border border-[var(--border)]"
+                          >
+                            Unmarked → Mark Lanes
+                          </button>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2 text-[10px] text-[var(--fg-muted)]">
+                        <span className="w-14">X offset</span>
+                        <input type="range" className="bwz-slider flex-1" min={-20} max={20} step={0.5} value={s.xOffsetPt} onChange={(e) => updateStrip(s.id, { xOffsetPt: Number.parseFloat(e.target.value) })} />
+                        <span className="w-12 text-right tabular-nums">{formatDimInUnit(s.xOffsetPt, unit)} {unit}</span>
+                      </div>
                     </div>
-                    <div className="flex items-center gap-2 text-[10px] text-[var(--fg-muted)]">
-                      <span className="w-14">X offset</span>
-                      <input type="range" className="bwz-slider flex-1" min={-20} max={20} step={0.5} value={s.xOffsetPt} onChange={(e) => updateStrip(s.id, { xOffsetPt: Number.parseFloat(e.target.value) })} />
-                      <span className="w-8 text-right tabular-nums">{s.xOffsetPt}pt</span>
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
 
             {leftTab === 'lanes' && (
               <div className="space-y-3">
+                {/* Cross-Gel Lane Alignment Box */}
+                <div className="bg-[var(--bg-card)] border border-[var(--border)] rounded-lg p-2.5 space-y-2 text-[11px]">
+                  <label className="flex items-center justify-between gap-2 cursor-pointer">
+                    <span className="font-medium text-[var(--fg)]">Align strips by marked lanes</span>
+                    <input
+                      type="checkbox"
+                      checked={settings.alignStripsToLanes !== false}
+                      onChange={(e) => updateFigureSettings({ alignStripsToLanes: e.target.checked })}
+                      className="accent-[var(--accent)]"
+                    />
+                  </label>
+                  {settings.alignStripsToLanes !== false && layout.placedStrips.length > 0 && (
+                    <>
+                      <div
+                        className={`text-[10px] px-2 py-1 rounded border ${
+                          alignedCount > 0
+                            ? 'bg-[var(--success-bg)] text-[var(--success-fg)] border-[var(--success-border)]'
+                            : 'bg-[var(--bg-surface)] text-[var(--fg-muted)] border-[var(--border)]'
+                        }`}
+                      >
+                        {alignedCount > 0
+                          ? `Aligned ${alignedCount}/${layout.placedStrips.length} strip${layout.placedStrips.length === 1 ? '' : 's'} across ${distinctAlignedBlots} gel${distinctAlignedBlots === 1 ? '' : 's'} · max Δ ${maxResidualPt.toFixed(1)} pt`
+                          : 'No strips have marked lanes yet — using even spacing'}
+                      </div>
+                      <div className="space-y-1">
+                        {layout.placedStrips.map((ps) => {
+                          const al = ps.laneAlignment;
+                          return (
+                            <div key={ps.strip.id} className="flex items-center justify-between gap-1 text-[10px]">
+                              <span className="truncate text-[var(--fg-secondary)]">{ps.strip.name}</span>
+                              {al?.aligned ? (
+                                <span className="px-1.5 py-0.5 rounded bg-[var(--success-bg)] text-[var(--success-fg)] shrink-0 font-medium">
+                                  {al.isReference ? 'Ref' : 'Aligned'}
+                                </span>
+                              ) : (
+                                <button
+                                  onClick={() => jumpToMarkLanes(ps.strip.id)}
+                                  className="px-1.5 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent-text)] hover:opacity-85 shrink-0 font-medium"
+                                >
+                                  Mark Lanes
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </>
+                  )}
+                </div>
+
+                {/* Lane Count Stepper */}
+                <div className="flex items-center justify-between gap-2 bg-[var(--bg-card)] border border-[var(--border)] rounded-lg px-2.5 py-1.5 text-[11px]">
+                  <span className="font-medium text-[var(--fg-secondary)]">Number of Lanes</span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      onClick={() => setLaneCount(lanes.length - 1)}
+                      disabled={lanes.length <= 1}
+                      className="w-6 h-5 rounded bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-[var(--fg)] font-semibold disabled:opacity-35"
+                    >
+                      −
+                    </button>
+                    <input
+                      type="number"
+                      min={1}
+                      max={40}
+                      value={lanes.length}
+                      onChange={(e) => {
+                        const v = Number.parseInt(e.target.value, 10);
+                        if (Number.isFinite(v) && v >= 1 && v <= 40) setLaneCount(v);
+                      }}
+                      className="w-11 h-5 bg-[var(--bg-input)] border border-[var(--border)] rounded px-1 text-center font-semibold text-[var(--fg)] tabular-nums"
+                    />
+                    <button
+                      onClick={() => setLaneCount(lanes.length + 1)}
+                      disabled={lanes.length >= 40}
+                      className="w-6 h-5 rounded bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-[var(--fg)] font-semibold disabled:opacity-35"
+                    >
+                      +
+                    </button>
+                  </div>
+                </div>
+
                 <input ref={excelInputRef} type="file" accept=".xlsx,.csv" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) void importExcelFile(f); e.target.value = ''; }} />
                 <button
                   onClick={() => excelInputRef.current?.click()}
@@ -226,12 +371,25 @@ export const FigureComposer: React.FC = () => {
           <div className="h-9 shrink-0 bg-[var(--bg-panel-bar)] border-b border-[var(--border)] px-3 flex items-center justify-between text-xs">
             <div className="flex items-center gap-3">
               <span className="text-[var(--fg-muted)]">
-                Artboard: <strong className="text-[var(--fg)] tabular-nums">{layout.widthPt} × {layout.heightPt} pt</strong>
-                <span className="opacity-70 ml-1.5">({(layout.widthPt / 72).toFixed(2)} × {(layout.heightPt / 72).toFixed(2)} in)</span>
+                Artboard:{' '}
+                <strong className="text-[var(--fg)] tabular-nums">
+                  {formatDimInUnit(layout.widthPt, unit)} × {formatDimInUnit(layout.heightPt, unit)} {unit}
+                </strong>
+                <span className="opacity-70 ml-1.5 tabular-nums">
+                  (
+                  {unit === 'mm'
+                    ? `${formatDimInUnit(layout.widthPt, 'in')} × ${formatDimInUnit(layout.heightPt, 'in')} in`
+                    : `${formatDimInUnit(layout.widthPt, 'mm')} × ${formatDimInUnit(layout.heightPt, 'mm')} mm`}
+                  )
+                </span>
               </span>
               <label className="flex items-center gap-1.5 text-[11px] text-[var(--fg-secondary)] cursor-pointer">
                 <input type="checkbox" checked={showClipOverflow} onChange={(e) => setShowClipOverflow(e.target.checked)} className="accent-[var(--accent)]" />
                 <span>Show Clipping Overflow</span>
+              </label>
+              <label className="flex items-center gap-1.5 text-[11px] text-[var(--fg-secondary)] cursor-pointer">
+                <input type="checkbox" checked={showAlignGuides} onChange={(e) => setShowAlignGuides(e.target.checked)} className="accent-[var(--accent)]" />
+                <span>Lane Guides</span>
               </label>
             </div>
             <div className="flex items-center gap-1">
@@ -257,7 +415,7 @@ export const FigureComposer: React.FC = () => {
                 height={layout.heightPt * zoom}
                 viewBox={`0 0 ${layout.widthPt} ${layout.heightPt}`}
                 style={{
-                  fontFamily: '"Liberation Sans", "Helvetica Neue", Arial, sans-serif',
+                  fontFamily: getFigureFontCssStack(settings.fontFamily),
                   overflow: showClipOverflow ? 'visible' : 'hidden',
                 }}
               >
@@ -299,6 +457,23 @@ export const FigureComposer: React.FC = () => {
                   );
                 })}
 
+                {showAlignGuides &&
+                  layout.placedStrips.length > 0 &&
+                  layout.canonicalLaneCentersPt.map((cx, i) => (
+                    <line
+                      key={`guide-${i}`}
+                      x1={cx}
+                      y1={layout.stripsAreaY - 4}
+                      x2={cx}
+                      y2={layout.stripsAreaY + layout.stripsAreaHeight + 4}
+                      stroke="#1d6fd8"
+                      strokeOpacity={0.65}
+                      strokeWidth={0.75}
+                      strokeDasharray="3,2"
+                      className="pointer-events-none"
+                    />
+                  ))}
+
                 {layout.mwHeader && (
                   <text x={layout.mwHeader.x} y={layout.mwHeader.y} fontSize={settings.mwLabelSizePt} fill="#000000" textAnchor={layout.mwHeader.anchor}>
                     {layout.mwHeader.text}
@@ -333,23 +508,188 @@ export const FigureComposer: React.FC = () => {
         {/* Right Panel */}
         <aside className="w-72 shrink-0 bg-[var(--bg-panel)] border-l border-[var(--border)] overflow-y-auto p-3 space-y-4 text-xs">
           <section className="space-y-2.5">
-            <h3 className="text-[10px] font-semibold uppercase tracking-wider text-[var(--fg-muted)]">④ Strip Geometry</h3>
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-[10px] font-semibold uppercase tracking-wider text-[var(--fg-muted)]">
+                ④ Strip Geometry
+              </h3>
+              <div className="flex items-center bg-[var(--bg-panel-bar)] border border-[var(--border)] rounded p-0.5 text-[10px]">
+                {(['mm', 'in', 'pt'] as const).map((u) => (
+                  <button
+                    key={u}
+                    onClick={() => updateFigureSettings({ displayUnit: u })}
+                    className={`px-1.5 py-0.5 rounded font-medium transition-colors ${
+                      unit === u
+                        ? 'bg-[var(--bg-card)] text-[var(--accent-text)] shadow-xs'
+                        : 'text-[var(--fg-muted)] hover:text-[var(--fg)]'
+                    }`}
+                  >
+                    {u}
+                  </button>
+                ))}
+              </div>
+            </div>
+
             {[
-              { label: 'Strip Width', key: 'stripWidthPt' as const, min: 80, max: 600, step: 5, unit: 'pt' },
-              { label: 'Strip Gap', key: 'stripGapPt' as const, min: 0, max: 30, step: 1, unit: 'pt' },
-              { label: 'Border Width', key: 'borderWidthPt' as const, min: 0, max: 3, step: 0.25, unit: 'pt' },
-              { label: 'Padding', key: 'paddingPt' as const, min: 6, max: 48, step: 2, unit: 'pt' },
+              { label: 'Strip Width', key: 'stripWidthPt' as const, min: 20, max: 600, step: 1 },
+              { label: 'Strip Gap', key: 'stripGapPt' as const, min: 0, max: 30, step: 0.5 },
+              { label: 'Padding', key: 'paddingPt' as const, min: 6, max: 48, step: 1 },
             ].map((ctrl) => (
-              <div key={ctrl.key} className="flex items-center gap-2 text-[11px]">
-                <span className="w-20 text-[var(--fg-muted)]">{ctrl.label}</span>
-                <input type="range" className="bwz-slider flex-1" min={ctrl.min} max={ctrl.max} step={ctrl.step} value={settings[ctrl.key]} onChange={(e) => updateFigureSettings({ [ctrl.key]: Number.parseFloat(e.target.value) })} />
-                <span className="w-10 text-right tabular-nums text-[var(--fg)]">{settings[ctrl.key]}{ctrl.unit}</span>
+              <div key={ctrl.key} className="flex items-center gap-1.5 text-[11px]">
+                <span className="w-[68px] text-[var(--fg-muted)] shrink-0">{ctrl.label}</span>
+                <input
+                  type="range"
+                  className="bwz-slider flex-1 min-w-0"
+                  min={ctrl.min}
+                  max={ctrl.max}
+                  step={ctrl.step}
+                  value={Math.max(ctrl.min, Math.min(ctrl.max, settings[ctrl.key]))}
+                  onChange={(e) =>
+                    updateFigureSettings({ [ctrl.key]: Number.parseFloat(e.target.value) })
+                  }
+                />
+                <input
+                  type="number"
+                  step={unitInputStep}
+                  value={Number(ptToUnit(settings[ctrl.key], unit).toFixed(unitDecimals))}
+                  onChange={(e) => {
+                    const v = Number.parseFloat(e.target.value);
+                    if (Number.isFinite(v)) {
+                      const pt = Math.max(ctrl.min, Math.min(ctrl.max, unitToPt(v, unit)));
+                      updateFigureSettings({ [ctrl.key]: Math.round(pt * 100) / 100 });
+                    }
+                  }}
+                  className="w-14 bg-[var(--bg-input)] border border-[var(--border)] rounded px-1 py-0.5 text-right tabular-nums text-[var(--fg)] text-[10.5px]"
+                />
+                <span className="w-5 text-[10px] text-[var(--fg-muted)] shrink-0">{unit}</span>
               </div>
             ))}
+
+            {/* Border width stays in points (journal standard for strokes) */}
+            <div className="flex items-center gap-1.5 text-[11px]">
+              <span className="w-[68px] text-[var(--fg-muted)] shrink-0">Border</span>
+              <input
+                type="range"
+                className="bwz-slider flex-1 min-w-0"
+                min={0}
+                max={3}
+                step={0.25}
+                value={settings.borderWidthPt}
+                onChange={(e) =>
+                  updateFigureSettings({ borderWidthPt: Number.parseFloat(e.target.value) })
+                }
+              />
+              <input
+                type="number"
+                step={0.25}
+                min={0}
+                max={6}
+                value={settings.borderWidthPt}
+                onChange={(e) => {
+                  const v = Number.parseFloat(e.target.value);
+                  if (Number.isFinite(v) && v >= 0) {
+                    updateFigureSettings({ borderWidthPt: Math.min(6, v) });
+                  }
+                }}
+                className="w-14 bg-[var(--bg-input)] border border-[var(--border)] rounded px-1 py-0.5 text-right tabular-nums text-[var(--fg)] text-[10.5px]"
+              />
+              <span className="w-5 text-[10px] text-[var(--fg-muted)] shrink-0">pt</span>
+            </div>
+
+            {/* Live Effective Print Resolution (300 PPI) Indicator */}
+            {hasStrips && (
+              <div
+                className={`rounded-lg border p-2 space-y-1.5 text-[10.5px] ${
+                  allAt300Ppi
+                    ? 'bg-[var(--success-bg)] border-[var(--success-border)] text-[var(--success-fg)]'
+                    : 'bg-[var(--warn-bg)] border-[var(--warn-border)] text-[var(--warn-fg)]'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-1 font-medium">
+                  <span className="flex items-center gap-1">
+                    {allAt300Ppi ? (
+                      <CheckCircle2 className="w-3 h-3 shrink-0" />
+                    ) : (
+                      <AlertTriangle className="w-3 h-3 shrink-0" />
+                    )}
+                    Effective Print PPI
+                  </span>
+                  <span className="tabular-nums font-bold">
+                    {Math.round(minEffectivePpi)} PPI{!allAt300Ppi ? ' (<300)' : ''}
+                  </span>
+                </div>
+                {layout.placedStrips.length > 1 && (
+                  <div className="space-y-0.5 text-[9.5px] opacity-90 max-h-20 overflow-y-auto">
+                    {layout.placedStrips.map((ps) => (
+                      <div key={ps.strip.id} className="flex items-center justify-between gap-1">
+                        <span className="truncate">{ps.strip.name}</span>
+                        <span className="tabular-nums shrink-0">{Math.round(ps.effectivePpi)} PPI</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {!allAt300Ppi && (
+                  <button
+                    onClick={() => updateFigureSettings({ stripWidthPt: snapTo300PpiWidthPt })}
+                    className="w-full py-1 px-2 rounded bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--warn-border)] text-[var(--fg)] text-[10px] font-medium tabular-nums"
+                  >
+                    Snap to 300 PPI ({formatDimInUnit(snapTo300PpiWidthPt, unit)} {unit})
+                  </button>
+                )}
+              </div>
+            )}
           </section>
 
           <section className="space-y-2.5 pt-3 border-t border-[var(--border)]">
             <h3 className="text-[10px] font-semibold uppercase tracking-wider text-[var(--fg-muted)]">Typography</h3>
+
+            {/* Font Family Picker */}
+            <label className="space-y-1 block">
+              <span className="text-[11px] text-[var(--fg-muted)]">Font Family</span>
+              <select
+                value={settings.fontFamily ?? 'liberation-sans'}
+                onChange={(e) =>
+                  updateFigureSettings({ fontFamily: e.target.value as FigureFontFamily })
+                }
+                style={{ fontFamily: getFigureFontCssStack(settings.fontFamily) }}
+                className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded px-2 py-1 text-[11px] text-[var(--fg)]"
+              >
+                {FIGURE_FONT_OPTIONS.map((f) => (
+                  <option key={f.id} value={f.id} style={{ fontFamily: f.cssStack }}>
+                    {f.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            {/* Quick Journal Size Presets */}
+            <div className="space-y-1">
+              <span className="text-[11px] text-[var(--fg-muted)]">Size Preset</span>
+              <div className="grid grid-cols-4 gap-1">
+                {[
+                  { label: '6pt', p: 6.5, mw: 5.5, lane: 5.5, grp: 6, foot: 6 },
+                  { label: '8pt', p: 8.5, mw: 7.5, lane: 7.5, grp: 8, foot: 7.5 },
+                  { label: '10pt', p: 11, mw: 9.5, lane: 9.5, grp: 10, foot: 10 },
+                  { label: '12pt', p: 13.5, mw: 11.5, lane: 11.5, grp: 12, foot: 11.5 },
+                ].map((preset) => (
+                  <button
+                    key={preset.label}
+                    onClick={() =>
+                      updateFigureSettings({
+                        proteinLabelSizePt: preset.p,
+                        mwLabelSizePt: preset.mw,
+                        laneLabelSizePt: preset.lane,
+                        groupLabelSizePt: preset.grp,
+                        fontSizePt: preset.foot,
+                      })
+                    }
+                    className="py-1 rounded text-[10.5px] border bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border-[var(--border)] text-[var(--fg-secondary)]"
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
             <div className="space-y-1">
               <span className="text-[11px] text-[var(--fg-muted)]">Lane Label Angle</span>
               <div className="grid grid-cols-4 gap-1">
@@ -362,15 +702,40 @@ export const FigureComposer: React.FC = () => {
             </div>
 
             {[
-              { label: 'Protein Size', key: 'proteinLabelSizePt' as const },
-              { label: 'MW Size', key: 'mwLabelSizePt' as const },
-              { label: 'Lane Size', key: 'laneLabelSizePt' as const },
-              { label: 'Group Size', key: 'groupLabelSizePt' as const },
+              { label: 'Protein', key: 'proteinLabelSizePt' as const },
+              { label: 'MW', key: 'mwLabelSizePt' as const },
+              { label: 'Lane', key: 'laneLabelSizePt' as const },
+              { label: 'Group', key: 'groupLabelSizePt' as const },
+              { label: 'Footer', key: 'fontSizePt' as const },
             ].map((ctrl) => (
-              <div key={ctrl.key} className="flex items-center gap-2 text-[11px]">
-                <span className="w-20 text-[var(--fg-muted)]">{ctrl.label}</span>
-                <input type="range" className="bwz-slider flex-1" min={6} max={18} step={0.5} value={settings[ctrl.key]} onChange={(e) => updateFigureSettings({ [ctrl.key]: Number.parseFloat(e.target.value) })} />
-                <span className="w-10 text-right tabular-nums text-[var(--fg)]">{settings[ctrl.key]}pt</span>
+              <div key={ctrl.key} className="flex items-center gap-1.5 text-[11px]">
+                <span className="w-[54px] text-[var(--fg-muted)] shrink-0">{ctrl.label}</span>
+                <input
+                  type="range"
+                  className="bwz-slider flex-1 min-w-0"
+                  min={4}
+                  max={24}
+                  step={0.5}
+                  value={Math.max(4, Math.min(24, settings[ctrl.key]))}
+                  onChange={(e) =>
+                    updateFigureSettings({ [ctrl.key]: Number.parseFloat(e.target.value) })
+                  }
+                />
+                <input
+                  type="number"
+                  min={3}
+                  max={36}
+                  step={0.5}
+                  value={settings[ctrl.key]}
+                  onChange={(e) => {
+                    const v = Number.parseFloat(e.target.value);
+                    if (Number.isFinite(v) && v >= 3 && v <= 36) {
+                      updateFigureSettings({ [ctrl.key]: v });
+                    }
+                  }}
+                  className="w-12 bg-[var(--bg-input)] border border-[var(--border)] rounded px-1 py-0.5 text-right tabular-nums text-[var(--fg)] text-[10.5px]"
+                />
+                <span className="w-4 text-[10px] text-[var(--fg-muted)] shrink-0">pt</span>
               </div>
             ))}
 

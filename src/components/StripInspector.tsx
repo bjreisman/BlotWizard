@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  Columns3,
   Copy,
   Eye,
   EyeOff,
@@ -10,6 +11,7 @@ import {
   RotateCcw,
   RotateCw,
   Ruler,
+  Sparkles,
   Trash2,
 } from 'lucide-react';
 import {
@@ -21,6 +23,7 @@ import {
   isStripLinear,
 } from '../types/project';
 import { computeAutoLevels } from '../lib/imageRenderer';
+import { resolveStripLaneMarks } from '../lib/laneDetection';
 import { useProjectStore } from '../store/useProjectStore';
 import { HistogramControl } from './HistogramControl';
 
@@ -44,6 +47,12 @@ export const StripInspector: React.FC = () => {
   const duplicateStrip = useProjectStore((s) => s.duplicateStrip);
   const updateMwMarker = useProjectStore((s) => s.updateMwMarker);
   const removeMwMarker = useProjectStore((s) => s.removeMwMarker);
+  const lanes = useProjectStore((s) => s.lanes);
+  const setLaneCount = useProjectStore((s) => s.setLaneCount);
+  const setStripLaneMarks = useProjectStore((s) => s.setStripLaneMarks);
+  const autoDetectStripLanes = useProjectStore((s) => s.autoDetectStripLanes);
+  const distributeStripLanesEvenly = useProjectStore((s) => s.distributeStripLanesEvenly);
+  const copyStripLanesToSameBlot = useProjectStore((s) => s.copyStripLanesToSameBlot);
 
   const [customKda, setCustomKda] = useState('50');
   const [abChannelTab, setAbChannelTab] = useState<'primary' | 'secondary'>('primary');
@@ -63,6 +72,13 @@ export const StripInspector: React.FC = () => {
 
   const allChannels = Object.keys(blot.channels).sort();
   const hasDual = allChannels.length >= 2 && Boolean(strip.dualChannels);
+  const sameBlotStripCount = strips.filter((s) => s.blotId === strip.blotId).length;
+  const resolvedLanes = resolveStripLaneMarks(strip, lanes);
+  const isLaneMarked = Boolean(strip.laneMarks && strip.laneMarks.length > 0);
+  const avgLaneWidthPx =
+    resolvedLanes.length > 0
+      ? resolvedLanes.reduce((acc, m) => acc + m.widthPx, 0) / resolvedLanes.length
+      : Math.round(strip.crop.width / Math.max(1, lanes.length) * 0.72);
   const ch = blot.channels[strip.channel] ?? Object.values(blot.channels)[0];
   const otherChannels = allChannels.filter((k) => k !== strip.channel);
   const refCh = strip.referenceChannel ? blot.channels[strip.referenceChannel] : undefined;
@@ -392,6 +408,140 @@ export const StripInspector: React.FC = () => {
             )}
           </div>
         )}
+
+        {/* Lane Marking & Alignment */}
+        <div className="bg-[var(--bg-card)] border border-[var(--border)] rounded-lg p-2 space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-[10.5px] font-medium text-[var(--fg-secondary)] flex items-center gap-1">
+              <Columns3 className="w-3 h-3 text-[var(--accent-text)]" />
+              Lane Marks
+            </span>
+            <span
+              className={`text-[9.5px] px-1.5 py-0.5 rounded font-medium ${
+                isLaneMarked
+                  ? 'bg-[var(--success-bg)] text-[var(--success-fg)] border border-[var(--success-border)]'
+                  : 'bg-[var(--bg-surface)] text-[var(--fg-muted)]'
+              }`}
+            >
+              {isLaneMarked ? `Marked (${strip.laneMarks!.length})` : 'Auto-grid'}
+            </span>
+          </div>
+
+          {/* Lane Count Stepper */}
+          <div className="flex items-center justify-between gap-2 text-[10.5px]">
+            <span className="text-[var(--fg-muted)]">Lane Count</span>
+            <div className="flex items-center gap-1">
+              <button
+                onClick={() => setLaneCount(lanes.length - 1)}
+                disabled={lanes.length <= 1}
+                className="w-6 h-5 rounded bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-[var(--fg)] font-semibold disabled:opacity-35"
+                title="Remove last lane"
+              >
+                −
+              </button>
+              <input
+                type="number"
+                min={1}
+                max={40}
+                value={lanes.length}
+                onChange={(e) => {
+                  const v = Number.parseInt(e.target.value, 10);
+                  if (Number.isFinite(v) && v >= 1 && v <= 40) setLaneCount(v);
+                }}
+                className="w-11 h-5 bg-[var(--bg-input)] border border-[var(--border)] rounded px-1 text-center text-[10.5px] font-semibold text-[var(--fg)] tabular-nums"
+              />
+              <button
+                onClick={() => setLaneCount(lanes.length + 1)}
+                disabled={lanes.length >= 40}
+                className="w-6 h-5 rounded bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-[var(--fg)] font-semibold disabled:opacity-35"
+                title="Add lane"
+              >
+                +
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-1">
+            <button
+              onClick={() => setEditorTool(editorTool === 'lanes' ? 'crop' : 'lanes')}
+              className={`py-1 rounded border text-[10px] font-medium ${
+                editorTool === 'lanes'
+                  ? 'bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--accent-text)]'
+                  : 'bg-[var(--bg-surface)] border-[var(--border)] text-[var(--fg)] hover:bg-[var(--bg-hover)]'
+              }`}
+            >
+              {editorTool === 'lanes' ? 'Done Editing' : 'Edit Lanes'}
+            </button>
+            <button
+              onClick={() => autoDetectStripLanes(strip.id, { detectCount: true })}
+              className="py-1 rounded bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-[10px] text-[var(--fg)] flex items-center justify-center gap-0.5"
+              title="Infer number of lanes and positions from raw band signal"
+            >
+              <Sparkles className="w-2.5 h-2.5 text-[var(--accent-text)]" />
+              Auto Count
+            </button>
+            <button
+              onClick={() => autoDetectStripLanes(strip.id)}
+              className="py-1 rounded bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-[10px] text-[var(--fg)] flex items-center justify-center gap-0.5"
+              title={`Fit ${lanes.length} lanes onto raw signal (best when some lanes are blank/KO)`}
+            >
+              Auto Fit ({lanes.length})
+            </button>
+            <button
+              onClick={() => distributeStripLanesEvenly(strip.id)}
+              className="py-1 rounded bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-[10px] text-[var(--fg-secondary)]"
+            >
+              Even Grid
+            </button>
+          </div>
+
+          <div className="flex items-center gap-2 text-[10px]">
+            <span className="w-12 text-[var(--fg-muted)]">Width</span>
+            <input
+              type="range"
+              className="bwz-slider flex-1"
+              min={4}
+              max={Math.max(20, Math.round((strip.crop.width / Math.max(1, lanes.length)) * 1.1))}
+              step={0.5}
+              value={Math.min(
+                Math.max(4, avgLaneWidthPx),
+                Math.max(20, Math.round((strip.crop.width / Math.max(1, lanes.length)) * 1.1))
+              )}
+              onChange={(e) => {
+                const w = Number.parseFloat(e.target.value);
+                setStripLaneMarks(
+                  strip.id,
+                  resolvedLanes.map((m) => ({ ...m, widthPx: w })),
+                  { syncSameBlot: true, recordUndo: false }
+                );
+              }}
+            />
+            <span className="w-10 text-right tabular-nums text-[var(--fg)]">
+              {avgLaneWidthPx.toFixed(0)}px
+            </span>
+          </div>
+
+          {sameBlotStripCount >= 2 && (
+            <div className="space-y-1.5 pt-1 border-t border-[var(--border)]">
+              <label className="flex items-center justify-between text-[10px] text-[var(--fg-secondary)] cursor-pointer">
+                <span>Sync lanes across same scan</span>
+                <input
+                  type="checkbox"
+                  checked={strip.syncLanesAcrossBlot !== false}
+                  onChange={(e) => updateStrip(strip.id, { syncLanesAcrossBlot: e.target.checked })}
+                  className="accent-[var(--accent)]"
+                />
+              </label>
+              <button
+                onClick={() => copyStripLanesToSameBlot(strip.id)}
+                className="w-full py-1 rounded bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-[10px] text-[var(--fg-secondary)] flex items-center justify-center gap-1"
+              >
+                <Copy className="w-2.5 h-2.5" />
+                Copy lanes to same scan ({sameBlotStripCount - 1} other)
+              </button>
+            </div>
+          )}
+        </div>
 
         <div className="space-y-1.5 pt-1">
           <div className="flex items-center justify-between">
