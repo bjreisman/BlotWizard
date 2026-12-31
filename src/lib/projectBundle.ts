@@ -1,0 +1,183 @@
+import JSZip from 'jszip';
+import type { BlotAsset, ProjectData, RawChannelBuffer } from '../types/project';
+import { sha256Hex } from './sha256';
+import { computeChannelStats, decodeTiff } from './tiffDecoder';
+
+interface SerializedChannelMeta extends Omit<RawChannelBuffer, 'data' | 'rawBytes'> {
+  rawPath: string;
+  isPngOrJpg?: boolean;
+}
+
+interface SerializedBlotMeta extends Omit<BlotAsset, 'channels'> {
+  channels: Record<string, SerializedChannelMeta>;
+}
+
+interface SerializedProject {
+  schemaVersion: 1;
+  blots: SerializedBlotMeta[];
+  strips: ProjectData['strips'];
+  lanes: ProjectData['lanes'];
+  groups: ProjectData['groups'];
+  figureSettings: ProjectData['figureSettings'];
+  metadata: ProjectData['metadata'];
+}
+
+function isTiffHeader(bytes: Uint8Array): boolean {
+  if (bytes.length < 4) return false;
+  return (
+    (bytes[0] === 0x49 && bytes[1] === 0x49 && bytes[2] === 42 && bytes[3] === 0) ||
+    (bytes[0] === 0x4d && bytes[1] === 0x4d && bytes[2] === 0 && bytes[3] === 42)
+  );
+}
+
+/**
+ * Save complete WBStudio project (raw unmodified source bytes + all strips, layout, and lab notes)
+ * as a portable .wbs.zip archive.
+ */
+export async function exportProjectBundle(project: ProjectData): Promise<Uint8Array> {
+  const zip = new JSZip();
+  const serializedBlots: SerializedBlotMeta[] = [];
+
+  for (const blot of project.blots) {
+    const chMap: Record<string, SerializedChannelMeta> = {};
+    for (const [chName, ch] of Object.entries(blot.channels)) {
+      const ext = isTiffHeader(ch.rawBytes) ? 'tif' : 'bin';
+      const rawPath = `raw/${blot.id}_${chName}.${ext}`;
+      zip.file(rawPath, ch.rawBytes);
+      const { data: _d, rawBytes: _r, ...meta } = ch;
+      void _d;
+      void _r;
+      chMap[chName] = {
+        ...meta,
+        rawPath,
+        isPngOrJpg: !isTiffHeader(ch.rawBytes),
+      };
+    }
+    serializedBlots.push({
+      id: blot.id,
+      name: blot.name,
+      sourceFileName: blot.sourceFileName,
+      isPreview: blot.isPreview,
+      width: blot.width,
+      height: blot.height,
+      acquisition: blot.acquisition,
+      channels: chMap,
+    });
+  }
+
+  const serialized: SerializedProject = {
+    schemaVersion: 1,
+    blots: serializedBlots,
+    strips: project.strips,
+    lanes: project.lanes,
+    groups: project.groups,
+    figureSettings: project.figureSettings,
+    metadata: project.metadata,
+  };
+
+  zip.file('project.json', JSON.stringify(serialized, null, 2));
+  return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE', compressionOptions: { level: 6 } });
+}
+
+async function decodeRasterFallback(bytes: Uint8Array): Promise<{ width: number; height: number; data: Float32Array }> {
+  const blob = new Blob([bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer]);
+  const url = URL.createObjectURL(blob);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Failed to decode embedded raster image'));
+      el.src = url;
+    });
+    const canvas = document.createElement('canvas');
+    canvas.width = img.naturalWidth;
+    canvas.height = img.naturalHeight;
+    const ctx = canvas.getContext('2d')!;
+    ctx.drawImage(img, 0, 0);
+    const idata = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    const data = new Float32Array(canvas.width * canvas.height);
+    for (let i = 0; i < data.length; i++) {
+      const o = i * 4;
+      data[i] = 0.2126 * idata.data[o] + 0.7152 * idata.data[o + 1] + 0.0722 * idata.data[o + 2];
+    }
+    return { width: canvas.width, height: canvas.height, data };
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+/**
+ * Restore a complete WBStudio project from a .wbs.zip archive.
+ */
+export async function importProjectBundle(bytes: Uint8Array): Promise<ProjectData> {
+  const zip = await JSZip.loadAsync(bytes);
+  const jsonFile = zip.file('project.json');
+  if (!jsonFile) {
+    throw new Error('Invalid WBStudio bundle: missing project.json');
+  }
+  const serialized = JSON.parse(await jsonFile.async('string')) as SerializedProject;
+  if (serialized.schemaVersion !== 1) {
+    throw new Error(`Unsupported project schema version: ${serialized.schemaVersion}`);
+  }
+
+  const blots: BlotAsset[] = [];
+  for (const sb of serialized.blots) {
+    const channels: Record<string, RawChannelBuffer> = {};
+    for (const [chName, sc] of Object.entries(sb.channels)) {
+      const rawEntry = zip.file(sc.rawPath);
+      if (!rawEntry) {
+        throw new Error(`Missing raw channel file in bundle: ${sc.rawPath}`);
+      }
+      const rawBytes = await rawEntry.async('uint8array');
+      const { rawPath: _rp, isPngOrJpg, ...restMeta } = sc;
+      void _rp;
+
+      if (isTiffHeader(rawBytes)) {
+        const decoded = decodeTiff(rawBytes);
+        channels[chName] = {
+          ...restMeta,
+          width: decoded.width,
+          height: decoded.height,
+          data: decoded.data,
+          rawBytes,
+          sha256: restMeta.sha256 || (await sha256Hex(rawBytes)),
+        };
+      } else if (isPngOrJpg || typeof Image !== 'undefined') {
+        const decoded = await decodeRasterFallback(rawBytes);
+        const stats = computeChannelStats(decoded.data);
+        channels[chName] = {
+          ...restMeta,
+          width: decoded.width,
+          height: decoded.height,
+          data: decoded.data,
+          ...stats,
+          rawBytes,
+          sha256: restMeta.sha256 || (await sha256Hex(rawBytes)),
+        };
+      } else {
+        throw new Error(`Cannot decode embedded non-TIFF image in headless context: ${sc.rawPath}`);
+      }
+    }
+
+    blots.push({
+      id: sb.id,
+      name: sb.name,
+      sourceFileName: sb.sourceFileName,
+      isPreview: sb.isPreview,
+      width: sb.width,
+      height: sb.height,
+      acquisition: sb.acquisition,
+      channels,
+    });
+  }
+
+  return {
+    schemaVersion: 1,
+    blots,
+    strips: serialized.strips,
+    lanes: serialized.lanes,
+    groups: serialized.groups,
+    figureSettings: serialized.figureSettings,
+    metadata: serialized.metadata,
+  };
+}
