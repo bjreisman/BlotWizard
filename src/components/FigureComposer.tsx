@@ -13,6 +13,7 @@ import {
   Maximize2,
   Minus,
   Plus,
+  Save,
   Table2,
   Trash2,
 } from 'lucide-react';
@@ -111,6 +112,7 @@ export const FigureComposer: React.FC = () => {
   const removeGroupBracket = useProjectStore((s) => s.removeGroupBracket);
   const clearAnnotationTable = useProjectStore((s) => s.clearAnnotationTable);
   const updateFigureSettings = useProjectStore((s) => s.updateFigureSettings);
+  const saveCurrentFigureAsDefault = useProjectStore((s) => s.saveCurrentFigureAsDefault);
   const showToast = useProjectStore((s) => s.showToast);
 
   const [zoom, setZoom] = useState(1.25);
@@ -1389,7 +1391,20 @@ export const FigureComposer: React.FC = () => {
           </section>
 
           <section className="space-y-2.5 pt-3 border-t border-[var(--border)]">
-            <h3 className="text-[10px] font-semibold uppercase tracking-wider text-[var(--fg-muted)]">Typography</h3>
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-[10px] font-semibold uppercase tracking-wider text-[var(--fg-muted)]">
+                Typography &amp; Style
+              </h3>
+              <button
+                type="button"
+                onClick={saveCurrentFigureAsDefault}
+                title="Save current font, font sizes, strip border, units, DPI, and label layout as default for future sessions"
+                className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-[var(--fg-secondary)] hover:text-[var(--fg)] flex items-center gap-1"
+              >
+                <Save className="w-2.5 h-2.5 text-[var(--accent-text)]" />
+                <span>Save as Default</span>
+              </button>
+            </div>
 
             {/* Font Family Picker */}
             <label className="space-y-1 block">
@@ -1453,6 +1468,16 @@ export const FigureComposer: React.FC = () => {
             )}
 
             <label className="flex items-center justify-between text-[11px] text-[var(--fg-secondary)] cursor-pointer">
+              <span title="Draw a rectangular border outline around each cropped blot strip">Show strip borders</span>
+              <input
+                type="checkbox"
+                checked={settings.showStripBorders}
+                onChange={(e) => updateFigureSettings({ showStripBorders: e.target.checked })}
+                className="accent-[var(--accent)]"
+              />
+            </label>
+
+            <label className="flex items-center justify-between text-[11px] text-[var(--fg-secondary)] cursor-pointer">
               <span title="Append 'kDa' next to each molecular weight marker (e.g. 50 kDa)">Show "kDa" on MW labels</span>
               <input type="checkbox" checked={settings.showMwHeaderKda} onChange={(e) => updateFigureSettings({ showMwHeaderKda: e.target.checked })} className="accent-[var(--accent)]" />
             </label>
@@ -1500,7 +1525,10 @@ export const FigureComposer: React.FC = () => {
                   <span className="w-4 text-[10px] text-[var(--fg-muted)] shrink-0">{unit}</span>
                 </div>
 
-                <div className="flex items-center gap-1.5 text-[11px]">
+                <div
+                  className={`flex items-center gap-1.5 text-[11px] ${!settings.showStripBorders ? 'opacity-50' : ''}`}
+                  title={!settings.showStripBorders ? 'Enable "Show strip borders" above to display strip outlines' : undefined}
+                >
                   <span className="w-[54px] text-[var(--fg-muted)] shrink-0">Border</span>
                   <input
                     type="range"
@@ -1508,6 +1536,7 @@ export const FigureComposer: React.FC = () => {
                     min={0}
                     max={3}
                     step={0.25}
+                    disabled={!settings.showStripBorders}
                     value={settings.borderWidthPt}
                     onChange={(e) =>
                       updateFigureSettings({ borderWidthPt: Number.parseFloat(e.target.value) })
@@ -1518,6 +1547,7 @@ export const FigureComposer: React.FC = () => {
                     step={0.25}
                     min={0}
                     max={6}
+                    disabled={!settings.showStripBorders}
                     value={settings.borderWidthPt}
                     onChange={(e) => {
                       const v = Number.parseFloat(e.target.value);
@@ -1525,7 +1555,7 @@ export const FigureComposer: React.FC = () => {
                         updateFigureSettings({ borderWidthPt: Math.min(6, v) });
                       }
                     }}
-                    className="w-12 bg-[var(--bg-input)] border border-[var(--border)] rounded px-1 py-0.5 text-right tabular-nums text-[var(--fg)] text-[10.5px]"
+                    className="w-12 bg-[var(--bg-input)] border border-[var(--border)] rounded px-1 py-0.5 text-right tabular-nums text-[var(--fg)] text-[10.5px] disabled:cursor-not-allowed"
                   />
                   <span className="w-4 text-[10px] text-[var(--fg-muted)] shrink-0">pt</span>
                 </div>

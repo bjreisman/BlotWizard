@@ -11,6 +11,7 @@ import { ImportSetupView } from './components/ImportSetupView';
 import { MobileLandingView } from './components/MobileLandingView';
 import { NotebookAndExportView } from './components/NotebookAndExportView';
 import { OverwriteConfirmModal } from './components/OverwriteConfirmModal';
+import { PreferencesModal } from './components/PreferencesModal';
 import { QuantificationView } from './components/QuantificationView';
 import { StripInspector } from './components/StripInspector';
 import { TopBar } from './components/TopBar';
@@ -121,6 +122,7 @@ export const App: React.FC = () => {
       <LabelCollisionReviewModal />
       <OverwriteConfirmModal />
       <AboutModal />
+      <PreferencesModal />
 
       {toastMessage && (
         <div className="fixed bottom-4 right-4 z-50 bg-[var(--bg-card)] border border-[var(--accent-border)] text-[var(--fg)] text-xs px-3.5 py-2 rounded-lg shadow-xl">
