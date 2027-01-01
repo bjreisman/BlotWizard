@@ -79,6 +79,45 @@ export function getShareableBlotWizardUrl(currentHref?: string): string {
   }
 }
 
+export async function copyTextToClipboard(text: string): Promise<boolean> {
+  if (
+    typeof navigator !== 'undefined' &&
+    navigator.clipboard &&
+    typeof navigator.clipboard.writeText === 'function'
+  ) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fall through to legacy execCommand fallback
+    }
+  }
+
+  if (typeof document === 'undefined' || !document.body) {
+    return false;
+  }
+
+  const textarea = document.createElement('textarea');
+  textarea.value = text;
+  textarea.setAttribute('readonly', '');
+  textarea.style.position = 'fixed';
+  textarea.style.opacity = '0';
+  document.body.appendChild(textarea);
+  try {
+    textarea.focus();
+    textarea.select();
+    textarea.setSelectionRange?.(0, text.length);
+    return (
+      typeof document.execCommand === 'function' &&
+      document.execCommand('copy') === true
+    );
+  } catch {
+    return false;
+  } finally {
+    document.body.removeChild(textarea);
+  }
+}
+
 function detectElectronDesktop(): boolean {
   if (typeof window === 'undefined') return false;
   return Boolean(
@@ -94,6 +133,46 @@ function evaluateCompactViewport(): boolean {
   return isCompactViewportSize(window.innerWidth, window.innerHeight);
 }
 
+export interface MobileGateDecisionState {
+  isCompactViewport: boolean;
+  showMobileLanding: boolean;
+}
+
+export function createInitialMobileGateState(
+  isCompactViewport: boolean,
+  autoOrSessionBypass: boolean
+): MobileGateDecisionState {
+  return {
+    isCompactViewport,
+    showMobileLanding: isCompactViewport && !autoOrSessionBypass,
+  };
+}
+
+export function reduceMobileGateOnViewportChange(
+  state: MobileGateDecisionState,
+  nextIsCompact: boolean
+): MobileGateDecisionState {
+  if (!nextIsCompact) {
+    return {
+      isCompactViewport: false,
+      showMobileLanding: false,
+    };
+  }
+  return {
+    isCompactViewport: true,
+    showMobileLanding: state.showMobileLanding,
+  };
+}
+
+export function reduceMobileGateShowOverview(
+  state: MobileGateDecisionState
+): MobileGateDecisionState {
+  return {
+    isCompactViewport: state.isCompactViewport,
+    showMobileLanding: state.isCompactViewport,
+  };
+}
+
 export interface MobileGateState {
   isCompactViewport: boolean;
   bypassed: boolean;
@@ -103,27 +182,26 @@ export interface MobileGateState {
 }
 
 export function useMobileGate(): MobileGateState {
-  const [isCompactViewport, setIsCompactViewport] = useState<boolean>(() =>
-    evaluateCompactViewport()
-  );
-  const [bypassed, setBypassed] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return false;
-    return (
-      shouldAutoBypassMobileGate(window.location.search, detectElectronDesktop()) ||
-      readMobileBypassPreference()
-    );
+  const [gate, setGate] = useState<MobileGateDecisionState>(() => {
+    const initialCompact = evaluateCompactViewport();
+    const bypass =
+      typeof window !== 'undefined' &&
+      (shouldAutoBypassMobileGate(window.location.search, detectElectronDesktop()) ||
+        readMobileBypassPreference());
+    return createInitialMobileGateState(initialCompact, bypass);
   });
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
 
     const update = () => {
-      setIsCompactViewport(evaluateCompactViewport());
+      const nextIsCompact = evaluateCompactViewport();
+      setGate((prev) => reduceMobileGateOnViewportChange(prev, nextIsCompact));
     };
 
     if (typeof window.matchMedia === 'function') {
       const mql = window.matchMedia(COMPACT_VIEWPORT_MEDIA_QUERY);
-      setIsCompactViewport(mql.matches);
+      setGate((prev) => reduceMobileGateOnViewportChange(prev, mql.matches));
       if (typeof mql.addEventListener === 'function') {
         mql.addEventListener('change', update);
         return () => mql.removeEventListener('change', update);
@@ -143,18 +221,18 @@ export function useMobileGate(): MobileGateState {
 
   const continueToWorkspace = useCallback(() => {
     writeMobileBypassPreference(true);
-    setBypassed(true);
+    setGate((prev) => ({ ...prev, showMobileLanding: false }));
   }, []);
 
   const returnToMobileOverview = useCallback(() => {
     writeMobileBypassPreference(false);
-    setBypassed(false);
+    setGate((prev) => reduceMobileGateShowOverview(prev));
   }, []);
 
   return {
-    isCompactViewport,
-    bypassed,
-    showMobileLanding: isCompactViewport && !bypassed,
+    isCompactViewport: gate.isCompactViewport,
+    bypassed: gate.isCompactViewport && !gate.showMobileLanding,
+    showMobileLanding: gate.showMobileLanding,
     continueToWorkspace,
     returnToMobileOverview,
   };

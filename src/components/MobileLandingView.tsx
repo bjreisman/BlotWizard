@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   Check,
@@ -12,7 +12,7 @@ import {
   Sun,
   Terminal,
 } from 'lucide-react';
-import { getShareableBlotWizardUrl } from '../lib/mobileViewport';
+import { copyTextToClipboard, getShareableBlotWizardUrl } from '../lib/mobileViewport';
 import { useProjectStore } from '../store/useProjectStore';
 import { BlotWizardLogo } from './BlotWizardLogo';
 
@@ -314,35 +314,53 @@ export const MobileLandingView: React.FC<MobileLandingViewProps> = ({
   const theme = useProjectStore((s) => s.theme);
   const toggleTheme = useProjectStore((s) => s.toggleTheme);
   const [copied, setCopied] = useState(false);
+  const [copyFailed, setCopyFailed] = useState(false);
   const [shareFeedback, setShareFeedback] = useState<string | null>(null);
+  const fallbackUrlInputRef = useRef<HTMLInputElement>(null);
+  const copyTimerRef = useRef<number | null>(null);
+  const shareTimerRef = useRef<number | null>(null);
 
   const isDark = theme === 'dark';
   const shareUrl = useMemo(() => getShareableBlotWizardUrl(), []);
   const canNativeShare =
     typeof navigator !== 'undefined' && typeof navigator.share === 'function';
 
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      if (shareTimerRef.current !== null) window.clearTimeout(shareTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!copyFailed) return;
+    const el = fallbackUrlInputRef.current;
+    if (!el) return;
+    el.focus();
+    el.select();
+    el.setSelectionRange?.(0, shareUrl.length);
+  }, [copyFailed, shareUrl]);
+
   const copyLink = async (): Promise<boolean> => {
-    try {
-      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-        await navigator.clipboard.writeText(shareUrl);
-      } else {
-        const textarea = document.createElement('textarea');
-        textarea.value = shareUrl;
-        textarea.setAttribute('readonly', '');
-        textarea.style.position = 'fixed';
-        textarea.style.opacity = '0';
-        document.body.appendChild(textarea);
-        textarea.select();
-        document.execCommand('copy');
-        document.body.removeChild(textarea);
-      }
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+    const ok = await copyTextToClipboard(shareUrl);
+    if (ok) {
+      setCopyFailed(false);
       setCopied(true);
       setShareFeedback(null);
-      window.setTimeout(() => setCopied(false), 2400);
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopied(false);
+        copyTimerRef.current = null;
+      }, 2400);
       return true;
-    } catch {
-      return false;
     }
+    setCopied(false);
+    setShareFeedback(null);
+    setCopyFailed(true);
+    return false;
   };
 
   const handleNativeShare = async () => {
@@ -350,14 +368,22 @@ export const MobileLandingView: React.FC<MobileLandingViewProps> = ({
       await copyLink();
       return;
     }
+    if (shareTimerRef.current !== null) {
+      window.clearTimeout(shareTimerRef.current);
+      shareTimerRef.current = null;
+    }
     try {
       await navigator.share({
         title: 'BlotWizard — Reproducible Western Blot Figure Builder',
         text: 'Local-first Western blot figure builder for LI-COR, Bio-Rad, and multi-channel TIFF scans. Open on desktop:',
         url: shareUrl,
       });
+      setCopyFailed(false);
       setShareFeedback('Link shared');
-      window.setTimeout(() => setShareFeedback(null), 2400);
+      shareTimerRef.current = window.setTimeout(() => {
+        setShareFeedback(null);
+        shareTimerRef.current = null;
+      }, 2400);
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') return;
       await copyLink();
@@ -538,6 +564,37 @@ export const MobileLandingView: React.FC<MobileLandingViewProps> = ({
                 <ExternalLink className="w-3.5 h-3.5 text-[var(--fg-muted)]" />
               </a>
             </div>
+
+            {copyFailed && (
+              <div
+                role="status"
+                className="bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-xl p-3 space-y-2"
+              >
+                <div className="flex items-center justify-between gap-2 text-[11.5px]">
+                  <span className="font-medium text-[var(--fg)]">
+                    Clipboard unavailable — copy this link manually:
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setCopyFailed(false)}
+                    className="text-[var(--accent-text)] hover:underline font-medium shrink-0 cursor-pointer"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+                <input
+                  ref={fallbackUrlInputRef}
+                  id="mobile-manual-copy-url"
+                  type="text"
+                  readOnly
+                  value={shareUrl}
+                  aria-label="BlotWizard desktop link"
+                  onFocus={(e) => e.currentTarget.select()}
+                  onClick={(e) => e.currentTarget.select()}
+                  className="w-full px-2.5 py-2 rounded-lg bg-[var(--bg-input)] text-[var(--fg)] border border-[var(--border)] font-mono text-xs select-all focus:outline-none focus:border-[var(--accent)]"
+                />
+              </div>
+            )}
           </div>
         </section>
 
