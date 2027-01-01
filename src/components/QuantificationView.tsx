@@ -4,13 +4,11 @@ import {
   BarChart3,
   Columns3,
   Copy,
-  Crosshair,
   Download,
   Minus,
   Pencil,
   Plus,
   RotateCcw,
-  ShieldCheck,
   Sparkles,
   Table2,
   Trash2,
@@ -130,12 +128,24 @@ export const QuantificationView: React.FC = () => {
   const [chartMetric, setChartMetric] = useState<'fold' | 'norm' | 'net'>('fold');
   const [zoom, setZoom] = useState(1.6);
   const [drag, setDrag] = useState<RoiDrag | null>(null);
-  const [pickMode, setPickMode] = useState<'none' | 'pick' | 'add_band'>('none');
   const [addBandBaseKey, setAddBandBaseKey] = useState<string | null>(null);
   const [hoverY, setHoverY] = useState<number | null>(null);
+  const [hoveringBox, setHoveringBox] = useState(false);
   const [renamingKey, setRenamingKey] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
   const svgRef = useRef<SVGSVGElement>(null);
+  const isAddingBand = addBandBaseKey !== null;
+
+  useEffect(() => {
+    if (!isAddingBand) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setAddBandBaseKey(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isAddingBand]);
 
   const quantResult = useMemo(
     () =>
@@ -248,32 +258,54 @@ export const QuantificationView: React.FC = () => {
   };
 
   const handleSvgPointerDown = (e: React.PointerEvent) => {
-    if (pickMode === 'none' || !activeTargetResult || !activeStrip) return;
+    if (e.button !== 0 || !activeTargetResult || !activeStrip) return;
     const pt = svgPoint(e.clientX, e.clientY);
+    const insideCrop =
+      pt.x >= activeStrip.crop.x &&
+      pt.x <= activeStrip.crop.x + activeStrip.crop.width &&
+      pt.y >= activeStrip.crop.y &&
+      pt.y <= activeStrip.crop.y + activeStrip.crop.height;
+    if (!insideCrop) return;
     const clampedY = Math.max(
       activeStrip.crop.y,
       Math.min(activeStrip.crop.y + activeStrip.crop.height - 1, pt.y)
     );
-    if (pickMode === 'pick') {
-      pickQuantBandAtY(activeTargetResult.target.key, clampedY);
-    } else if (pickMode === 'add_band') {
+    if (isAddingBand) {
       const baseKey = addBandBaseKey ?? activeTargetResult.target.baseKey;
-      const newKey = addExtraQuantBand(baseKey, { clickYPx: clampedY });
-      if (newKey) setSelectedTargetKey(newKey);
-      setPickMode('none');
+      const existingExtraCount = quantResult.targets.filter(
+        (t) => t.target.baseKey === baseKey && Boolean(t.target.bandId)
+      ).length;
+      const defaultName = `Band ${existingExtraCount + 2}`;
+      const newKey = addExtraQuantBand(baseKey, { name: defaultName, clickYPx: clampedY });
+      if (newKey) {
+        setSelectedTargetKey(newKey);
+        setRenamingKey(newKey);
+        setRenameDraft(defaultName);
+      }
       setAddBandBaseKey(null);
+    } else {
+      pickQuantBandAtY(activeTargetResult.target.key, clampedY);
     }
   };
 
   const handleSvgPointerMove = (e: React.PointerEvent) => {
     const pt = svgPoint(e.clientX, e.clientY);
-    if (pickMode !== 'none' && activeStrip) {
-      setHoverY(
-        Math.max(
-          activeStrip.crop.y,
-          Math.min(activeStrip.crop.y + activeStrip.crop.height - 1, pt.y)
-        )
-      );
+    if (!drag && activeStrip) {
+      const insideCrop =
+        pt.x >= activeStrip.crop.x &&
+        pt.x <= activeStrip.crop.x + activeStrip.crop.width &&
+        pt.y >= activeStrip.crop.y &&
+        pt.y <= activeStrip.crop.y + activeStrip.crop.height;
+      if (insideCrop && (isAddingBand || !hoveringBox)) {
+        setHoverY(
+          Math.max(
+            activeStrip.crop.y,
+            Math.min(activeStrip.crop.y + activeStrip.crop.height - 1, pt.y)
+          )
+        );
+      } else if (hoverY !== null) {
+        setHoverY(null);
+      }
     } else if (hoverY !== null) {
       setHoverY(null);
     }
@@ -417,12 +449,9 @@ export const QuantificationView: React.FC = () => {
       {/* Top Info & Actions Bar */}
       <div className="h-10 shrink-0 bg-[var(--bg-panel)] border-b border-[var(--border)] px-3 flex items-center justify-between gap-2 text-xs">
         <div className="flex items-center gap-2 min-w-0">
-          <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-[var(--success-bg)] text-[var(--success-fg)] border border-[var(--success-border)] text-[10.5px] font-medium shrink-0">
-            <ShieldCheck className="w-3 h-3" />
-            Raw linear pixel data (LUT-independent)
-          </span>
-          <span className="text-[11px] text-[var(--fg-muted)] truncate hidden lg:inline">
-            Optional module — exports automatically as a 5th sheet in Excel audit workbooks
+          <span className="text-xs font-semibold text-[var(--fg)] shrink-0">Densitometry</span>
+          <span className="text-[11px] text-[var(--fg-muted)] truncate hidden md:inline">
+            Measured on raw pixel values (LUT-independent) · exports to Excel workbook
           </span>
         </div>
 
@@ -469,8 +498,7 @@ export const QuantificationView: React.FC = () => {
                     key={t.target.key}
                     onClick={() => {
                       setSelectedTargetKey(t.target.key);
-                      if (pickMode === 'add_band' && t.target.baseKey !== addBandBaseKey) {
-                        setPickMode('none');
+                      if (isAddingBand && t.target.baseKey !== addBandBaseKey) {
                         setAddBandBaseKey(null);
                       }
                     }}
@@ -497,6 +525,7 @@ export const QuantificationView: React.FC = () => {
                           type="text"
                           autoFocus
                           value={renameDraft}
+                          onFocus={(e) => e.currentTarget.select()}
                           onClick={(e) => e.stopPropagation()}
                           onChange={(e) => setRenameDraft(e.target.value)}
                           onBlur={() => {
@@ -557,7 +586,6 @@ export const QuantificationView: React.FC = () => {
                           onClick={() => {
                             setSelectedTargetKey(t.target.key);
                             setAddBandBaseKey(t.target.baseKey);
-                            setPickMode('add_band');
                           }}
                           className="p-0.5 rounded text-[var(--fg-muted)] hover:text-[var(--accent-text)]"
                         >
@@ -781,38 +809,21 @@ export const QuantificationView: React.FC = () => {
                   <>
                     <button
                       onClick={() => {
-                        setPickMode(pickMode === 'pick' ? 'none' : 'pick');
-                        setAddBandBaseKey(null);
-                      }}
-                      className={`px-2 py-0.5 rounded border text-[10.5px] font-medium flex items-center gap-1 ${
-                        pickMode === 'pick'
-                          ? 'bg-[var(--warn-bg)] border-[var(--warn-border)] text-[var(--warn-fg)] font-semibold'
-                          : 'bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border-[var(--border)] text-[var(--fg)]'
-                      }`}
-                      title="Click a band with a horizontal line (like MW ladder picking)"
-                    >
-                      <Crosshair className="w-2.5 h-2.5" />
-                      {pickMode === 'pick' ? 'Done picking' : 'Pick Band'}
-                    </button>
-                    <button
-                      onClick={() => {
-                        if (pickMode === 'add_band') {
-                          setPickMode('none');
+                        if (isAddingBand) {
                           setAddBandBaseKey(null);
                         } else {
                           setAddBandBaseKey(activeTargetResult.target.baseKey);
-                          setPickMode('add_band');
                         }
                       }}
                       className={`px-2 py-0.5 rounded border text-[10.5px] font-medium flex items-center gap-1 ${
-                        pickMode === 'add_band'
+                        isAddingBand
                           ? 'bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--accent-text)] font-semibold'
                           : 'bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border-[var(--border)] text-[var(--fg)]'
                       }`}
-                      title="Click another band on this strip to track it as a separate target"
+                      title="Track a second band on this strip as a separate quantified target (e.g. cleaved/isoform)"
                     >
                       <Plus className="w-2.5 h-2.5" />
-                      {pickMode === 'add_band' ? 'Cancel' : 'Add Band'}
+                      {isAddingBand ? 'Cancel' : 'Extra Band'}
                     </button>
                     <button
                       onClick={() => autoFitQuantBandRois(activeTargetResult.target.key)}
@@ -902,7 +913,21 @@ export const QuantificationView: React.FC = () => {
               </div>
             </div>
 
-            <div className="flex-1 overflow-auto flex items-center justify-center p-4">
+            <div className="flex-1 relative overflow-auto flex items-center justify-center p-4">
+              {isAddingBand && activeTargetResult && (
+                <div className="absolute top-2 left-1/2 -translate-x-1/2 z-10 flex items-center gap-2 px-2.5 py-1 rounded-full bg-[var(--bg-card)]/95 border border-[var(--accent-border)] shadow-sm text-[10.5px] text-[var(--accent-text)] font-medium whitespace-nowrap">
+                  <span>
+                    Click a band on &ldquo;{activeTargetResult.target.label}&rdquo; to add as a separate target
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setAddBandBaseKey(null)}
+                    className="px-1.5 py-0.5 rounded bg-[var(--accent-soft)] hover:opacity-80 text-[10px] font-semibold"
+                  >
+                    Cancel (Esc)
+                  </button>
+                </div>
+              )}
               {activeRendered && activeStrip && activeTargetResult ? (
                 <svg
                   ref={svgRef}
@@ -910,7 +935,7 @@ export const QuantificationView: React.FC = () => {
                   height={viewBox.h * zoom}
                   viewBox={`${viewBox.x} ${viewBox.y} ${viewBox.w} ${viewBox.h}`}
                   className={`shadow-lg bg-white border border-[var(--border-strong)] select-none ${
-                    pickMode !== 'none' ? 'cursor-crosshair' : ''
+                    isAddingBand ? 'cursor-crosshair' : ''
                   }`}
                   onPointerDown={handleSvgPointerDown}
                   onPointerMove={handleSvgPointerMove}
@@ -918,6 +943,7 @@ export const QuantificationView: React.FC = () => {
                   onPointerLeave={() => {
                     setDrag(null);
                     setHoverY(null);
+                    setHoveringBox(false);
                   }}
                 >
                   <image
@@ -957,9 +983,11 @@ export const QuantificationView: React.FC = () => {
                       return (
                         <g
                           key={`sib-${sib.target.key}-${lane.id}`}
-                          className={pickMode === 'none' ? 'cursor-pointer' : 'pointer-events-none'}
-                          onClick={(e) => {
-                            if (pickMode !== 'none') return;
+                          className={!isAddingBand ? 'cursor-pointer' : 'pointer-events-none'}
+                          onPointerEnter={() => setHoveringBox(true)}
+                          onPointerLeave={() => setHoveringBox(false)}
+                          onPointerDown={(e) => {
+                            if (isAddingBand) return;
                             e.stopPropagation();
                             setSelectedTargetKey(sib.target.key);
                           }}
@@ -1082,8 +1110,12 @@ export const QuantificationView: React.FC = () => {
                               : '#059669'
                           }
                           strokeWidth={1.3 / zoom}
-                          style={{ cursor: 'ns-resize' }}
+                          className={isAddingBand ? 'pointer-events-none' : undefined}
+                          style={{ cursor: isAddingBand ? undefined : 'ns-resize' }}
+                          onPointerEnter={() => setHoveringBox(true)}
+                          onPointerLeave={() => setHoveringBox(false)}
                           onPointerDown={(e) => {
+                            if (isAddingBand) return;
                             e.stopPropagation();
                             pushUndoSnapshot();
                             const pt = svgPoint(e.clientX, e.clientY);
@@ -1110,8 +1142,12 @@ export const QuantificationView: React.FC = () => {
                               y2={hy}
                               stroke="transparent"
                               strokeWidth={6 / zoom}
-                              style={{ cursor: 'ns-resize' }}
+                              className={isAddingBand ? 'pointer-events-none' : undefined}
+                              style={{ cursor: isAddingBand ? undefined : 'ns-resize' }}
+                              onPointerEnter={() => setHoveringBox(true)}
+                              onPointerLeave={() => setHoveringBox(false)}
                               onPointerDown={(e) => {
+                                if (isAddingBand) return;
                                 e.stopPropagation();
                                 pushUndoSnapshot();
                                 const pt = svgPoint(e.clientX, e.clientY);
@@ -1158,40 +1194,54 @@ export const QuantificationView: React.FC = () => {
                     );
                   })}
 
-                  {/* MW-style horizontal band picker crosshair */}
-                  {pickMode !== 'none' && hoverY !== null && (
-                    <g className="pointer-events-none">
-                      <line
-                        x1={activeStrip.crop.x}
-                        y1={hoverY}
-                        x2={activeStrip.crop.x + activeStrip.crop.width}
-                        y2={hoverY}
-                        stroke={pickMode === 'add_band' ? '#2563eb' : '#d97706'}
-                        strokeWidth={1.3 / zoom}
-                      />
-                      <rect
-                        x={activeStrip.crop.x + 2 / zoom}
-                        y={hoverY - 12 / zoom}
-                        width={(pickMode === 'add_band' ? 78 : 68) / zoom}
-                        height={10.5 / zoom}
-                        rx={2 / zoom}
-                        fill={pickMode === 'add_band' ? '#2563eb' : '#f59e0b'}
-                      />
-                      <text
-                        x={activeStrip.crop.x + 5 / zoom}
-                        y={hoverY - 4 / zoom}
-                        fontSize={7.5 / zoom}
-                        fontWeight={700}
-                        fill={pickMode === 'add_band' ? '#ffffff' : '#0b0e12'}
-                      >
-                        {pickMode === 'add_band' ? 'Click: add band' : 'Click: snap band'}
-                      </text>
-                    </g>
-                  )}
+                  {/* Horizontal band guide: add extra band (blue) or click empty blot to snap active band (amber dashed) */}
+                  {!drag && hoverY !== null && (isAddingBand || !hoveringBox) && (() => {
+                    const shortName = (activeTargetResult.target.bandName ?? activeTargetResult.target.label).slice(0, 18);
+                    const guideText = isAddingBand
+                      ? `+ New band on "${shortName}"`
+                      : `Move "${shortName}" here`;
+                    const pillW = Math.max(66, guideText.length * 4.2 + 10) / zoom;
+                    return (
+                      <g className="pointer-events-none">
+                        <line
+                          x1={activeStrip.crop.x}
+                          y1={hoverY}
+                          x2={activeStrip.crop.x + activeStrip.crop.width}
+                          y2={hoverY}
+                          stroke={isAddingBand ? '#2563eb' : '#d97706'}
+                          strokeOpacity={isAddingBand ? 1 : 0.75}
+                          strokeWidth={1.3 / zoom}
+                          strokeDasharray={isAddingBand ? undefined : `${3 / zoom},${2 / zoom}`}
+                        />
+                        <rect
+                          x={activeStrip.crop.x + 2 / zoom}
+                          y={hoverY - 12 / zoom}
+                          width={pillW}
+                          height={10.5 / zoom}
+                          rx={2 / zoom}
+                          fill={isAddingBand ? '#2563eb' : '#f59e0b'}
+                          fillOpacity={isAddingBand ? 1 : 0.9}
+                        />
+                        <text
+                          x={activeStrip.crop.x + 5 / zoom}
+                          y={hoverY - 4 / zoom}
+                          fontSize={7.5 / zoom}
+                          fontWeight={700}
+                          fill={isAddingBand ? '#ffffff' : '#0b0e12'}
+                        >
+                          {guideText}
+                        </text>
+                      </g>
+                    );
+                  })()}
 
                   {/* User-defined background box */}
                   {quantification.backgroundMethod === 'user_roi' && (
-                    <g>
+                    <g
+                      className={isAddingBand ? 'pointer-events-none' : undefined}
+                      onPointerEnter={() => setHoveringBox(true)}
+                      onPointerLeave={() => setHoveringBox(false)}
+                    >
                       <rect
                         x={baseName.x}
                         y={baseName.y}
