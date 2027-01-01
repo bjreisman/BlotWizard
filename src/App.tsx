@@ -8,14 +8,18 @@ import { BlotSidebar } from './components/BlotSidebar';
 import { ExportModal } from './components/ExportModal';
 import { FigureComposer } from './components/FigureComposer';
 import { ImportSetupView } from './components/ImportSetupView';
+import { MobileLandingView } from './components/MobileLandingView';
 import { NotebookAndExportView } from './components/NotebookAndExportView';
 import { OverwriteConfirmModal } from './components/OverwriteConfirmModal';
 import { QuantificationView } from './components/QuantificationView';
 import { StripInspector } from './components/StripInspector';
 import { TopBar } from './components/TopBar';
+import { useMobileGate } from './lib/mobileViewport';
 import { useProjectStore } from './store/useProjectStore';
 
 export const App: React.FC = () => {
+  const { showMobileLanding, continueToWorkspace } = useMobileGate();
+
   const activeTab = useProjectStore((s) => s.activeTab);
   const importError = useProjectStore((s) => s.importError);
   const clearError = useProjectStore((s) => s.clearError);
@@ -30,6 +34,7 @@ export const App: React.FC = () => {
   }, [initLocalEnv]);
 
   useEffect(() => {
+    if (showMobileLanding) return;
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       const isInput =
@@ -66,10 +71,17 @@ export const App: React.FC = () => {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [undo, redo]);
+  }, [undo, redo, showMobileLanding]);
+
+  if (showMobileLanding) {
+    return <MobileLandingView onContinueToWorkspace={continueToWorkspace} />;
+  }
 
   return (
-    <div className="h-screen w-screen flex flex-col bg-[var(--bg-app)] text-[var(--fg)] overflow-hidden transition-colors duration-150">
+    <div
+      data-testid="workspace-shell"
+      className="h-screen w-screen flex flex-col bg-[var(--bg-app)] text-[var(--fg)] overflow-hidden transition-colors duration-150"
+    >
       <TopBar />
 
       {importError && (

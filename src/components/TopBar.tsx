@@ -83,19 +83,19 @@ export const TopBar: React.FC = () => {
   ];
 
   return (
-    <header className="h-12 shrink-0 bg-[var(--bg-panel)] border-b border-[var(--border)] px-3 flex items-center justify-between gap-2 select-none shadow-[0_1px_2px_rgba(0,0,0,0.04)]">
+    <header className="h-12 shrink-0 bg-[var(--bg-panel)] border-b border-[var(--border)] px-3 flex items-center justify-between gap-2 select-none shadow-[0_1px_2px_rgba(0,0,0,0.04)] overflow-x-auto overflow-y-hidden">
       {/* Left: Branding */}
-      <div className="flex items-center gap-2 min-w-0">
+      <div className="flex items-center gap-2 shrink-0">
         <BlotWizardLogo size={30} variant="mark" theme={theme} className="shrink-0" />
-        <div className="leading-tight">
+        <div className="leading-tight whitespace-nowrap">
           <div className="text-[13px] font-semibold tracking-tight text-[var(--fg)]">BlotWizard</div>
           <div className="text-[10px] text-[var(--fg-muted)]">Western Blot Builder</div>
         </div>
       </div>
 
       {/* Center: 4-Step Guided Stepper + Optional Quantify */}
-      <div className="flex items-center gap-1.5">
-        <nav className="flex items-center bg-[var(--bg-panel-bar)] border border-[var(--border)] rounded-lg p-0.5 gap-0.5">
+      <div className="flex items-center gap-1.5 shrink-0">
+        <nav className="flex items-center bg-[var(--bg-panel-bar)] border border-[var(--border)] rounded-lg p-0.5 gap-0.5 whitespace-nowrap">
           {steps.map((step, i) => {
             const active = activeTab === step.id;
             return (
@@ -135,7 +135,7 @@ export const TopBar: React.FC = () => {
         <button
           onClick={() => setActiveTab('quantify')}
           title="Optional densitometry & loading-control quantification"
-          className={`px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 border transition-colors ${
+          className={`px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 border transition-colors whitespace-nowrap ${
             activeTab === 'quantify'
               ? 'bg-[var(--bg-card)] text-[var(--accent-text)] border-[var(--accent-border)] shadow-xs'
               : 'bg-[var(--bg-panel-bar)] text-[var(--fg-secondary)] hover:text-[var(--fg)] hover:bg-[var(--bg-hover)] border-[var(--border)]'
@@ -150,7 +150,7 @@ export const TopBar: React.FC = () => {
       </div>
 
       {/* Right: Theme Slider + Workspace Folder + Actions */}
-      <div className="flex items-center gap-1.5">
+      <div className="flex items-center gap-1.5 shrink-0 whitespace-nowrap">
         {/* About Button */}
         <button
           type="button"
