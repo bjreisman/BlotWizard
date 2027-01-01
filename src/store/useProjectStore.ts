@@ -84,6 +84,22 @@ import {
   suggestWorkspaceDir,
 } from '../lib/workspaceFs';
 import { saveWorkspaceFolder } from '../lib/workspaceSaver';
+import {
+  type CustomLadderPreset,
+  type DropdownOptionField,
+  type LabWorkflowDefaults,
+  type SavedFigureStyleDefaults,
+  type UserPreferences,
+  applyFigureStyleDefaults,
+  clearUserPreferences,
+  createFactoryUserPreferences,
+  extractFigureStyleDefaults,
+  loadUserPreferences,
+  parseImportedUserPreferences,
+  recordCustomDropdownOption,
+  resolveLadderPreset,
+  saveUserPreferences,
+} from '../lib/userPreferences';
 
 export type WorkspaceTab = 'import' | 'blots' | 'figure' | 'quantify' | 'export';
 export type EditorTool = 'crop' | 'horizon' | 'mw' | 'lanes';
@@ -156,6 +172,27 @@ export function resolveActiveSourceBlotId(params: {
   return eligible[0]?.id ?? null;
 }
 
+export function hasOpenModalDialog(
+  state: Pick<
+    ProjectStore,
+    | 'preferencesModalOpen'
+    | 'aboutModalOpen'
+    | 'exportModalOpen'
+    | 'pendingOverwriteConfirm'
+    | 'pendingAlignmentReview'
+    | 'pendingLabelCollisionReview'
+  >
+): boolean {
+  return Boolean(
+    state.preferencesModalOpen ||
+      state.aboutModalOpen ||
+      state.exportModalOpen ||
+      state.pendingOverwriteConfirm ||
+      state.pendingAlignmentReview ||
+      state.pendingLabelCollisionReview
+  );
+}
+
 function readInitialTheme(): AppTheme {
   if (typeof window === 'undefined') return 'light';
   try {
@@ -225,6 +262,8 @@ interface ProjectStore {
   showClipOverflow: boolean;
   exportModalOpen: boolean;
   aboutModalOpen: boolean;
+  preferencesModalOpen: boolean;
+  userPreferences: UserPreferences;
 
   isImporting: boolean;
   importError: string | null;
@@ -249,6 +288,26 @@ interface ProjectStore {
   setShowClipOverflow: (v: boolean) => void;
   setExportModalOpen: (v: boolean) => void;
   setAboutModalOpen: (v: boolean) => void;
+  setPreferencesModalOpen: (v: boolean) => void;
+  saveCurrentFigureAsDefault: () => void;
+  updateFigureStyleDefaults: (
+    patch: Partial<SavedFigureStyleDefaults>,
+    applyToCurrent?: boolean
+  ) => void;
+  applySavedFigureStyleDefaults: () => void;
+  updateWorkflowDefaults: (
+    patch: Partial<Omit<LabWorkflowDefaults, 'customOptions' | 'customLadders'>>
+  ) => void;
+  addCustomLadder: (
+    name: string,
+    kDas: number[],
+    setAsDefault?: boolean
+  ) => CustomLadderPreset | null;
+  removeCustomLadder: (id: string) => void;
+  rememberDropdownOption: (field: DropdownOptionField, value: string) => void;
+  removeCustomDropdownOption: (field: DropdownOptionField, value: string) => void;
+  importUserPreferencesJson: (rawText: string) => { ok: boolean; error?: string };
+  resetUserPreferences: () => void;
   clearError: () => void;
   showToast: (msg: string) => void;
 
@@ -465,6 +524,7 @@ function normalizeImportedStrip(strip: BlotStrip): BlotStrip {
 }
 
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
+const initialUserPreferences = loadUserPreferences();
 
 export const useProjectStore = create<ProjectStore>((set, get) => ({
   blots: [],
@@ -472,7 +532,10 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
   lanes: makeDefaultLanes(3),
   groups: [],
   annotationRows: [],
-  figureSettings: createDefaultFigureSettings(),
+  figureSettings: applyFigureStyleDefaults(
+    createDefaultFigureSettings(),
+    initialUserPreferences.figureStyle
+  ),
   metadata: createDefaultMetadata(),
   quantification: createDefaultQuantificationSettings(),
   metadataSuggestions: null,
@@ -494,7 +557,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
   selectedBlotId: null,
   selectedStripId: null,
   editorTool: 'crop',
-  activeMwPreset: 'biorad_all_blue',
+  activeMwPreset: initialUserPreferences.workflow.defaultMwPreset,
   activeMwKda: 37,
   showLaneGuides: true,
   showSaturation: false,
@@ -502,6 +565,8 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
   showClipOverflow: false,
   exportModalOpen: false,
   aboutModalOpen: false,
+  preferencesModalOpen: false,
+  userPreferences: initialUserPreferences,
 
   isImporting: false,
   importError: null,
@@ -564,7 +629,19 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
     });
   },
   setEditorTool: (editorTool) => set({ editorTool }),
-  setActiveMwPreset: (activeMwPreset) => set({ activeMwPreset }),
+  setActiveMwPreset: (activeMwPreset) => {
+    const cur = get().userPreferences;
+    const validId = resolveLadderPreset(activeMwPreset, cur.workflow.customLadders).id;
+    const nextPrefs: UserPreferences = {
+      ...cur,
+      workflow: {
+        ...cur.workflow,
+        defaultMwPreset: validId,
+      },
+    };
+    saveUserPreferences(nextPrefs);
+    set({ activeMwPreset: validId, userPreferences: nextPrefs });
+  },
   setActiveMwKda: (activeMwKda) => set({ activeMwKda }),
   setShowLaneGuides: (showLaneGuides) => set({ showLaneGuides }),
   setShowSaturation: (showSaturation) => set({ showSaturation }),
@@ -583,6 +660,193 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
   setShowClipOverflow: (showClipOverflow) => set({ showClipOverflow }),
   setExportModalOpen: (exportModalOpen) => set({ exportModalOpen }),
   setAboutModalOpen: (aboutModalOpen) => set({ aboutModalOpen }),
+  setPreferencesModalOpen: (preferencesModalOpen) => set({ preferencesModalOpen }),
+
+  saveCurrentFigureAsDefault: () => {
+    const style = extractFigureStyleDefaults(get().figureSettings);
+    const nextPrefs: UserPreferences = {
+      ...get().userPreferences,
+      figureStyle: style,
+    };
+    saveUserPreferences(nextPrefs);
+    set({ userPreferences: nextPrefs });
+    get().showToast('Saved current figure style as default for future sessions');
+  },
+
+  updateFigureStyleDefaults: (patch, applyToCurrent = false) => {
+    const nextPrefs: UserPreferences = {
+      ...get().userPreferences,
+      figureStyle: {
+        ...get().userPreferences.figureStyle,
+        ...patch,
+      },
+    };
+    saveUserPreferences(nextPrefs);
+    if (applyToCurrent) {
+      set((s) => ({
+        userPreferences: nextPrefs,
+        figureSettings: { ...s.figureSettings, ...patch },
+      }));
+    } else {
+      set({ userPreferences: nextPrefs });
+    }
+  },
+
+  applySavedFigureStyleDefaults: () => {
+    const saved = get().userPreferences.figureStyle;
+    const base = createDefaultFigureSettings();
+    const style = extractFigureStyleDefaults(applyFigureStyleDefaults(base, saved));
+    set((s) => ({
+      figureSettings: {
+        ...s.figureSettings,
+        ...style,
+      },
+    }));
+    get().showToast('Applied saved default figure style');
+  },
+
+  updateWorkflowDefaults: (patch) => {
+    const cur = get().userPreferences;
+    const resolvedPreset =
+      patch.defaultMwPreset !== undefined
+        ? resolveLadderPreset(patch.defaultMwPreset, cur.workflow.customLadders).id
+        : undefined;
+    const nextWorkflow: LabWorkflowDefaults = {
+      ...cur.workflow,
+      ...patch,
+      ...(resolvedPreset !== undefined ? { defaultMwPreset: resolvedPreset } : {}),
+    };
+    const nextPrefs: UserPreferences = {
+      ...cur,
+      workflow: nextWorkflow,
+    };
+    saveUserPreferences(nextPrefs);
+    if (resolvedPreset !== undefined) {
+      set({ userPreferences: nextPrefs, activeMwPreset: resolvedPreset });
+    } else {
+      set({ userPreferences: nextPrefs });
+    }
+  },
+
+  addCustomLadder: (name, kDas, setAsDefault = true) => {
+    const cleanName = name.trim().slice(0, 80);
+    const cleanKdas = Array.from(
+      new Set(
+        kDas
+          .filter((n) => Number.isFinite(n) && n > 0 && n <= 10000)
+          .map((n) => Math.round(n * 100) / 100)
+      )
+    ).sort((a, b) => b - a);
+    if (!cleanName || cleanKdas.length === 0) return null;
+
+    const slug = cleanName
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 24);
+    const id = `custom_${slug || 'ladder'}_${Date.now().toString(36).slice(-4)}`;
+    const ladder: CustomLadderPreset = {
+      id,
+      name: cleanName,
+      kDas: cleanKdas,
+      note: `${cleanKdas.join(', ')} kDa`,
+    };
+    const cur = get().userPreferences;
+    const nextPrefs: UserPreferences = {
+      ...cur,
+      workflow: {
+        ...cur.workflow,
+        customLadders: [...cur.workflow.customLadders, ladder],
+        defaultMwPreset: setAsDefault ? id : cur.workflow.defaultMwPreset,
+      },
+    };
+    saveUserPreferences(nextPrefs);
+    set({
+      userPreferences: nextPrefs,
+      ...(setAsDefault ? { activeMwPreset: id } : {}),
+    });
+    get().showToast(`Saved custom ladder "${cleanName}"`);
+    return ladder;
+  },
+
+  removeCustomLadder: (id) => {
+    const cur = get().userPreferences;
+    const remaining = cur.workflow.customLadders.filter((l) => l.id !== id);
+    const resetPreset = cur.workflow.defaultMwPreset === id;
+    const nextDefault = resetPreset ? 'biorad_all_blue' : cur.workflow.defaultMwPreset;
+    const nextPrefs: UserPreferences = {
+      ...cur,
+      workflow: {
+        ...cur.workflow,
+        customLadders: remaining,
+        defaultMwPreset: nextDefault,
+      },
+    };
+    saveUserPreferences(nextPrefs);
+    set((s) => ({
+      userPreferences: nextPrefs,
+      activeMwPreset: s.activeMwPreset === id ? 'biorad_all_blue' : s.activeMwPreset,
+    }));
+  },
+
+  rememberDropdownOption: (field, value) => {
+    const cur = get().userPreferences;
+    const next = recordCustomDropdownOption(cur, field, value);
+    if (next === cur) return;
+    saveUserPreferences(next);
+    set({ userPreferences: next });
+  },
+
+  removeCustomDropdownOption: (field, value) => {
+    const cur = get().userPreferences;
+    const filtered = cur.workflow.customOptions[field].filter(
+      (item) => item.toLowerCase() !== value.trim().toLowerCase()
+    );
+    const nextPrefs: UserPreferences = {
+      ...cur,
+      workflow: {
+        ...cur.workflow,
+        customOptions: {
+          ...cur.workflow.customOptions,
+          [field]: filtered,
+        },
+      },
+    };
+    saveUserPreferences(nextPrefs);
+    set({ userPreferences: nextPrefs });
+  },
+
+  importUserPreferencesJson: (rawText) => {
+    const res = parseImportedUserPreferences(rawText, get().userPreferences);
+    if (!res.ok) {
+      return { ok: false, error: res.error };
+    }
+    saveUserPreferences(res.preferences);
+    set({
+      userPreferences: res.preferences,
+      activeMwPreset: res.preferences.workflow.defaultMwPreset,
+    });
+    const { figureStyle, workflow } = res.importedSections;
+    const msg =
+      figureStyle && workflow
+        ? 'Imported saved preferences'
+        : figureStyle
+          ? 'Imported figure style preferences (workflow defaults preserved)'
+          : 'Imported workflow preferences (figure style preserved)';
+    get().showToast(msg);
+    return { ok: true };
+  },
+
+  resetUserPreferences: () => {
+    clearUserPreferences();
+    const factory = createFactoryUserPreferences();
+    set({
+      userPreferences: factory,
+      activeMwPreset: factory.workflow.defaultMwPreset,
+    });
+    get().showToast('Preferences reset to factory defaults');
+  },
+
   clearError: () => set({ importError: null }),
   showToast: (msg) => {
     if (toastTimer) clearTimeout(toastTimer);

@@ -14,7 +14,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import { LAB_WORKFLOW_SUGGESTIONS, formatStripChannelLabel, isStripLinear } from '../types/project';
+import { formatStripChannelLabel, isStripLinear } from '../types/project';
 import { exportAuditExcelBytes, generateExcelTemplateBytes } from '../lib/excelMetadata';
 import {
   computeFigureLayout,
@@ -24,6 +24,11 @@ import {
 import { exportLayeredVectorPdf } from '../lib/pdfExporter';
 import { exportFlattenedPng, exportFlattenedTiff, triggerDownload } from '../lib/rasterExporter';
 import { exportSupplementPdf } from '../lib/supplementPdfExporter';
+import {
+  type DropdownOptionField,
+  getDropdownOptions,
+  getEffectiveStandardProtocol,
+} from '../lib/userPreferences';
 import { revealPathInFinder } from '../lib/workspaceFs';
 import { useProjectStore } from '../store/useProjectStore';
 
@@ -56,12 +61,27 @@ export const NotebookAndExportView: React.FC = () => {
   const getProjectData = useProjectStore((s) => s.getProjectData);
   const saveBundle = useProjectStore((s) => s.saveBundle);
   const showToast = useProjectStore((s) => s.showToast);
+  const userPreferences = useProjectStore((s) => s.userPreferences);
+  const rememberDropdownOption = useProjectStore((s) => s.rememberDropdownOption);
 
   const dpi = figureSettings.targetDpi ?? 300;
   const [busy, setBusy] = useState<string | null>(null);
   const [showProtocolDetails, setShowProtocolDetails] = useState(false);
   const [showAntibodyRegistry, setShowAntibodyRegistry] = useState(false);
   const [showAuditTrail, setShowAuditTrail] = useState(false);
+
+  const standardProtocol = getEffectiveStandardProtocol(userPreferences.workflow);
+  const lysisOptions = getDropdownOptions(userPreferences, 'lysisBuffer');
+  const gelOptions = getDropdownOptions(userPreferences, 'gelType');
+  const membraneOptions = getDropdownOptions(userPreferences, 'membrane');
+  const blockingOptions = getDropdownOptions(userPreferences, 'blockingBuffer');
+  const transferOptions = getDropdownOptions(userPreferences, 'transferConditions');
+  const hostOptions = getDropdownOptions(userPreferences, 'primaryHost');
+  const incubationOptions = getDropdownOptions(userPreferences, 'primaryIncubation');
+  const secAb700Options = getDropdownOptions(userPreferences, 'secondaryAb', '700');
+  const secAb800Options = getDropdownOptions(userPreferences, 'secondaryAb', '800');
+  const secAbOtherOptions = getDropdownOptions(userPreferences, 'secondaryAb', 'chemi');
+  const secDilutionOptions = getDropdownOptions(userPreferences, 'secondaryDilution');
 
   const protocolFilledCount = [
     metadata.cellLines,
@@ -102,7 +122,13 @@ export const NotebookAndExportView: React.FC = () => {
     }
   };
 
-  const field = (label: string, key: keyof typeof metadata, placeholder = '', listId?: string) => (
+  const field = (
+    label: string,
+    key: keyof typeof metadata,
+    placeholder = '',
+    listId?: string,
+    rememberField?: DropdownOptionField
+  ) => (
     <label className="space-y-1 block">
       <span className="text-[11px] font-medium text-[var(--fg-muted)]">{label}</span>
       <input
@@ -110,6 +136,9 @@ export const NotebookAndExportView: React.FC = () => {
         list={listId}
         value={metadata[key]}
         onChange={(e) => updateMetadata({ [key]: e.target.value })}
+        onBlur={
+          rememberField ? (e) => rememberDropdownOption(rememberField, e.target.value) : undefined
+        }
         placeholder={placeholder}
         className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded px-2.5 py-1.5 text-xs text-[var(--fg)] placeholder:text-[var(--fg-muted)] placeholder:opacity-60 focus:outline-none focus:border-[var(--accent)]"
       />
@@ -118,14 +147,20 @@ export const NotebookAndExportView: React.FC = () => {
 
   const handleFillEmptyStandardMetadata = () => {
     const patch: Partial<typeof metadata> = {};
-    if (!metadata.gelType.trim()) {
-      patch.gelType = LAB_WORKFLOW_SUGGESTIONS.standardProtocolMetadata.gelType;
+    if (!metadata.gelType.trim() && standardProtocol.gelType) {
+      patch.gelType = standardProtocol.gelType;
     }
-    if (!metadata.transferConditions.trim()) {
-      patch.transferConditions = LAB_WORKFLOW_SUGGESTIONS.standardProtocolMetadata.transferConditions;
+    if (!metadata.transferConditions.trim() && standardProtocol.transferConditions) {
+      patch.transferConditions = standardProtocol.transferConditions;
     }
-    if (!metadata.blockingBuffer.trim()) {
-      patch.blockingBuffer = LAB_WORKFLOW_SUGGESTIONS.standardProtocolMetadata.blockingBuffer;
+    if (!metadata.blockingBuffer.trim() && standardProtocol.blockingBuffer) {
+      patch.blockingBuffer = standardProtocol.blockingBuffer;
+    }
+    if (!metadata.membrane.trim() && standardProtocol.membrane) {
+      patch.membrane = standardProtocol.membrane;
+    }
+    if (!metadata.lysisBuffer.trim() && standardProtocol.lysisBuffer) {
+      patch.lysisBuffer = standardProtocol.lysisBuffer;
     }
     if (Object.keys(patch).length > 0) {
       updateMetadata(patch);
@@ -133,43 +168,6 @@ export const NotebookAndExportView: React.FC = () => {
     } else {
       showToast('Standard metadata fields already populated');
     }
-  };
-
-  const handleFillEmptySecondaries = () => {
-    let updatedCount = 0;
-    const applyIfEmpty = (
-      stripId: string,
-      channelKey: string,
-      ab: (typeof strips)[number]['antibody'],
-      isSecondary: boolean
-    ) => {
-      const is700 = channelKey === '700' || channelKey.startsWith('700');
-      const std = is700
-        ? LAB_WORKFLOW_SUGGESTIONS.standardSecondaries.ch700
-        : LAB_WORKFLOW_SUGGESTIONS.standardSecondaries.ch800;
-      const patch: Partial<typeof ab> = {};
-      if (!ab.secondaryAb.trim()) patch.secondaryAb = std.ab;
-      if (!ab.secondaryDilution.trim()) patch.secondaryDilution = std.dilution;
-      if (Object.keys(patch).length > 0) {
-        updateStripAntibody(stripId, patch, isSecondary);
-        updatedCount++;
-      }
-    };
-    for (const st of strips) {
-      if (st.displayMode === 'dual' && st.dualChannels) {
-        applyIfEmpty(st.id, st.dualChannels.ch700Key, st.antibody, false);
-        if (st.antibodySecondaryChannel) {
-          applyIfEmpty(st.id, st.dualChannels.ch800Key, st.antibodySecondaryChannel, true);
-        }
-      } else {
-        applyIfEmpty(st.id, st.channel, st.antibody, false);
-      }
-    }
-    showToast(
-      updatedCount > 0
-        ? `Filled standard secondaries for ${updatedCount} channel${updatedCount === 1 ? '' : 's'}`
-        : 'All secondary antibody fields already populated'
-    );
   };
 
   return (
@@ -391,25 +389,38 @@ export const NotebookAndExportView: React.FC = () => {
                 <span className="text-[var(--fg-muted)] font-medium mr-1">Standard Workflow Suggestions:</span>
                 <button
                   type="button"
-                  onClick={() => updateMetadata({ transferConditions: 'iBlot3 (BroadRange)' })}
+                  onClick={() =>
+                    updateMetadata({ transferConditions: standardProtocol.transferConditions })
+                  }
                   className="px-2 py-0.5 rounded bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] text-[var(--fg)]"
                 >
-                  Transfer: iBlot3 (BroadRange)
+                  Transfer: {standardProtocol.transferConditions}
                 </button>
                 <button
                   type="button"
-                  onClick={() => updateMetadata({ gelType: '4–20% Bio-Rad TGX' })}
+                  onClick={() => updateMetadata({ gelType: standardProtocol.gelType })}
                   className="px-2 py-0.5 rounded bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] text-[var(--fg)]"
                 >
-                  Gel: 4–20% Bio-Rad TGX
+                  Gel: {standardProtocol.gelType}
                 </button>
                 <button
                   type="button"
-                  onClick={() => updateMetadata({ blockingBuffer: 'Intercept TBS' })}
+                  onClick={() =>
+                    updateMetadata({ blockingBuffer: standardProtocol.blockingBuffer })
+                  }
                   className="px-2 py-0.5 rounded bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] text-[var(--fg)]"
                 >
-                  Blocking: Intercept TBS
+                  Blocking: {standardProtocol.blockingBuffer}
                 </button>
+                {standardProtocol.membrane && (
+                  <button
+                    type="button"
+                    onClick={() => updateMetadata({ membrane: standardProtocol.membrane })}
+                    className="px-2 py-0.5 rounded bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] text-[var(--fg)]"
+                  >
+                    Membrane: {standardProtocol.membrane}
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={handleFillEmptyStandardMetadata}
@@ -422,12 +433,42 @@ export const NotebookAndExportView: React.FC = () => {
               <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
                 {field('Cell Lines / Samples', 'cellLines', 'e.g. MOLM-14, MV-411')}
                 {field('Treatment / Timepoint', 'treatment', 'e.g. Drug A 1 μM, 30 min')}
-                {field('Lysis Buffer', 'lysisBuffer', 'e.g. RIPA + inhibitors', 'bwz-meta-lysis')}
+                {field(
+                  'Lysis Buffer',
+                  'lysisBuffer',
+                  `e.g. ${standardProtocol.lysisBuffer || 'RIPA + inhibitors'}`,
+                  'bwz-meta-lysis',
+                  'lysisBuffer'
+                )}
                 {field('Protein Loaded (μg)', 'proteinLoadUg', 'e.g. 20')}
-                {field('Gel Type', 'gelType', 'e.g. 4–20% Bio-Rad TGX', 'bwz-meta-gel')}
-                {field('Membrane', 'membrane', 'e.g. iBlot3 Nitrocellulose', 'bwz-meta-membrane')}
-                {field('Blocking Buffer', 'blockingBuffer', 'e.g. Intercept TBS', 'bwz-meta-blocking')}
-                {field('Transfer Conditions', 'transferConditions', 'e.g. iBlot3 (BroadRange)', 'bwz-meta-transfer')}
+                {field(
+                  'Gel Type',
+                  'gelType',
+                  `e.g. ${standardProtocol.gelType}`,
+                  'bwz-meta-gel',
+                  'gelType'
+                )}
+                {field(
+                  'Membrane',
+                  'membrane',
+                  `e.g. ${standardProtocol.membrane || 'iBlot3 Nitrocellulose'}`,
+                  'bwz-meta-membrane',
+                  'membrane'
+                )}
+                {field(
+                  'Blocking Buffer',
+                  'blockingBuffer',
+                  `e.g. ${standardProtocol.blockingBuffer}`,
+                  'bwz-meta-blocking',
+                  'blockingBuffer'
+                )}
+                {field(
+                  'Transfer Conditions',
+                  'transferConditions',
+                  `e.g. ${standardProtocol.transferConditions}`,
+                  'bwz-meta-transfer',
+                  'transferConditions'
+                )}
               </div>
 
               <label className="space-y-1 block">
@@ -438,19 +479,19 @@ export const NotebookAndExportView: React.FC = () => {
           )}
 
           <datalist id="bwz-meta-lysis">
-            {LAB_WORKFLOW_SUGGESTIONS.lysisBuffer.map((v) => <option key={v} value={v} />)}
+            {lysisOptions.map((v) => <option key={v} value={v} />)}
           </datalist>
           <datalist id="bwz-meta-gel">
-            {LAB_WORKFLOW_SUGGESTIONS.gelType.map((v) => <option key={v} value={v} />)}
+            {gelOptions.map((v) => <option key={v} value={v} />)}
           </datalist>
           <datalist id="bwz-meta-membrane">
-            {LAB_WORKFLOW_SUGGESTIONS.membrane.map((v) => <option key={v} value={v} />)}
+            {membraneOptions.map((v) => <option key={v} value={v} />)}
           </datalist>
           <datalist id="bwz-meta-blocking">
-            {LAB_WORKFLOW_SUGGESTIONS.blockingBuffer.map((v) => <option key={v} value={v} />)}
+            {blockingOptions.map((v) => <option key={v} value={v} />)}
           </datalist>
           <datalist id="bwz-meta-transfer">
-            {LAB_WORKFLOW_SUGGESTIONS.transferConditions.map((v) => <option key={v} value={v} />)}
+            {transferOptions.map((v) => <option key={v} value={v} />)}
           </datalist>
         </section>
 
@@ -470,15 +511,6 @@ export const NotebookAndExportView: React.FC = () => {
                 </p>
               </div>
             </button>
-            {showAntibodyRegistry && strips.length > 0 && (
-              <button
-                type="button"
-                onClick={handleFillEmptySecondaries}
-                className="px-2.5 py-1.5 rounded bg-[var(--accent-soft)] hover:opacity-90 border border-[var(--accent-border)] text-[11px] text-[var(--accent-text)] font-medium"
-              >
-                Fill Empty Secondaries (800→LiCor 800 CW, 700→AlexaFluor 680+, 1:20000)
-              </button>
-            )}
           </div>
           {showAntibodyRegistry && (strips.length === 0 ? (
             <p className="text-xs text-[var(--fg-muted)] py-3">No protein strips created yet.</p>
@@ -500,43 +532,103 @@ export const NotebookAndExportView: React.FC = () => {
                 </thead>
                 <tbody className="divide-y divide-[var(--border)]">
                   {strips.flatMap((st) => {
-                    const rows: { key: string; label: string; ab: typeof st.antibody; isSec: boolean }[] = [];
+                    const rows: {
+                      key: string;
+                      label: string;
+                      channelKey: string;
+                      ab: typeof st.antibody;
+                      isSec: boolean;
+                    }[] = [];
                     if (st.displayMode === 'dual' && st.dualChannels) {
-                      rows.push({ key: `${st.id}-a`, label: `${st.name} (${st.dualChannels.ch700Key})`, ab: st.antibody, isSec: false });
-                      if (st.antibodySecondaryChannel) rows.push({ key: `${st.id}-b`, label: `${st.name} (${st.dualChannels.ch800Key})`, ab: st.antibodySecondaryChannel, isSec: true });
+                      rows.push({
+                        key: `${st.id}-a`,
+                        label: `${st.name} (${st.dualChannels.ch700Key})`,
+                        channelKey: st.dualChannels.ch700Key,
+                        ab: st.antibody,
+                        isSec: false,
+                      });
+                      if (st.antibodySecondaryChannel) {
+                        rows.push({
+                          key: `${st.id}-b`,
+                          label: `${st.name} (${st.dualChannels.ch800Key})`,
+                          channelKey: st.dualChannels.ch800Key,
+                          ab: st.antibodySecondaryChannel,
+                          isSec: true,
+                        });
+                      }
                     } else {
-                      rows.push({ key: st.id, label: `${st.name} (${st.channel})`, ab: st.antibody, isSec: false });
+                      rows.push({
+                        key: st.id,
+                        label: `${st.name} (${st.channel})`,
+                        channelKey: st.channel,
+                        ab: st.antibody,
+                        isSec: false,
+                      });
                     }
-                    const listMap: Partial<Record<keyof typeof st.antibody, string>> = {
-                      primaryHost: 'bwz-reg-host',
-                      primaryIncubation: 'bwz-reg-incubation',
-                      secondaryAb: 'bwz-reg-sec-ab',
-                      secondaryDilution: 'bwz-reg-sec-dil',
+                    const rememberMap: Partial<Record<keyof typeof st.antibody, DropdownOptionField>> = {
+                      primaryHost: 'primaryHost',
+                      primaryIncubation: 'primaryIncubation',
+                      secondaryAb: 'secondaryAb',
+                      secondaryDilution: 'secondaryDilution',
                     };
-                    return rows.map((row) => (
-                      <tr key={row.key}>
-                        <td className="py-1.5 pr-2 font-medium text-[var(--fg)] whitespace-nowrap text-[11px]">{row.label}</td>
-                        {(['target', 'primaryVendor', 'primaryCatalog', 'primaryHost', 'primaryDilution', 'primaryIncubation', 'secondaryAb', 'secondaryDilution'] as const).map((k) => (
-                          <td key={k} className="py-1 px-1">
-                            <input list={listMap[k]} value={row.ab[k]} onChange={(e) => updateStripAntibody(st.id, { [k]: e.target.value }, row.isSec)} className="w-20 bg-[var(--bg-input)] border border-[var(--border)] rounded px-1.5 py-0.5 text-[11px] text-[var(--fg)]" />
-                          </td>
-                        ))}
-                      </tr>
-                    ));
+                    return rows.map((row) => {
+                      const chLower = row.channelKey.trim().toLowerCase();
+                      const secListId =
+                        chLower === '700' || chLower.startsWith('700')
+                          ? 'bwz-reg-sec-ab-700'
+                          : chLower === '800' || chLower.startsWith('800')
+                            ? 'bwz-reg-sec-ab-800'
+                            : 'bwz-reg-sec-ab-other';
+                      const listMap: Partial<Record<keyof typeof st.antibody, string>> = {
+                        primaryHost: 'bwz-reg-host',
+                        primaryIncubation: 'bwz-reg-incubation',
+                        secondaryAb: secListId,
+                        secondaryDilution: 'bwz-reg-sec-dil',
+                      };
+                      return (
+                        <tr key={row.key}>
+                          <td className="py-1.5 pr-2 font-medium text-[var(--fg)] whitespace-nowrap text-[11px]">{row.label}</td>
+                          {(['target', 'primaryVendor', 'primaryCatalog', 'primaryHost', 'primaryDilution', 'primaryIncubation', 'secondaryAb', 'secondaryDilution'] as const).map((k) => {
+                            const rememberField = rememberMap[k];
+                            return (
+                              <td key={k} className="py-1 px-1">
+                                <input
+                                  list={listMap[k]}
+                                  value={row.ab[k]}
+                                  onChange={(e) => updateStripAntibody(st.id, { [k]: e.target.value }, row.isSec)}
+                                  onBlur={
+                                    rememberField
+                                      ? (e) => rememberDropdownOption(rememberField, e.target.value)
+                                      : undefined
+                                  }
+                                  className="w-20 bg-[var(--bg-input)] border border-[var(--border)] rounded px-1.5 py-0.5 text-[11px] text-[var(--fg)]"
+                                />
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      );
+                    });
                   })}
                 </tbody>
               </table>
               <datalist id="bwz-reg-host">
-                {LAB_WORKFLOW_SUGGESTIONS.primaryHost.map((v) => <option key={v} value={v} />)}
+                {hostOptions.map((v) => <option key={v} value={v} />)}
               </datalist>
               <datalist id="bwz-reg-incubation">
-                {LAB_WORKFLOW_SUGGESTIONS.primaryIncubation.map((v) => <option key={v} value={v} />)}
+                {incubationOptions.map((v) => <option key={v} value={v} />)}
               </datalist>
-              <datalist id="bwz-reg-sec-ab">
-                {LAB_WORKFLOW_SUGGESTIONS.secondaryAb.map((v) => <option key={v} value={v} />)}
+              <datalist id="bwz-reg-sec-ab-700">
+                {secAb700Options.map((v) => <option key={v} value={v} />)}
+              </datalist>
+              <datalist id="bwz-reg-sec-ab-800">
+                {secAb800Options.map((v) => <option key={v} value={v} />)}
+              </datalist>
+              <datalist id="bwz-reg-sec-ab-other">
+                {secAbOtherOptions.map((v) => <option key={v} value={v} />)}
               </datalist>
               <datalist id="bwz-reg-sec-dil">
-                {LAB_WORKFLOW_SUGGESTIONS.secondaryDilution.map((v) => <option key={v} value={v} />)}
+                {secDilutionOptions.map((v) => <option key={v} value={v} />)}
               </datalist>
             </div>
           ))}
