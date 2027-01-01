@@ -83,7 +83,7 @@ Saturated pixel counts are evaluated against the original unrotated sensor pixel
   - `strips/<idx>_<name>_full.tif` (uncompressed 8-bit RGB TIFFs)
   - `metadata_and_audit.xlsx` (`Experiment`, `Lanes`, `Strips_Antibodies`, `Lane_Table`, `Audit_Trail`, and `Quantification` when enabled)
   - `audit_trail.json` (structured schema v1 log with per-channel SHA-256 hashes, acquisition metadata, levels, linear compliance, crops, DPI, label collisions, and quantification warnings)
-  - `project.bwz.json` (human-readable state) and `project.bwz.zip` (self-contained reopenable bundle preserving unmodified raw source bytes)
+  - `project.bwz.json` (human-readable state) and `project.bwz.zip` (self-contained reopenable bundle preserving raw channel bytes, including extracted pixel planes for Bio-Rad `.scn`/`.mscn` and channel TIFF/image bytes for LI-COR/TIFF/PNG, plus project state; retain the original scanner files for long-term archival)
 - **Crash-safe workspace saves:** Local saves use a write-ahead transaction journal (`atomicWorkspaceWriter.ts`) with SHA-256 verification and automatic rollback or complete-forward recovery if a write is interrupted, and prompt before overwriting existing outputs.
 
 ## 5. Sample Manuscript Methods Text

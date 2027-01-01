@@ -6,9 +6,9 @@
 
 **A reproducible Western blot workflow for humans and AI agents.**
 
-BlotWizard is a free, open-source Western blot figure builder that runs locally on your computer. Use the interactive app on its own or optionally connect an AI agent; it takes raw imager scans to editable figures with uncropped source data and an audit trail, without requiring an account or uploading data to the cloud.
+BlotWizard is a free, open-source Western blot figure builder that runs locally on your computer. The interactive app requires no account and never uploads data to the cloud; it takes raw imager scans to editable figures with uncropped source data and an audit trail. If you enable optional AI agent mode, your AI host app may send rendered blot previews and project metadata to its configured LLM provider (see [PRIVACY.md](PRIVACY.md)).
 
-**[Open BlotWizard in your browser](https://benjaminreisman.com/BlotWizard/)** (runs locally in your browser tab; see [PRIVACY.md](PRIVACY.md)).
+**[Open BlotWizard in your browser](https://benjaminreisman.com/BlotWizard/)** (runs locally in your browser tab).
 
 > **Early release (v0.2.0):** BlotWizard is in active beta development. Always review exported figures, quantification, and source-data supplements before publication.
 
@@ -46,8 +46,8 @@ See [INSTALL.md](INSTALL.md) for full setup instructions (browser, macOS launche
 | `exports/<name>_SourceData_Audit.pdf` | Multi-page source-data supplement with experiment metadata, antibody table, and full uncropped blots marked with red dashed crop outlines. |
 | `strips/*.tif` | Uncompressed 8-bit RGB TIFFs of each strip's full rotated blot. |
 | `metadata_and_audit.xlsx` | Excel workbook covering experiment metadata, lanes, antibodies, audit trail, and quantification results. |
-| `audit_trail.json` | Machine-readable provenance log (raw file SHA-256 checksums, display levels, linear compliance, DPI, and warnings). |
-| `project.bwz.zip` | Self-contained, reopenable project bundle containing the unmodified raw source files. |
+| `audit_trail.json` | Machine-readable provenance log (raw channel SHA-256 checksums, display levels, linear compliance, DPI, and warnings). |
+| `project.bwz.zip` | Self-contained, reopenable project bundle containing the raw channel image data and project state (retain original scanner files for archival use). |
 
 ## Documentation
 

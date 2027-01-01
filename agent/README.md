@@ -74,7 +74,7 @@ Paired with the workflow SOP in [skills/blotwizard/SKILL.md](skills/blotwizard/S
 
 ## Seamless Human Handoff
 
-Every exported workspace contains `project.bwz.zip` (with unmodified raw source bytes). With the local BlotWizard server running (`npm run dev` or `Launch BlotWizard.command`), open the agent's exact `guiOpenUrl`:
+Every exported workspace contains `project.bwz.zip` (with raw channel data and project state; retain your original scanner files for archival use). With the local BlotWizard server running (`npm run dev` on port `5173`, or `Launch BlotWizard.command` on port `5178`), open the agent's exact `guiOpenUrl`:
 
 ```text
 http://localhost:5173/?open=/absolute/path/to/workspace/project.bwz.zip
