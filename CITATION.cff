@@ -13,7 +13,7 @@ version: 0.2.0
 license: MIT
 repository-code: "https://github.com/bjreisman/BlotWizard"
 url: "https://benjaminreisman.com/BlotWizard/"
-abstract: "A reproducible Western blot workflow for humans and AI agents."
+abstract: "A reproducible Western blot workflow for humans and agents"
 keywords:
   - western-blot
   - reproducibility
