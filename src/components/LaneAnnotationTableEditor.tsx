@@ -23,7 +23,7 @@ import {
   normalizeBinaryCell,
 } from '../lib/laneAnnotations';
 import { triggerDownload } from '../lib/rasterExporter';
-import { useProjectStore } from '../store/useProjectStore';
+import { hasOpenModalDialog, useProjectStore } from '../store/useProjectStore';
 import type {
   AnnotationDock,
   AnnotationRowType,
@@ -113,6 +113,7 @@ export const LaneAnnotationTableEditor: React.FC<LaneAnnotationTableEditorProps>
   useEffect(() => {
     if (!stylePopover) return;
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || hasOpenModalDialog(useProjectStore.getState())) return;
       if (e.key === 'Escape') setStylePopover(null);
     };
     const onPointerDown = (e: PointerEvent) => {

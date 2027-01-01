@@ -106,11 +106,17 @@ describe('Tier 0 defaults, MW unit modes, dual-channel hashes, and shared audit 
     expect(headlessStrip.dualColorScheme).toBe('magenta-green');
   });
 
-  it('resolves mwUnitMode cleanly with backwards compatibility and emits kDa header in linked SVG by default', () => {
+  it('resolves mwUnitMode cleanly, gives new projects explicit header mode, and preserves legacy showMwHeaderKda: false layouts as none', () => {
     const defaults = createDefaultFigureSettings();
+    expect(defaults.mwUnitMode).toBe('header');
     expect(resolveMwUnitMode(defaults)).toBe('header');
     expect(resolveMwUnitMode({ ...defaults, showMwHeaderKda: true })).toBe('inline');
     expect(resolveMwUnitMode({ ...defaults, mwUnitMode: 'none' })).toBe('none');
+
+    // Legacy saved project (pre-mwUnitMode) with showMwHeaderKda: false MUST stay 'none' (no kDa header added)
+    const { mwUnitMode: _omitted, ...legacyOffSettings } = defaults;
+    expect(resolveMwUnitMode(legacyOffSettings)).toBe('none');
+    expect(resolveMwUnitMode({ ...legacyOffSettings, showMwHeaderKda: true })).toBe('inline');
 
     const blot = makeDualBlot();
     const project: ProjectData = {
@@ -150,6 +156,13 @@ describe('Tier 0 defaults, MW unit modes, dual-channel hashes, and shared audit 
     const svgDefault = exportLinkedSvg(project, { s1: '../strips/01_pAKT_full.tif' });
     expect(svgDefault).toContain('>kDa</text>');
     expect(svgDefault).toContain('>60</text>');
+
+    const svgLegacyOff = exportLinkedSvg(
+      { ...project, figureSettings: legacyOffSettings },
+      { s1: '../strips/01_pAKT_full.tif' }
+    );
+    expect(svgLegacyOff).not.toContain('>kDa</text>');
+    expect(svgLegacyOff).toContain('>60</text>');
 
     const svgNone = exportLinkedSvg(
       { ...project, figureSettings: { ...defaults, mwUnitMode: 'none' } },

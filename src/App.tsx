@@ -11,11 +11,12 @@ import { ImportSetupView } from './components/ImportSetupView';
 import { MobileLandingView } from './components/MobileLandingView';
 import { NotebookAndExportView } from './components/NotebookAndExportView';
 import { OverwriteConfirmModal } from './components/OverwriteConfirmModal';
+import { PreferencesModal } from './components/PreferencesModal';
 import { QuantificationView } from './components/QuantificationView';
 import { StripInspector } from './components/StripInspector';
 import { TopBar } from './components/TopBar';
 import { useMobileGate } from './lib/mobileViewport';
-import { useProjectStore } from './store/useProjectStore';
+import { hasOpenModalDialog, useProjectStore } from './store/useProjectStore';
 
 export const App: React.FC = () => {
   const { showMobileLanding, continueToWorkspace } = useMobileGate();
@@ -36,6 +37,11 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (showMobileLanding) return;
     const onKeyDown = (e: KeyboardEvent) => {
+      const state = useProjectStore.getState();
+      if (e.defaultPrevented || hasOpenModalDialog(state)) {
+        return;
+      }
+
       const target = e.target as HTMLElement | null;
       const isInput =
         target &&
@@ -49,7 +55,6 @@ export const App: React.FC = () => {
       }
 
       if (isInput) return;
-      const state = useProjectStore.getState();
       if (state.activeTab === 'blots' && state.selectedStripId && state.editorTool === 'crop') {
         const strip = state.strips.find((s) => s.id === state.selectedStripId);
         if (!strip) return;
@@ -121,6 +126,7 @@ export const App: React.FC = () => {
       <LabelCollisionReviewModal />
       <OverwriteConfirmModal />
       <AboutModal />
+      <PreferencesModal />
 
       {toastMessage && (
         <div className="fixed bottom-4 right-4 z-50 bg-[var(--bg-card)] border border-[var(--accent-border)] text-[var(--fg)] text-xs px-3.5 py-2 rounded-lg shadow-xl">

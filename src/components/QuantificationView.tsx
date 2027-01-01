@@ -32,7 +32,7 @@ import {
   quantificationToTsv,
 } from '../lib/quantification';
 import { triggerDownload } from '../lib/rasterExporter';
-import { useProjectStore } from '../store/useProjectStore';
+import { hasOpenModalDialog, useProjectStore } from '../store/useProjectStore';
 
 type RoiDrag =
   | {
@@ -139,6 +139,7 @@ export const QuantificationView: React.FC = () => {
   useEffect(() => {
     if (!isAddingBand) return;
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || hasOpenModalDialog(useProjectStore.getState())) return;
       if (e.key === 'Escape') {
         setAddBandBaseKey(null);
       }

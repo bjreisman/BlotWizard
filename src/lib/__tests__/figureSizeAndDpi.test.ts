@@ -394,6 +394,13 @@ describe('figure size control and target DPI behavior', () => {
     expect(layoutNone.mwHeader).toBeUndefined();
     expect(layoutNone.placedStrips[0].mwMarkers[0].label).toBe('50');
 
+    // Legacy saved project (mwUnitMode omitted, showMwHeaderKda: false) preserves bare numbers with no header
+    const { mwUnitMode: _omitted, ...legacySettings } = baseSettings;
+    const layoutLegacy = computeFigureLayout([blot], [strip], lanes, [], legacySettings);
+    expect(layoutLegacy.mwHeader).toBeUndefined();
+    expect(layoutLegacy.placedStrips[0].mwMarkers[0].label).toBe('50');
+    expect(layoutLegacy.stripsAreaY).toBe(layoutNone.stripsAreaY);
+
     // Reserves top space when there are no lane labels so 'kDa' never clips the top edge
     const noLanesLayout = computeFigureLayout([blot], [strip], [], [], baseSettings);
     expect(noLanesLayout.mwHeader).toBeDefined();

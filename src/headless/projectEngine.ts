@@ -25,6 +25,7 @@ import {
   formatStripChannelLabel,
   isStripLinear,
   makeId,
+  normalizeFigureSettingsPatch,
   parseFilenameSuggestions,
   resolveDualChannelPair,
   seedStripChannelAntibodies,
@@ -618,7 +619,10 @@ export function configureFigureAndMetadata(
   }
 ): { figureSettings: FigureSettings; metadata: ExperimentMetadata } {
   if (input.figureSettings) {
-    project.figureSettings = { ...project.figureSettings, ...input.figureSettings };
+    project.figureSettings = {
+      ...project.figureSettings,
+      ...normalizeFigureSettingsPatch(input.figureSettings),
+    };
   }
   if (input.metadata) {
     project.metadata = { ...project.metadata, ...input.metadata };

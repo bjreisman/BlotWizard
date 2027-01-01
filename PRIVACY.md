@@ -10,7 +10,7 @@ When you open the hosted web app:
 
 - **Client-side processing:** All file decoding (LI-COR `.zip`, Bio-Rad `.scn`/`.mscn`, TIFF, PNG, Excel), rendering, densitometry, PDF/SVG generation, and `.bwz.zip` bundling execute locally inside your browser tab.
 - **No outbound data requests:** The application makes no external API, analytics, or crash-reporting requests. The `Liberation Sans` fonts used for figure rendering and PDF export are self-hosted from the same origin (`./fonts/`).
-- **Minimal browser storage:** BlotWizard writes only a single preference key to `localStorage` (`blotwizard_theme`, storing `"light"` or `"dark"`). Raw scans and project state stay in memory for your session and are written to disk only when you explicitly save or export.
+- **Minimal browser storage:** BlotWizard writes only local UI preferences to `localStorage`: `blotwizard_theme` (`"light"` or `"dark"`) and `blotwizard_preferences_v1` (your saved figure style defaults, default/custom MW ladders, and remembered dropdown options, all resettable from **Defaults → Reset to Factory Defaults**). Raw scans and project state stay in memory for your session and are written to disk only when you explicitly save or export.
 - **Static hosting note:** The web app is served as static HTML, JS, and CSS files via GitHub Pages. Standard web server, CDN, or DNS access logs for loading those static site assets are governed by GitHub Pages, while your blot files, filenames, labels, and metadata are never transmitted over the network.
 
 ## 2. Local Mode (`Launch BlotWizard.command` or `npm run dev`)

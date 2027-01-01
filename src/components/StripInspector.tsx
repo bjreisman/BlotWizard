@@ -17,13 +17,17 @@ import {
 import {
   type ChannelColormap,
   type DualColorScheme,
-  LAB_WORKFLOW_SUGGESTIONS,
-  LADDER_PRESETS,
   type ReferenceColor,
   formatChannelDisplayName,
 } from '../types/project';
 import { computeAutoLevels } from '../lib/imageRenderer';
 import { resolveStripLaneMarks } from '../lib/laneDetection';
+import {
+  getDropdownOptions,
+  getPreferredSecondaryForChannel,
+  listAllLadderPresets,
+  resolveLadderPreset,
+} from '../lib/userPreferences';
 import { useProjectStore } from '../store/useProjectStore';
 import { HistogramControl } from './HistogramControl';
 
@@ -53,6 +57,8 @@ export const StripInspector: React.FC = () => {
   const autoDetectStripLanes = useProjectStore((s) => s.autoDetectStripLanes);
   const distributeStripLanesEvenly = useProjectStore((s) => s.distributeStripLanesEvenly);
   const copyStripLanesToSameBlot = useProjectStore((s) => s.copyStripLanesToSameBlot);
+  const userPreferences = useProjectStore((s) => s.userPreferences);
+  const rememberDropdownOption = useProjectStore((s) => s.rememberDropdownOption);
 
   const [customKda, setCustomKda] = useState('50');
   const [abChannelTab, setAbChannelTab] = useState<'primary' | 'secondary'>('primary');
@@ -86,7 +92,8 @@ export const StripInspector: React.FC = () => {
   const ch = blot.channels[strip.channel] ?? Object.values(blot.channels)[0];
   const otherChannels = allChannels.filter((k) => k !== strip.channel);
   const refCh = strip.referenceChannel ? blot.channels[strip.referenceChannel] : undefined;
-  const preset = LADDER_PRESETS[activeMwPreset] ?? LADDER_PRESETS.biorad_all_blue;
+  const allLadderPresets = listAllLadderPresets(userPreferences.workflow.customLadders);
+  const preset = resolveLadderPreset(activeMwPreset, userPreferences.workflow.customLadders);
 
   const isDualMode = strip.displayMode === 'dual' && Boolean(strip.dualChannels);
   const dc = strip.dualChannels;
@@ -102,11 +109,21 @@ export const StripInspector: React.FC = () => {
       ? dc.ch800Key
       : dc.ch700Key
     : strip.channel;
-  const isEditing700 = activeChannelKey === '700' || activeChannelKey.startsWith('700');
-  const isEditing800 = activeChannelKey === '800' || activeChannelKey.startsWith('800');
-  const secondaryPlaceholder = isEditing700
-    ? `e.g. ${LAB_WORKFLOW_SUGGESTIONS.standardSecondaries.ch700.ab}`
-    : `e.g. ${LAB_WORKFLOW_SUGGESTIONS.standardSecondaries.ch800.ab}`;
+  const secondaryPlaceholder = `e.g. ${getPreferredSecondaryForChannel(
+    userPreferences.workflow,
+    activeChannelKey
+  )}`;
+  const secondaryDilutionPlaceholder = `e.g. ${
+    userPreferences.workflow.defaultSecondaryDilution || '1:20000'
+  }`;
+  const primaryIncubationPlaceholder = `e.g. ${
+    userPreferences.workflow.defaultPrimaryIncubation || 'Overnight at 4°C'
+  }`;
+
+  const primaryHostOptions = getDropdownOptions(userPreferences, 'primaryHost');
+  const primaryIncubationOptions = getDropdownOptions(userPreferences, 'primaryIncubation');
+  const secondaryAbOptions = getDropdownOptions(userPreferences, 'secondaryAb', activeChannelKey);
+  const secondaryDilutionOptions = getDropdownOptions(userPreferences, 'secondaryDilution');
 
   const updateActiveAb = (field: keyof typeof activeAb, value: string) => {
     updateStripAntibody(strip.id, { [field]: value }, abChannelTab === 'secondary' && isDualMode);
@@ -127,15 +144,6 @@ export const StripInspector: React.FC = () => {
   const isLaneSectionOpen = editorTool === 'lanes' || laneMarksExpanded;
   const isMwPickerOpen = editorTool === 'mw' || mwPickerOpen;
   const hasFlipOrRightAngle = strip.flipH || strip.flipV || Math.abs(strip.rotationDeg) >= 15;
-
-  const applyStandardSecondary = (presetKey: 'ch800' | 'ch700') => {
-    const std = LAB_WORKFLOW_SUGGESTIONS.standardSecondaries[presetKey];
-    updateStripAntibody(
-      strip.id,
-      { secondaryAb: std.ab, secondaryDilution: std.dilution },
-      abChannelTab === 'secondary' && isDualMode
-    );
-  };
 
   return (
     <aside className="w-[340px] shrink-0 bg-[var(--bg-panel)] border-l border-[var(--border)] overflow-y-auto p-3 space-y-3.5 text-xs">
@@ -616,12 +624,15 @@ export const StripInspector: React.FC = () => {
           {isMwPickerOpen && (
             <div className="space-y-1.5">
               <select
-                value={activeMwPreset}
+                value={preset.id}
                 onChange={(e) => setActiveMwPreset(e.target.value)}
                 className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded px-2 py-1 text-[10.5px] text-[var(--fg)]"
               >
-                {Object.entries(LADDER_PRESETS).map(([key, p]) => (
-                  <option key={key} value={key}>{p.name}</option>
+                {allLadderPresets.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                    {p.isCustom ? ' (Custom)' : ''}
+                  </option>
                 ))}
               </select>
               <div className="flex flex-wrap gap-1">
@@ -761,7 +772,15 @@ export const StripInspector: React.FC = () => {
               </label>
               <label className="space-y-0.5">
                 <span className="text-[10px] text-[var(--fg-muted)]">Host</span>
-                <input type="text" list="bwz-primary-host" value={activeAb.primaryHost} onChange={(e) => updateActiveAb('primaryHost', e.target.value)} placeholder="e.g. Rabbit" className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded px-1.5 py-1 text-[var(--fg)] placeholder:text-[var(--fg-muted)] placeholder:opacity-60" />
+                <input
+                  type="text"
+                  list="bwz-primary-host"
+                  value={activeAb.primaryHost}
+                  onChange={(e) => updateActiveAb('primaryHost', e.target.value)}
+                  onBlur={(e) => rememberDropdownOption('primaryHost', e.target.value)}
+                  placeholder="e.g. Rabbit"
+                  className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded px-1.5 py-1 text-[var(--fg)] placeholder:text-[var(--fg-muted)] placeholder:opacity-60"
+                />
               </label>
               <label className="space-y-0.5">
                 <span className="text-[10px] text-[var(--fg-muted)]">Dilution</span>
@@ -769,59 +788,55 @@ export const StripInspector: React.FC = () => {
               </label>
               <label className="col-span-2 space-y-0.5">
                 <span className="text-[10px] text-[var(--fg-muted)]">Incubation</span>
-                <input type="text" list="bwz-primary-incubation" value={activeAb.primaryIncubation} onChange={(e) => updateActiveAb('primaryIncubation', e.target.value)} placeholder="e.g. Overnight at 4°C" className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded px-1.5 py-1 text-[var(--fg)] placeholder:text-[var(--fg-muted)] placeholder:opacity-60" />
+                <input
+                  type="text"
+                  list="bwz-primary-incubation"
+                  value={activeAb.primaryIncubation}
+                  onChange={(e) => updateActiveAb('primaryIncubation', e.target.value)}
+                  onBlur={(e) => rememberDropdownOption('primaryIncubation', e.target.value)}
+                  placeholder={primaryIncubationPlaceholder}
+                  className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded px-1.5 py-1 text-[var(--fg)] placeholder:text-[var(--fg-muted)] placeholder:opacity-60"
+                />
               </label>
               <label className="space-y-0.5">
                 <span className="text-[10px] text-[var(--fg-muted)]">Secondary Ab</span>
-                <input type="text" list="bwz-secondary-ab" value={activeAb.secondaryAb} onChange={(e) => updateActiveAb('secondaryAb', e.target.value)} placeholder={secondaryPlaceholder} className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded px-1.5 py-1 text-[var(--fg)] placeholder:text-[var(--fg-muted)] placeholder:opacity-60" />
+                <input
+                  type="text"
+                  list="bwz-secondary-ab"
+                  value={activeAb.secondaryAb}
+                  onChange={(e) => updateActiveAb('secondaryAb', e.target.value)}
+                  onBlur={(e) => rememberDropdownOption('secondaryAb', e.target.value)}
+                  placeholder={secondaryPlaceholder}
+                  className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded px-1.5 py-1 text-[var(--fg)] placeholder:text-[var(--fg-muted)] placeholder:opacity-60"
+                />
               </label>
               <label className="space-y-0.5">
                 <span className="text-[10px] text-[var(--fg-muted)]">Sec. Dilution</span>
-                <input type="text" list="bwz-secondary-dilution" value={activeAb.secondaryDilution} onChange={(e) => updateActiveAb('secondaryDilution', e.target.value)} placeholder="e.g. 1:20000" className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded px-1.5 py-1 text-[var(--fg)] placeholder:text-[var(--fg-muted)] placeholder:opacity-60" />
+                <input
+                  type="text"
+                  list="bwz-secondary-dilution"
+                  value={activeAb.secondaryDilution}
+                  onChange={(e) => updateActiveAb('secondaryDilution', e.target.value)}
+                  onBlur={(e) => rememberDropdownOption('secondaryDilution', e.target.value)}
+                  placeholder={secondaryDilutionPlaceholder}
+                  className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded px-1.5 py-1 text-[var(--fg)] placeholder:text-[var(--fg-muted)] placeholder:opacity-60"
+                />
               </label>
-            </div>
-
-            <div className="space-y-1 pt-0.5">
-              <span className="text-[10px] text-[var(--fg-muted)] block">Quick-fill secondary:</span>
-              <div className="flex flex-col gap-1">
-                <button
-                  type="button"
-                  onClick={() => applyStandardSecondary('ch800')}
-                  className={`w-full text-left px-2 py-1 rounded text-[10px] border transition-colors ${
-                    isEditing800
-                      ? 'bg-[var(--ch800-bg)] border-[var(--ch800-border)] text-[var(--ch800-fg)] font-medium'
-                      : 'bg-[var(--bg-card)] border-[var(--border)] text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)]'
-                  }`}
-                >
-                  800 nm: LiCor 800 CW · 1:20000
-                </button>
-                <button
-                  type="button"
-                  onClick={() => applyStandardSecondary('ch700')}
-                  className={`w-full text-left px-2 py-1 rounded text-[10px] border transition-colors ${
-                    isEditing700
-                      ? 'bg-[var(--ch700-bg)] border-[var(--ch700-border)] text-[var(--ch700-fg)] font-medium'
-                      : 'bg-[var(--bg-card)] border-[var(--border)] text-[var(--fg-secondary)] hover:bg-[var(--bg-hover)]'
-                  }`}
-                >
-                  700 nm: AlexaFluor 680+ · 1:20000
-                </button>
-              </div>
             </div>
           </div>
         )}
 
         <datalist id="bwz-primary-host">
-          {LAB_WORKFLOW_SUGGESTIONS.primaryHost.map((v) => <option key={v} value={v} />)}
+          {primaryHostOptions.map((v) => <option key={v} value={v} />)}
         </datalist>
         <datalist id="bwz-primary-incubation">
-          {LAB_WORKFLOW_SUGGESTIONS.primaryIncubation.map((v) => <option key={v} value={v} />)}
+          {primaryIncubationOptions.map((v) => <option key={v} value={v} />)}
         </datalist>
         <datalist id="bwz-secondary-ab">
-          {LAB_WORKFLOW_SUGGESTIONS.secondaryAb.map((v) => <option key={v} value={v} />)}
+          {secondaryAbOptions.map((v) => <option key={v} value={v} />)}
         </datalist>
         <datalist id="bwz-secondary-dilution">
-          {LAB_WORKFLOW_SUGGESTIONS.secondaryDilution.map((v) => <option key={v} value={v} />)}
+          {secondaryDilutionOptions.map((v) => <option key={v} value={v} />)}
         </datalist>
       </section>
     </aside>
