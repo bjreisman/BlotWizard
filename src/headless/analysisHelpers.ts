@@ -7,6 +7,7 @@ import {
   type MwMarker,
   type RawChannelBuffer,
   makeId,
+  pickPreferredLadderChannel,
 } from '../types/project';
 import { sampleRotatedRawBuffer } from '../lib/rawSampler';
 
@@ -435,9 +436,7 @@ export function detectLadderPeaks(
   const chKey =
     options?.channel && blot.channels[options.channel]
       ? options.channel
-      : blot.channels['700']
-        ? '700'
-        : Object.keys(blot.channels)[0];
+      : pickPreferredLadderChannel(blot) ?? Object.keys(blot.channels)[0];
   const ch = blot.channels[chKey];
   const plane = sampleRotatedRawBuffer(
     ch,
@@ -787,9 +786,7 @@ export function estimateTiltFromPairedLadders(
   const chKey =
     options?.channel && blot.channels[options.channel]
       ? options.channel
-      : blot.channels['700']
-        ? '700'
-        : Object.keys(blot.channels)[0];
+      : pickPreferredLadderChannel(blot) ?? Object.keys(blot.channels)[0];
   const ch = blot.channels[chKey];
   const w = ch.width;
   const maxTiltDeg = options?.maxTiltDeg ?? 8;

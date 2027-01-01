@@ -65,7 +65,7 @@ import {
 } from './analysisHelpers';
 import {
   loadBundledFontBytesNode,
-  parseBlotFileNode,
+  parseBlotFilesNode,
   renderFigurePreviewPng,
   renderStripFullBlotRgba,
   renderStripResampledRgba,
@@ -130,22 +130,21 @@ export async function importBlotsIntoProject(
   let skippedPreviews = 0;
   let suggestions: MetadataSuggestions | null = null;
 
-  for (const fp of filePaths) {
-    const assets = await parseBlotFileNode(fp);
-    for (const a of assets) {
-      if (a.isPreview && !includePreviews) {
-        skippedPreviews++;
-        continue;
-      }
-      project.blots.push(a);
-      addedBlots.push(a);
-      if (!suggestions) {
-        suggestions = parseFilenameSuggestions(
-          path.basename(fp),
-          a.acquisition.remarks,
-          a.acquisition.timestamp
-        );
-      }
+  const assets = await parseBlotFilesNode(filePaths);
+  for (const a of assets) {
+    if (a.isPreview && !includePreviews) {
+      skippedPreviews++;
+      continue;
+    }
+    project.blots.push(a);
+    addedBlots.push(a);
+    if (!suggestions) {
+      const hintName = a.sourceFullPath ? path.basename(a.sourceFullPath) : a.sourceFileName;
+      suggestions = parseFilenameSuggestions(
+        hintName,
+        a.acquisition.remarks,
+        a.acquisition.timestamp
+      );
     }
   }
 

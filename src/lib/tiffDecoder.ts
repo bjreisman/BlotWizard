@@ -12,6 +12,9 @@ export interface DecodedTiff {
   xResolution?: number;
   yResolution?: number;
   resolutionUnit?: number;
+  imageDescription?: string;
+  pageName?: string;
+  pageIndex?: number;
   min: number;
   max: number;
   p01: number;
@@ -419,7 +422,41 @@ export function computeChannelStats(data: Float32Array): {
   };
 }
 
-export function decodeTiff(bytes: Uint8Array): DecodedTiff {
+function readAsciiTag(
+  bytes: Uint8Array,
+  view: DataView,
+  type: number,
+  count: number,
+  valueOffsetBytes: number,
+  littleEndian: boolean
+): string | undefined {
+  if (type !== 2 || count === 0) return undefined;
+  const totalBytes = count;
+  if (totalBytes > 4) {
+    if (valueOffsetBytes + 4 > view.byteLength) return undefined;
+  } else if (valueOffsetBytes + totalBytes > view.byteLength) {
+    return undefined;
+  }
+  const start = totalBytes <= 4 ? valueOffsetBytes : view.getUint32(valueOffsetBytes, littleEndian);
+  if (start + totalBytes > bytes.byteLength) return undefined;
+  let end = start + totalBytes;
+  while (end > start && bytes[end - 1] === 0) end--;
+  if (end <= start) return undefined;
+  let s = '';
+  for (let i = start; i < end; i++) {
+    s += bytes[i] === 0 ? ' ' : String.fromCharCode(bytes[i]);
+  }
+  const trimmed = s.trim();
+  return trimmed || undefined;
+}
+
+const MAX_TIFF_PAGES = 64;
+
+function readTiffHeader(bytes: Uint8Array): {
+  view: DataView;
+  littleEndian: boolean;
+  firstIfdOffset: number;
+} {
   if (bytes.byteLength < 8) {
     throw new Error('Invalid TIFF: file too short');
   }
@@ -440,24 +477,41 @@ export function decodeTiff(bytes: Uint8Array): DecodedTiff {
     throw new Error(`Unsupported TIFF magic number: ${magic}`);
   }
 
-  const ifdOffset = view.getUint32(4, littleEndian);
-  if (ifdOffset + 2 > bytes.byteLength) {
+  const firstIfdOffset = view.getUint32(4, littleEndian);
+  return { view, littleEndian, firstIfdOffset };
+}
+
+function decodeIfdAtOffset(
+  bytes: Uint8Array,
+  view: DataView,
+  ifdOffset: number,
+  littleEndian: boolean,
+  pageIndex: number
+): { decoded: DecodedTiff; nextIfdOffset: number } {
+  if (ifdOffset <= 0 || ifdOffset + 2 > bytes.byteLength) {
     throw new Error('Invalid TIFF: IFD offset out of bounds');
   }
 
   const numEntries = view.getUint16(ifdOffset, littleEndian);
-  if (ifdOffset + 2 + numEntries * 12 > bytes.byteLength) {
+  const ifdEnd = ifdOffset + 2 + numEntries * 12;
+  if (ifdEnd > bytes.byteLength) {
     throw new Error('Invalid TIFF: truncated IFD');
   }
   const tags = new Map<number, TiffTag>();
+  const asciiTags = new Map<number, string>();
   for (let i = 0; i < numEntries; i++) {
     const entryOffset = ifdOffset + 2 + i * 12;
     const tagId = view.getUint16(entryOffset, littleEndian);
     const type = view.getUint16(entryOffset + 2, littleEndian);
     const count = view.getUint32(entryOffset + 4, littleEndian);
+    if (type === 2 && (tagId === 270 || tagId === 285)) {
+      const str = readAsciiTag(bytes, view, type, count, entryOffset + 8, littleEndian);
+      if (str) asciiTags.set(tagId, str);
+    }
     const values = readTagValues(view, type, count, entryOffset + 8, littleEndian);
     tags.set(tagId, { type, count, values });
   }
+  const nextIfdOffset = ifdEnd + 4 <= bytes.byteLength ? view.getUint32(ifdEnd, littleEndian) : 0;
 
   const getOne = (id: number, fallback: number): number => tags.get(id)?.values[0] ?? fallback;
 
@@ -479,6 +533,8 @@ export function decodeTiff(bytes: Uint8Array): DecodedTiff {
   const xResolution = tags.get(282)?.values[0];
   const yResolution = tags.get(283)?.values[0];
   const resolutionUnit = tags.get(296)?.values[0];
+  const imageDescription = asciiTags.get(270);
+  const pageName = asciiTags.get(285);
 
   if (orientation !== 1) {
     throw new Error(
@@ -618,16 +674,94 @@ export function decodeTiff(bytes: Uint8Array): DecodedTiff {
 
   const stats = computeChannelStats(out);
   return {
-    width,
-    height,
-    data: out,
-    bitDepth,
-    sampleFormat,
-    samplesPerPixel,
-    photometric,
-    xResolution,
-    yResolution,
-    resolutionUnit,
-    ...stats,
+    decoded: {
+      width,
+      height,
+      data: out,
+      bitDepth,
+      sampleFormat,
+      samplesPerPixel,
+      photometric,
+      xResolution,
+      yResolution,
+      resolutionUnit,
+      ...(imageDescription ? { imageDescription } : {}),
+      ...(pageName ? { pageName } : {}),
+      pageIndex,
+      ...stats,
+    },
+    nextIfdOffset,
   };
+}
+
+/**
+ * Decode a single IFD page (defaults to page 0) from a TIFF byte buffer.
+ */
+export function decodeTiff(bytes: Uint8Array, pageIndex = 0): DecodedTiff {
+  if (!Number.isInteger(pageIndex) || pageIndex < 0) {
+    throw new Error(`Invalid TIFF page index: ${pageIndex}`);
+  }
+  const { view, littleEndian, firstIfdOffset } = readTiffHeader(bytes);
+  let currentOffset = firstIfdOffset;
+  const visited = new Set<number>();
+
+  for (let idx = 0; idx <= pageIndex; idx++) {
+    if (currentOffset === 0 || currentOffset + 2 > bytes.byteLength) {
+      if (idx === 0) {
+        throw new Error('Invalid TIFF: IFD offset out of bounds');
+      }
+      throw new Error(`Invalid TIFF: page index ${pageIndex} out of range (found ${idx} page(s))`);
+    }
+    if (visited.has(currentOffset)) {
+      throw new Error('Invalid TIFF: cyclic IFD pointer detected');
+    }
+    visited.add(currentOffset);
+
+    if (idx === pageIndex) {
+      return decodeIfdAtOffset(bytes, view, currentOffset, littleEndian, idx).decoded;
+    }
+
+    const numEntries = view.getUint16(currentOffset, littleEndian);
+    const ifdEnd = currentOffset + 2 + numEntries * 12;
+    if (ifdEnd + 4 > bytes.byteLength) {
+      throw new Error('Invalid TIFF: truncated IFD');
+    }
+    currentOffset = view.getUint32(ifdEnd, littleEndian);
+  }
+
+  throw new Error(`Invalid TIFF: page index ${pageIndex} out of range`);
+}
+
+/**
+ * Decode all IFD pages from a single- or multi-page TIFF byte buffer.
+ */
+export function decodeTiffAllPages(bytes: Uint8Array): DecodedTiff[] {
+  const { view, littleEndian, firstIfdOffset } = readTiffHeader(bytes);
+  const pages: DecodedTiff[] = [];
+  const visited = new Set<number>();
+  let currentOffset = firstIfdOffset;
+
+  while (currentOffset !== 0) {
+    if (pages.length >= MAX_TIFF_PAGES) {
+      throw new Error(`Invalid TIFF: exceeded maximum supported page count (${MAX_TIFF_PAGES})`);
+    }
+    if (visited.has(currentOffset)) {
+      throw new Error('Invalid TIFF: cyclic IFD pointer detected');
+    }
+    visited.add(currentOffset);
+    const { decoded, nextIfdOffset } = decodeIfdAtOffset(
+      bytes,
+      view,
+      currentOffset,
+      littleEndian,
+      pages.length
+    );
+    pages.push(decoded);
+    currentOffset = nextIfdOffset;
+  }
+
+  if (pages.length === 0) {
+    throw new Error('Invalid TIFF: no IFD pages found');
+  }
+  return pages;
 }

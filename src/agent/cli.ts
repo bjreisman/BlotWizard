@@ -161,8 +161,8 @@ function printUsage(): void {
   process.stdout.write(`BlotWizard Headless CLI
 
 Usage:
-  blotwizard inspect <files...> --out <dir> [--include-previews] [--channel <ch>] [--ladder-x <x1,x2>] [--rotation <deg>] [--flip-h] [--flip-v]
-  blotwizard init --out <project.bwz.zip> --input <file> [--input <file2>...] [--excel <file.xlsx>] [--title <t>] [--notebook-id <id>] [--include-previews]
+  blotwizard inspect <files_or_dirs...> --out <dir> [--include-previews] [--channel <ch>] [--ladder-x <x1,x2>] [--rotation <deg>] [--flip-h] [--flip-v]
+  blotwizard init --out <project.bwz.zip> --input <file_or_dir> [--input <file2>...] [--excel <file.xlsx>] [--title <t>] [--notebook-id <id>] [--include-previews]
   blotwizard status <project.bwz.zip>
   blotwizard strip add <project.bwz.zip> --blot <ref> --channel <ch> --name <label> --crop <x,y,w,h> [--crop-space <rotated|unrotated>] [--rotation <deg>] [--flip-h] [--flip-v] [--auto-levels] [--min <n> --max <n>] [--gamma <n> --allow-nonlinear] [--dual] [--dual-scheme <scheme>] [--dual-white-bg] [--antibody <json|file>] [--order <n>]
   blotwizard strip update <project.bwz.zip> --id <stripId> [same flags + --visible <true|false>]

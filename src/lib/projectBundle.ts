@@ -33,6 +33,38 @@ function isTiffHeader(bytes: Uint8Array): boolean {
 }
 
 /**
+ * Decode a raw instrument pixel buffer (e.g. Bio-Rad SCN/MSCN ImageData payload) into Float32Array.
+ * Validates exact byte length so truncated or mismatched buffers fail loudly.
+ */
+export function decodeRawPixelBuffer(
+  bytes: Uint8Array,
+  width: number,
+  height: number,
+  format: 'uint8' | 'uint16_le' | 'uint16_be'
+): Float32Array {
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0) {
+    throw new Error(`Invalid raw pixel buffer dimensions: ${width}x${height}`);
+  }
+  const bytesPerSample = format === 'uint8' ? 1 : 2;
+  const expectedBytes = width * height * bytesPerSample;
+  if (bytes.byteLength !== expectedBytes) {
+    throw new Error(
+      `Raw pixel buffer size mismatch for ${width}x${height} (${format}): expected ${expectedBytes} bytes, got ${bytes.byteLength}`
+    );
+  }
+  const count = width * height;
+  const out = new Float32Array(count);
+  if (format === 'uint8') {
+    for (let i = 0; i < count; i++) out[i] = bytes[i];
+  } else {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const littleEndian = format === 'uint16_le';
+    for (let i = 0; i < count; i++) out[i] = view.getUint16(i * 2, littleEndian);
+  }
+  return out;
+}
+
+/**
  * Save complete BlotWizard project (raw unmodified source bytes + all strips, layout, and lab notes)
  * as a portable .bwz.zip archive.
  */
@@ -43,8 +75,9 @@ export async function exportProjectBundle(project: ProjectData): Promise<Uint8Ar
   for (const blot of project.blots) {
     const chMap: Record<string, SerializedChannelMeta> = {};
     for (const [chName, ch] of Object.entries(blot.channels)) {
-      const ext = isTiffHeader(ch.rawBytes) ? 'tif' : 'bin';
-      const rawPath = `raw/${blot.id}_${chName}.${ext}`;
+      const safeCh = chName.replace(/[^a-zA-Z0-9._-]/g, '_');
+      const ext = ch.rawEncoding ? 'raw' : isTiffHeader(ch.rawBytes) ? 'tif' : 'bin';
+      const rawPath = `raw/${blot.id}_${safeCh}.${ext}`;
       zip.file(rawPath, ch.rawBytes);
       const { data: _d, rawBytes: _r, ...meta } = ch;
       void _d;
@@ -52,7 +85,7 @@ export async function exportProjectBundle(project: ProjectData): Promise<Uint8Ar
       chMap[chName] = {
         ...meta,
         rawPath,
-        isPngOrJpg: !isTiffHeader(ch.rawBytes),
+        isPngOrJpg: ch.rawEncoding ? false : !isTiffHeader(ch.rawBytes),
       };
     }
     serializedBlots.push({
@@ -150,8 +183,23 @@ export async function importProjectBundle(
         );
       }
 
-      if (isTiffHeader(rawBytes)) {
-        const decoded = decodeTiff(rawBytes);
+      if (restMeta.rawEncoding) {
+        const data = decodeRawPixelBuffer(
+          rawBytes,
+          restMeta.width,
+          restMeta.height,
+          restMeta.rawEncoding.format
+        );
+        const stats = computeChannelStats(data);
+        channels[chName] = {
+          ...restMeta,
+          data,
+          ...stats,
+          rawBytes,
+          sha256: actualSha256,
+        };
+      } else if (isTiffHeader(rawBytes)) {
+        const decoded = decodeTiff(rawBytes, restMeta.tiffPageIndex ?? 0);
         if (
           restMeta.width > 0 &&
           restMeta.height > 0 &&

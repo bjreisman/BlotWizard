@@ -181,13 +181,14 @@ export function projectCropCornersToView(
 }
 
 /**
- * Determine whether a channel is bright-background (e.g. 8-bit film/brightfield scan),
+ * Determine whether a channel is bright-background (e.g. 8-bit film/brightfield scan
+ * or 16-bit colorimetric white-light ladder capture),
  * matching the heuristic used by `computeAutoLevels` in `imageRenderer.ts`.
  */
 export function detectIsBrightBg(channel: RawChannelBuffer): boolean {
   return (
     channel.sampleFormat === 1 &&
-    channel.bitDepth === 8 &&
+    (channel.bitDepth === 8 || channel.bitDepth === 16) &&
     channel.p50 > (channel.min + channel.max) * 0.5
   );
 }

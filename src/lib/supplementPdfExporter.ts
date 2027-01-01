@@ -3,6 +3,7 @@ import {
   type BlotAsset,
   type BlotStrip,
   type ProjectData,
+  formatChannelDisplayName,
   formatStripChannelHashes,
   formatStripChannelLabel,
   getStripAntibodyForChannel,
@@ -294,7 +295,7 @@ export async function exportSupplementPdf(
     const acq = grp.blot.acquisition;
 
     drawText(
-      `Uncropped Source Blot — ${grp.blot.name} (${grp.channel} nm)`,
+      `Uncropped Source Blot — ${grp.blot.name} (${formatChannelDisplayName(grp.channel)})`,
       M,
       py,
       12.5,
@@ -382,7 +383,7 @@ export async function exportSupplementPdf(
         });
       }
 
-      const label = `${st.name} (${grp.channel} nm)`;
+      const label = `${st.name} (${formatChannelDisplayName(grp.channel)})`;
       const lw = fonts.bold.widthOfTextAtSize(label, 8) + 6;
       const minX = Math.min(...pdfCorners.map((p) => p.x));
       const maxY = Math.max(...pdfCorners.map((p) => p.y));

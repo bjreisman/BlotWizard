@@ -8,7 +8,7 @@ import type {
   ReferenceColor,
 } from '../types/project';
 import { computeResampledStripDimensions } from './figureLayout';
-import { sampleRotatedRawBuffer } from './rawSampler';
+import { detectIsBrightBg, sampleRotatedRawBuffer } from './rawSampler';
 
 export interface HistogramData {
   bins: number[];
@@ -68,8 +68,7 @@ export function computeLutTransferCurve(
  * Fluorescence images (dark background, bright bands) default to inverted black-on-white.
  */
 export function computeAutoLevels(channel: RawChannelBuffer, invertOverride?: boolean): LevelsSettings {
-  const isBrightBg =
-    channel.sampleFormat === 1 && channel.bitDepth === 8 && channel.p50 > (channel.min + channel.max) * 0.5;
+  const isBrightBg = detectIsBrightBg(channel);
 
   if (isBrightBg) {
     return {
@@ -615,15 +614,16 @@ export function renderCompositePreviewCanvas(
   const refChannel = blot.channels[strip.referenceChannel];
   if (!refChannel) return baseCanvas;
 
+  const refInvert = detectIsBrightBg(refChannel);
   const refLevels: LevelsSettings = strip.referenceLevels ?? {
     ...computeAutoLevels(refChannel),
-    invert: false,
+    invert: refInvert,
     colormap: 'grayscale',
   };
 
   const refCanvas = renderRotatedBlotCanvas(
     refChannel,
-    { ...refLevels, invert: false, colormap: 'grayscale' },
+    { ...refLevels, invert: refInvert, colormap: 'grayscale' },
     strip.rotationDeg,
     strip.flipH,
     strip.flipV

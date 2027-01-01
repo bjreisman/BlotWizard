@@ -96,7 +96,7 @@ export const BlotSidebar: React.FC = () => {
             <div className="border border-dashed border-[var(--border-strong)] bg-[var(--bg-card)] rounded-lg p-4 text-center">
               <FileArchive className="w-5 h-5 text-[var(--fg-muted)] mx-auto mb-1.5" />
               <p className="text-xs text-[var(--fg-muted)]">
-                Drop LI-COR <span className="text-[var(--code-fg)] font-semibold">.zip</span> or TIFFs here
+                Drop LI-COR <span className="text-[var(--code-fg)] font-semibold">.zip</span>, <span className="text-[var(--code-fg)] font-semibold">.scn/.mscn</span>, or TIFFs here
               </p>
             </div>
           ) : (
@@ -163,20 +163,21 @@ export const BlotSidebar: React.FC = () => {
                         }`}
                       >
                         <Plus className="w-2.5 h-2.5" />
-                        <span>{ch === 'gray' ? 'Strip' : ch}</span>
+                        <span>{ch === 'gray' ? 'Strip' : /^\d+$/.test(ch) ? ch : ch.charAt(0).toUpperCase() + ch.slice(1)}</span>
                       </button>
                     ))}
                     {isDual && (
                       <button
                         onClick={(e) => {
                           e.stopPropagation();
-                          createStripFromBlot(blot.id, '800', { displayMode: 'dual' });
+                          const preferred = channels.includes('800') ? '800' : channels[0];
+                          createStripFromBlot(blot.id, preferred, { displayMode: 'dual' });
                         }}
                         className="text-[10px] font-semibold px-2 py-0.5 rounded flex items-center gap-1 border bg-[var(--warn-bg)] text-[var(--warn-fg)] border-[var(--warn-border)] hover:opacity-85"
-                        title="Create dual-channel Red/Green strip"
+                        title="Create dual-channel overlay strip"
                       >
                         <Plus className="w-2.5 h-2.5" />
-                        <span>Dual R/G</span>
+                        <span>{channels.includes('700') && channels.includes('800') ? 'Dual R/G' : 'Dual'}</span>
                       </button>
                     )}
                   </div>

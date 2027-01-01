@@ -8,6 +8,11 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import {
+  formatChannelDisplayName,
+  isColorimetricOrLadderChannel,
+  pickPreferredSignalChannel,
+} from '../types/project';
 import { generateExcelTemplateBytes } from '../lib/excelMetadata';
 import { triggerDownload } from '../lib/rasterExporter';
 import { revealPathInFinder } from '../lib/workspaceFs';
@@ -30,6 +35,7 @@ export const ImportSetupView: React.FC = () => {
   const openSavedSessionViaNativeOrFallback = useProjectStore((s) => s.openSavedSessionViaNativeOrFallback);
   const importFiles = useProjectStore((s) => s.importFiles);
   const importExcelFile = useProjectStore((s) => s.importExcelFile);
+  const mergeBlotsAsChannels = useProjectStore((s) => s.mergeBlotsAsChannels);
   const chooseWorkspaceFolder = useProjectStore((s) => s.chooseWorkspaceFolder);
   const updateMetadata = useProjectStore((s) => s.updateMetadata);
   const applyMetadataSuggestions = useProjectStore((s) => s.applyMetadataSuggestions);
@@ -56,13 +62,26 @@ export const ImportSetupView: React.FC = () => {
     if (strips.length === 0 && fullBlots.length > 0) {
       const first = fullBlots[0];
       const keys = Object.keys(first.channels);
-      const preferred = keys.includes('800') ? '800' : keys[0];
+      const preferred = pickPreferredSignalChannel(first);
+      const autoDual = keys.length >= 2 && !keys.some((k) => isColorimetricOrLadderChannel(k));
       createStripFromBlot(first.id, preferred, {
-        displayMode: keys.length >= 2 ? 'dual' : 'single',
+        displayMode: autoDual ? 'dual' : 'single',
       });
     }
     setActiveTab('blots');
   };
+
+  // Detect single-channel blots sharing identical dimensions so users can combine arbitrary TIFF exports
+  const mergeableGroups = React.useMemo(() => {
+    const byDim = new Map<string, typeof fullBlots>();
+    for (const b of fullBlots) {
+      const key = `${b.width}x${b.height}`;
+      const list = byDim.get(key);
+      if (list) list.push(b);
+      else byDim.set(key, [b]);
+    }
+    return Array.from(byDim.values()).filter((g) => g.length >= 2);
+  }, [fullBlots]);
 
   const handleDownloadTemplate = () => {
     const bytes = generateExcelTemplateBytes(getProjectData());
@@ -84,7 +103,7 @@ export const ImportSetupView: React.FC = () => {
           <div>
             <h1 className="text-lg font-semibold text-[var(--fg)]">Step 1: Import Scans & Set Output Folder</h1>
             <p className="text-xs text-[var(--fg-muted)] mt-0.5">
-              Load your raw LI-COR Odyssey files, pick where linked TIFFs & audit files will be saved, and optionally attach experiment metadata.
+              Load your raw LI-COR Odyssey, Bio-Rad ChemiDoc, Thermo iBright / multi-channel TIFF files, pick where linked TIFFs &amp; audit files will be saved, and optionally attach experiment metadata.
             </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
@@ -128,7 +147,7 @@ export const ImportSetupView: React.FC = () => {
               <div>
                 <h2 className="text-sm font-semibold text-[var(--fg)]">Load Raw Blot Files</h2>
                 <p className="text-[11px] text-[var(--fg-muted)]">
-                  LI-COR Odyssey <code className="text-[var(--code-fg)]">.zip</code> archives (700/800 nm float16 TIFFs), standalone <code className="text-[var(--code-fg)]">.tif</code>, or <code className="text-[var(--code-fg)]">.png</code>.
+                  LI-COR <code className="text-[var(--code-fg)]">.zip</code>, Bio-Rad ChemiDoc <code className="text-[var(--code-fg)]">.scn</code>/<code className="text-[var(--code-fg)]">.mscn</code>, Thermo iBright / multi-channel <code className="text-[var(--code-fg)]">.tif</code>, or <code className="text-[var(--code-fg)]">.png</code>.
                 </p>
               </div>
             </div>
@@ -145,7 +164,7 @@ export const ImportSetupView: React.FC = () => {
             ref={fileInputRef}
             type="file"
             multiple
-            accept=".zip,.tif,.tiff,.png,.jpg,.jpeg,.webp"
+            accept=".zip,.scn,.mscn,.tif,.tiff,.png,.jpg,.jpeg,.webp"
             className="hidden"
             onChange={(e) => {
               if (e.target.files) void importFiles(e.target.files);
@@ -159,7 +178,7 @@ export const ImportSetupView: React.FC = () => {
           >
             <Upload className="w-6 h-6 text-[var(--accent-text)] mx-auto mb-2" />
             <div className="text-xs font-medium text-[var(--fg)]">
-              Click to choose LI-COR <span className="text-[var(--code-fg)] font-semibold">.zip</span>, TIFF/PNG, or a saved <span className="text-[var(--code-fg)] font-semibold">.bwz.zip</span> session (or drag & drop here)
+              Click to choose LI-COR <span className="text-[var(--code-fg)] font-semibold">.zip</span>, Bio-Rad <span className="text-[var(--code-fg)] font-semibold">.scn/.mscn</span>, TIFF/PNG (select multiple channel TIFFs to group), or a saved <span className="text-[var(--code-fg)] font-semibold">.bwz.zip</span> session (or drag &amp; drop here)
             </div>
             <div className="text-[10px] text-[var(--fg-muted)] mt-1">
               {localFsAvailable
@@ -175,15 +194,37 @@ export const ImportSetupView: React.FC = () => {
                   <div className="min-w-0">
                     <div className="font-medium text-[var(--fg)] truncate">{b.name}</div>
                     <div className="text-[10px] text-[var(--fg-muted)]">
-                      {b.width}×{b.height} px · {b.acquisition.resolution || '—'} · {Object.keys(b.channels).join(' / ')} nm
+                      {b.width}×{b.height} px · {b.acquisition.resolution || '—'} · {Object.keys(b.channels).map(formatChannelDisplayName).join(' / ')}
                     </div>
                   </div>
                   <div className="flex gap-1 shrink-0 ml-2">
                     {Object.keys(b.channels).includes('700') && <span className="w-2.5 h-2.5 rounded-full bg-rose-500" title="700 nm channel" />}
                     {Object.keys(b.channels).includes('800') && <span className="w-2.5 h-2.5 rounded-full bg-emerald-500" title="800 nm channel" />}
+                    {Object.keys(b.channels).some((k) => k.toLowerCase() === 'chemi') && <span className="w-2.5 h-2.5 rounded-full bg-sky-500" title="Chemi channel" />}
+                    {Object.keys(b.channels).some((k) => isColorimetricOrLadderChannel(k)) && <span className="w-2.5 h-2.5 rounded-full bg-amber-500" title="Colorimetric / marker channel" />}
                   </div>
                 </div>
               ))}
+            </div>
+          )}
+
+          {mergeableGroups.length > 0 && (
+            <div className="flex items-center justify-between gap-2 flex-wrap pt-1 text-[11px]">
+              <span className="text-[var(--fg-muted)]">
+                Multiple loaded blots share identical dimensions — combine them as channels of one blot?
+              </span>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {mergeableGroups.map((grp) => (
+                  <button
+                    key={grp.map((b) => b.id).join('-')}
+                    type="button"
+                    onClick={() => mergeBlotsAsChannels(grp.map((b) => b.id))}
+                    className="px-2.5 py-1 rounded bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] text-[11px] font-medium text-[var(--fg)]"
+                  >
+                    Combine {grp.length} ({grp[0].width}×{grp[0].height}) as channels
+                  </button>
+                ))}
+              </div>
             </div>
           )}
         </section>
