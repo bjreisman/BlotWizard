@@ -16,7 +16,7 @@ import { QuantificationView } from './components/QuantificationView';
 import { StripInspector } from './components/StripInspector';
 import { TopBar } from './components/TopBar';
 import { useMobileGate } from './lib/mobileViewport';
-import { useProjectStore } from './store/useProjectStore';
+import { hasOpenModalDialog, useProjectStore } from './store/useProjectStore';
 
 export const App: React.FC = () => {
   const { showMobileLanding, continueToWorkspace } = useMobileGate();
@@ -38,14 +38,7 @@ export const App: React.FC = () => {
     if (showMobileLanding) return;
     const onKeyDown = (e: KeyboardEvent) => {
       const state = useProjectStore.getState();
-      if (
-        state.preferencesModalOpen ||
-        state.aboutModalOpen ||
-        state.exportModalOpen ||
-        state.pendingOverwriteConfirm ||
-        state.pendingAlignmentReview ||
-        state.pendingLabelCollisionReview
-      ) {
+      if (e.defaultPrevented || hasOpenModalDialog(state)) {
         return;
       }
 

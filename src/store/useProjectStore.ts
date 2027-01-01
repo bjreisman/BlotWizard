@@ -172,6 +172,27 @@ export function resolveActiveSourceBlotId(params: {
   return eligible[0]?.id ?? null;
 }
 
+export function hasOpenModalDialog(
+  state: Pick<
+    ProjectStore,
+    | 'preferencesModalOpen'
+    | 'aboutModalOpen'
+    | 'exportModalOpen'
+    | 'pendingOverwriteConfirm'
+    | 'pendingAlignmentReview'
+    | 'pendingLabelCollisionReview'
+  >
+): boolean {
+  return Boolean(
+    state.preferencesModalOpen ||
+      state.aboutModalOpen ||
+      state.exportModalOpen ||
+      state.pendingOverwriteConfirm ||
+      state.pendingAlignmentReview ||
+      state.pendingLabelCollisionReview
+  );
+}
+
 function readInitialTheme(): AppTheme {
   if (typeof window === 'undefined') return 'light';
   try {

@@ -220,50 +220,72 @@ function sanitizeCustomLadders(raw: unknown): CustomLadderPreset[] {
 }
 
 function sanitizeFigureStyle(raw: unknown): Partial<SavedFigureStyleDefaults> {
-  if (!raw || typeof raw !== 'object') return {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
   const rec = raw as Record<string, unknown>;
   const out: Partial<SavedFigureStyleDefaults> = {};
 
-  if (typeof rec.fontFamily === 'string' && VALID_FONT_FAMILIES.has(rec.fontFamily)) {
+  if (
+    hasOwn(rec, 'fontFamily') &&
+    typeof rec.fontFamily === 'string' &&
+    VALID_FONT_FAMILIES.has(rec.fontFamily)
+  ) {
     out.fontFamily = rec.fontFamily as FigureFontFamily;
   }
-  const proteinSize = clampFinite(rec.proteinLabelSizePt, 3, 36);
+  const proteinSize = hasOwn(rec, 'proteinLabelSizePt')
+    ? clampFinite(rec.proteinLabelSizePt, 3, 36)
+    : undefined;
   if (proteinSize !== undefined) out.proteinLabelSizePt = proteinSize;
 
-  const mwSize = clampFinite(rec.mwLabelSizePt, 3, 36);
+  const mwSize = hasOwn(rec, 'mwLabelSizePt') ? clampFinite(rec.mwLabelSizePt, 3, 36) : undefined;
   if (mwSize !== undefined) out.mwLabelSizePt = mwSize;
 
-  const laneSize = clampFinite(rec.laneLabelSizePt, 3, 36);
+  const laneSize = hasOwn(rec, 'laneLabelSizePt')
+    ? clampFinite(rec.laneLabelSizePt, 3, 36)
+    : undefined;
   if (laneSize !== undefined) out.laneLabelSizePt = laneSize;
 
-  const groupSize = clampFinite(rec.groupLabelSizePt, 3, 36);
+  const groupSize = hasOwn(rec, 'groupLabelSizePt')
+    ? clampFinite(rec.groupLabelSizePt, 3, 36)
+    : undefined;
   if (groupSize !== undefined) out.groupLabelSizePt = groupSize;
 
-  const footerSize = clampFinite(rec.fontSizePt, 3, 36);
+  const footerSize = hasOwn(rec, 'fontSizePt') ? clampFinite(rec.fontSizePt, 3, 36) : undefined;
   if (footerSize !== undefined) out.fontSizePt = footerSize;
 
-  if (typeof rec.showStripBorders === 'boolean') {
+  if (hasOwn(rec, 'showStripBorders') && typeof rec.showStripBorders === 'boolean') {
     out.showStripBorders = rec.showStripBorders;
   }
-  const borderWidth = clampFinite(rec.borderWidthPt, 0, 6);
+  const borderWidth = hasOwn(rec, 'borderWidthPt')
+    ? clampFinite(rec.borderWidthPt, 0, 6)
+    : undefined;
   if (borderWidth !== undefined) out.borderWidthPt = borderWidth;
 
-  const angle = clampFinite(rec.laneLabelAngleDeg, -90, 90);
+  const angle = hasOwn(rec, 'laneLabelAngleDeg')
+    ? clampFinite(rec.laneLabelAngleDeg, -90, 90)
+    : undefined;
   if (angle !== undefined) out.laneLabelAngleDeg = angle;
 
-  if (typeof rec.proteinLabelSide === 'string' && VALID_SIDES.has(rec.proteinLabelSide)) {
+  if (
+    hasOwn(rec, 'proteinLabelSide') &&
+    typeof rec.proteinLabelSide === 'string' &&
+    VALID_SIDES.has(rec.proteinLabelSide)
+  ) {
     out.proteinLabelSide = rec.proteinLabelSide as 'left' | 'right';
   }
-  if (typeof rec.mwSide === 'string' && VALID_SIDES.has(rec.mwSide)) {
+  if (hasOwn(rec, 'mwSide') && typeof rec.mwSide === 'string' && VALID_SIDES.has(rec.mwSide)) {
     out.mwSide = rec.mwSide as 'left' | 'right';
   }
-  if (typeof rec.showMwHeaderKda === 'boolean') {
+  if (hasOwn(rec, 'showMwHeaderKda') && typeof rec.showMwHeaderKda === 'boolean') {
     out.showMwHeaderKda = rec.showMwHeaderKda;
   }
-  if (typeof rec.displayUnit === 'string' && VALID_UNITS.has(rec.displayUnit)) {
+  if (
+    hasOwn(rec, 'displayUnit') &&
+    typeof rec.displayUnit === 'string' &&
+    VALID_UNITS.has(rec.displayUnit)
+  ) {
     out.displayUnit = rec.displayUnit as DisplayUnit;
   }
-  if (rec.targetDpi === 300 || rec.targetDpi === 600) {
+  if (hasOwn(rec, 'targetDpi') && (rec.targetDpi === 300 || rec.targetDpi === 600)) {
     out.targetDpi = rec.targetDpi;
   }
 
@@ -567,15 +589,20 @@ export const USER_PREFERENCES_EXPORT_FORMAT = 'blotwizard-preferences';
 
 /**
  * Serialize user preferences as a human-readable, portable JSON file.
+ * Emits all effective figure-style fields so a full export restores exact settings on import,
+ * while hand-edited partial files only override the fields they include.
  */
 export function serializeUserPreferences(prefs: UserPreferences): string {
   const sanitized = sanitizeUserPreferences(prefs);
+  const fullFigureStyle = extractFigureStyleDefaults(
+    applyFigureStyleDefaults(createDefaultFigureSettings(), sanitized.figureStyle)
+  );
   return JSON.stringify(
     {
       format: USER_PREFERENCES_EXPORT_FORMAT,
       version: sanitized.version,
       exportedAt: new Date().toISOString(),
-      figureStyle: sanitized.figureStyle,
+      figureStyle: fullFigureStyle,
       workflow: sanitized.workflow,
     },
     null,
@@ -585,7 +612,7 @@ export function serializeUserPreferences(prefs: UserPreferences): string {
 
 /**
  * Parse and validate an imported BlotWizard preferences JSON string.
- * When `existing` is supplied, sections (and workflow fields) omitted from a partial
+ * When `existing` is supplied, sections and individual fields omitted from a partial
  * import file are preserved instead of being silently reset to factory defaults.
  */
 export function parseImportedUserPreferences(
@@ -636,7 +663,7 @@ export function parseImportedUserPreferences(
 
   const base = existing ? sanitizeUserPreferences(existing) : createFactoryUserPreferences();
   const nextFigureStyle = hasFigureStyle
-    ? sanitizeFigureStyle(rec.figureStyle)
+    ? { ...base.figureStyle, ...sanitizeFigureStyle(rec.figureStyle) }
     : { ...base.figureStyle };
 
   let nextWorkflow: LabWorkflowDefaults = {

@@ -310,17 +310,18 @@ describe('userPreferences persistence, defaults, custom ladders, and dropdown or
     });
     useProjectStore.getState().rememberDropdownOption('gelType', '8% Tris-Glycine');
 
-    // 1. Import a figure-style-only JSON file -> workflow defaults must stay intact
+    // 1. Import a partial figure-style-only JSON file (just fontFamily) ->
+    //    omitted figureStyle fields (targetDpi, showStripBorders) AND workflow defaults stay intact
     const figOnlyRes = useProjectStore.getState().importUserPreferencesJson(
       JSON.stringify({
-        figureStyle: { fontFamily: 'arial', proteinLabelSizePt: 9, showStripBorders: true },
+        figureStyle: { fontFamily: 'arial' },
       })
     );
     expect(figOnlyRes.ok).toBe(true);
     const afterFigOnly = loadUserPreferences();
     expect(afterFigOnly.figureStyle.fontFamily).toBe('arial');
-    expect(afterFigOnly.figureStyle.proteinLabelSizePt).toBe(9);
-    expect(afterFigOnly.figureStyle.showStripBorders).toBe(true);
+    expect(afterFigOnly.figureStyle.targetDpi).toBe(600);
+    expect(afterFigOnly.figureStyle.showStripBorders).toBe(false);
     expect(afterFigOnly.workflow.defaultTransferConditions).toBe('Trans-Blot Turbo (Mixed MW)');
     expect(afterFigOnly.workflow.defaultSecondary800).toBe('IRDye 800CW Goat anti-Rabbit');
     expect(afterFigOnly.workflow.defaultMwPreset).toBe(customLadder!.id);
@@ -336,16 +337,26 @@ describe('userPreferences persistence, defaults, custom ladders, and dropdown or
     expect(wfPartialRes.ok).toBe(true);
     const afterWfPartial = loadUserPreferences();
     expect(afterWfPartial.figureStyle.fontFamily).toBe('arial');
-    expect(afterWfPartial.figureStyle.proteinLabelSizePt).toBe(9);
+    expect(afterWfPartial.figureStyle.targetDpi).toBe(600);
+    expect(afterWfPartial.figureStyle.showStripBorders).toBe(false);
     expect(afterWfPartial.workflow.defaultBlockingBuffer).toBe('5% BSA in TBST');
     expect(afterWfPartial.workflow.defaultTransferConditions).toBe('Trans-Blot Turbo (Mixed MW)');
     expect(afterWfPartial.workflow.defaultSecondary800).toBe('IRDye 800CW Goat anti-Rabbit');
     expect(afterWfPartial.workflow.defaultMwPreset).toBe(customLadder!.id);
     expect(afterWfPartial.workflow.customLadders).toHaveLength(1);
     expect(afterWfPartial.workflow.customOptions.gelType).toEqual(['8% Tris-Glycine']);
+
+    // 3. Importing a full backup exported by serializeUserPreferences restores all figureStyle fields
+    const fullFactoryBackup = serializeUserPreferences(createFactoryUserPreferences());
+    const fullRes = useProjectStore.getState().importUserPreferencesJson(fullFactoryBackup);
+    expect(fullRes.ok).toBe(true);
+    const afterFull = loadUserPreferences();
+    expect(afterFull.figureStyle.fontFamily).toBe('liberation-sans');
+    expect(afterFull.figureStyle.targetDpi).toBe(300);
+    expect(afterFull.figureStyle.showStripBorders).toBe(true);
   });
 
-  it('suspends workspace undo shortcut (Ctrl+Z) while the Defaults dialog is open', async () => {
+  it('suspends workspace undo (Ctrl+Z) and isolates Escape while the Defaults dialog is open', async () => {
     // Ensure desktop viewport so App mounts the workspace shell instead of mobile landing
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1440 });
     Object.defineProperty(window, 'innerHeight', { configurable: true, value: 900 });
@@ -374,6 +385,14 @@ describe('userPreferences persistence, defaults, custom ladders, and dropdown or
     useProjectStore.getState().updateFigureSettings({ targetDpi: 600 });
     expect(useProjectStore.getState().figureSettings.targetDpi).toBe(600);
 
+    // Simulate a background window Escape listener registered before opening Defaults
+    // (such as QuantificationView's in-progress band placement cancel handler)
+    let backgroundEscapeCount = 0;
+    const backgroundEscListener = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') backgroundEscapeCount += 1;
+    };
+    window.addEventListener('keydown', backgroundEscListener);
+
     const container = document.createElement('div');
     document.body.appendChild(container);
     const root = createRoot(container);
@@ -401,10 +420,19 @@ describe('userPreferences persistence, defaults, custom ladders, and dropdown or
       });
       expect(useProjectStore.getState().figureSettings.targetDpi).toBe(600);
 
-      // Close Defaults dialog -> Ctrl+Z should now undo back to 300 DPI
+      // Dispatch Escape while Defaults dialog is open -> closes Defaults, does NOT trigger background listener
       await act(async () => {
-        useProjectStore.getState().setPreferencesModalOpen(false);
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
       });
+      expect(useProjectStore.getState().preferencesModalOpen).toBe(false);
+      expect(backgroundEscapeCount).toBe(0);
+
+      // Now that Defaults is closed, Escape reaches background listeners and Ctrl+Z undoes back to 300 DPI
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      });
+      expect(backgroundEscapeCount).toBe(1);
+
       await act(async () => {
         window.dispatchEvent(
           new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true })
@@ -412,6 +440,7 @@ describe('userPreferences persistence, defaults, custom ladders, and dropdown or
       });
       expect(useProjectStore.getState().figureSettings.targetDpi).toBe(300);
     } finally {
+      window.removeEventListener('keydown', backgroundEscListener);
       await act(async () => {
         root.unmount();
       });
