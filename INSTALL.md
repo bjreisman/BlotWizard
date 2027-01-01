@@ -31,8 +31,15 @@ Double-click `Launch BlotWizard.command` in the `BlotWizard` folder. On first ru
 
 ### From the Terminal (macOS, Linux, Windows)
 
+**macOS / Linux:**
 ```bash
 ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm install
+npm run dev
+```
+
+**Windows (PowerShell):**
+```powershell
+$env:ELECTRON_SKIP_BINARY_DOWNLOAD=1; npm install
 npm run dev
 ```
 
@@ -71,7 +78,7 @@ To package platform installers with `electron-builder`:
 npm run electron:build
 ```
 
-> **Note behind corporate or institutional TLS proxies:** If `npm install` fails while downloading the Electron binary, use browser or local terminal mode with `ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm install`.
+> **Note behind corporate or institutional TLS proxies:** If `npm install` fails while downloading the Electron binary, use browser or local terminal mode with `ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm install` (macOS/Linux) or `$env:ELECTRON_SKIP_BINARY_DOWNLOAD=1; npm install` (Windows PowerShell).
 
 ## 4. Installing BlotWizard for AI Agents
 
@@ -97,9 +104,14 @@ If a user asked you to *"Install BlotWizard from https://github.com/bjreisman/Bl
    *(If you are already inside the BlotWizard repository, stay there.)*
 
 2. **Install dependencies** (skip the Electron binary download to stay fast and avoid TLS proxy issues):
-   ```bash
-   ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm install
-   ```
+   - **macOS / Linux:**
+     ```bash
+     ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm install
+     ```
+   - **Windows (PowerShell):**
+     ```powershell
+     $env:ELECTRON_SKIP_BINARY_DOWNLOAD=1; npm install
+     ```
 
 3. **Run the deterministic installer** for your host (`claude-code`, `codex`, `claude-desktop`, `antigravity`, or `auto`):
    - **macOS / Linux:**
@@ -183,11 +195,13 @@ After restarting your host app, try:
 
 > *"Use BlotWizard to process `my_scan.zip` with Bio-Rad Precision Plus Dual Color ladder. Put 800 nm as pAMPK and 700 nm as β-Tubulin, auto-detect lanes, verify the figure preview, and export to `./figure_out`."*
 
-Every exported workspace contains `project.bwz.zip`. With the local BlotWizard server running (`npm run dev` or `Launch BlotWizard.command`), open the agent's returned URL to review and adjust the figure in the GUI:
+Every exported workspace contains `project.bwz.zip`. With the local BlotWizard server running via `npm run dev` (port `5173`), open the agent's returned URL to review and adjust the figure in the GUI:
 
 ```text
 http://localhost:5173/?open=/absolute/path/to/figure_out/project.bwz.zip
 ```
+
+If you started BlotWizard using `Launch BlotWizard.command` on macOS, replace port `5173` with `5178` in that URL.
 
 See [agent/README.md](agent/README.md) for the MCP tool reference, headless CLI commands, and JSON recipe runner.
 

@@ -1,10 +1,16 @@
+<p>
+  <img src="public/icon-512.png" alt="BlotWizard logo" width="84" />
+</p>
+
 # BlotWizard
 
 **A reproducible Western blot workflow for humans and AI agents.**
 
-BlotWizard is a free, open-source Western blot figure builder that runs locally on your computer. It takes raw imager scans to editable figures with uncropped source data and an audit trail, without requiring an account or uploading data to the cloud.
+BlotWizard is a free, open-source Western blot figure builder that runs locally on your computer. Use the interactive app on its own or optionally connect an AI agent; it takes raw imager scans to editable figures with uncropped source data and an audit trail, without requiring an account or uploading data to the cloud.
 
 **[Open BlotWizard in your browser](https://benjaminreisman.com/BlotWizard/)** (runs locally in your browser tab; see [PRIVACY.md](PRIVACY.md)).
+
+> **Early release (v0.2.0):** BlotWizard is in active beta development. Always review exported figures, quantification, and source-data supplements before publication.
 
 ## Why BlotWizard?
 
@@ -24,11 +30,12 @@ See [INSTALL.md](INSTALL.md) for full setup instructions (browser, macOS launche
 
 ## How It Works (4 Steps + Optional Quantify)
 
-1. **Import:** Drop in raw LI-COR Odyssey `.zip`, Bio-Rad ChemiDoc `.scn`/`.mscn`, Thermo iBright `_raw.tif`, multi-channel or multi-page TIFF, or PNG/JPEG scans (or reopen a saved `.bwz.zip` session). Optionally choose an output folder and enter or import experiment metadata from Excel.
+1. **Import:** Drop in your raw scans (or reopen a saved `.bwz.zip` session). Optionally choose an output folder and enter or import experiment metadata from Excel.
 2. **Process Strips:** Add strips for each target protein (single-channel or dual-channel merge with colorblind-safe palettes). Adjust linear brightness and contrast, straighten tilted gels, draw non-destructive crop boxes, place molecular weight markers, and record antibody details.
 3. **Compose Figure:** Arrange strips, enter or paste lane labels and multi-tier group annotations (with bold, italic, and superscript/subscript formatting), align lanes across strips, check for label collisions, and adjust typography and DPI on a live print preview.
-4. **Quantify (optional):** Click-to-snap or auto-fit band boxes on the unmodified raw pixel data, apply local background subtraction, and calculate loading-control normalized values and fold changes.
-5. **Audit & Export:** Click **Save All Files to Folder** (or export individual files).
+4. **Audit & Export:** Click **Save All Files to Folder** (or export individual files).
+
+**Optional (Quantify tab):** Click-to-snap or auto-fit band boxes on linear raw intensity data (independent of display contrast), apply local background subtraction, and calculate loading-control normalized values and fold changes.
 
 ### Exported Files
 

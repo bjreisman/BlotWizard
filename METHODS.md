@@ -40,7 +40,7 @@ When a blot is straightened (`rotationDeg`) or flipped (`flipH` / `flipV`), Blot
 
 ## 3. Densitometry Quantification
 
-BlotWizard's optional Quantify module measures band signal directly on unmodified linear raw pixel values (`Float32Array`), independent of display `Min`, `Max`, `K`, inversion, or colormap settings.
+BlotWizard's optional Quantify module measures band signal from linear raw intensity values (`Float32Array`), independent of display `Min`, `Max`, `K`, inversion, or colormap settings. Unrotated strips are integrated directly on the raw sensor array. When a strip is rotated (`rotationDeg != 0`), linear `Float32Array` values are bilinearly resampled into the straightened frame (`sampleRotatedRawBuffer`) prior to integration, while sensor saturation continues to be evaluated against the original unrotated pixels.
 
 ### Pixel Bounds & Background Subtraction
 
