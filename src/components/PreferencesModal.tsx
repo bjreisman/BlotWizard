@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Check,
+  Download,
   FlaskConical,
   LayoutPanelTop,
   Plus,
@@ -8,13 +9,16 @@ import {
   Save,
   SlidersHorizontal,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react';
+import { triggerDownload } from '../lib/rasterExporter';
 import {
   type DropdownOptionField,
   applyFigureStyleDefaults,
   listAllLadderPresets,
   parseLadderKdaList,
+  serializeUserPreferences,
 } from '../lib/userPreferences';
 import { useProjectStore } from '../store/useProjectStore';
 import {
@@ -48,6 +52,8 @@ const CUSTOM_OPTION_LABELS: { field: DropdownOptionField; label: string }[] = [
 ];
 
 export const PreferencesModal: React.FC = () => {
+  const importInputRef = useRef<HTMLInputElement>(null);
+
   const open = useProjectStore((s) => s.preferencesModalOpen);
   const setOpen = useProjectStore((s) => s.setPreferencesModalOpen);
   const prefs = useProjectStore((s) => s.userPreferences);
@@ -58,15 +64,19 @@ export const PreferencesModal: React.FC = () => {
   const addCustomLadder = useProjectStore((s) => s.addCustomLadder);
   const removeCustomLadder = useProjectStore((s) => s.removeCustomLadder);
   const removeCustomDropdownOption = useProjectStore((s) => s.removeCustomDropdownOption);
+  const importUserPreferencesJson = useProjectStore((s) => s.importUserPreferencesJson);
   const resetUserPreferences = useProjectStore((s) => s.resetUserPreferences);
+  const showToast = useProjectStore((s) => s.showToast);
 
   const [tab, setTab] = useState<PrefTab>('figure');
   const [newLadderName, setNewLadderName] = useState('');
   const [newLadderKdas, setNewLadderKdas] = useState('');
   const [ladderError, setLadderError] = useState<string | null>(null);
+  const [importError, setImportError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
+    setImportError(null);
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setOpen(false);
     };
@@ -83,6 +93,32 @@ export const PreferencesModal: React.FC = () => {
     (sum, item) => sum + wf.customOptions[item.field].length,
     0
   );
+
+  const handleExportPreferences = () => {
+    const json = serializeUserPreferences(prefs);
+    const blob = new Blob([json], { type: 'application/json' });
+    triggerDownload(blob, 'blotwizard-preferences.json', 'application/json');
+    showToast('Exported blotwizard-preferences.json');
+  };
+
+  const handleImportPreferencesFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const res = importUserPreferencesJson(text);
+      if (!res.ok) {
+        setImportError(res.error ?? 'Could not import preferences file.');
+      } else {
+        setImportError(null);
+      }
+    } catch (err) {
+      setImportError(
+        `Could not read file: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+  };
 
   const handleAddLadder = () => {
     const name = newLadderName.trim();
@@ -694,22 +730,64 @@ export const PreferencesModal: React.FC = () => {
         </div>
 
         {/* Footer */}
-        <div className="px-5 py-3 border-t border-[var(--border)] bg-[var(--bg-panel)] flex items-center justify-between gap-2">
-          <button
-            type="button"
-            onClick={resetUserPreferences}
-            className="px-2.5 py-1.5 rounded-md text-xs text-[var(--fg-muted)] hover:text-[var(--danger-fg)] hover:bg-[var(--bg-hover)] border border-[var(--border)] flex items-center gap-1.5"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            <span>Reset to Factory Defaults</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setOpen(false)}
-            className="px-3.5 py-1.5 rounded-md text-xs font-medium bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-fg)]"
-          >
-            Done
-          </button>
+        <div className="px-5 py-3 border-t border-[var(--border)] bg-[var(--bg-panel)] space-y-2">
+          {importError && (
+            <div className="px-2.5 py-1.5 rounded bg-[var(--danger-bg)] border border-[var(--danger-border)] text-[11px] text-[var(--danger-fg)] flex items-center justify-between gap-2">
+              <span>{importError}</span>
+              <button
+                type="button"
+                onClick={() => setImportError(null)}
+                aria-label="Dismiss import error"
+                className="p-0.5 hover:opacity-75"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            </div>
+          )}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={handleExportPreferences}
+                title="Download your saved defaults and custom ladders as blotwizard-preferences.json"
+                className="px-2.5 py-1.5 rounded-md text-xs text-[var(--fg-secondary)] hover:text-[var(--fg)] bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border)] flex items-center gap-1.5"
+              >
+                <Download className="w-3.5 h-3.5 text-[var(--accent-text)]" />
+                <span>Export Preferences</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => importInputRef.current?.click()}
+                title="Load defaults from a previously exported blotwizard-preferences.json file"
+                className="px-2.5 py-1.5 rounded-md text-xs text-[var(--fg-secondary)] hover:text-[var(--fg)] bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border)] flex items-center gap-1.5"
+              >
+                <Upload className="w-3.5 h-3.5 text-[var(--accent-text)]" />
+                <span>Import Preferences</span>
+              </button>
+              <input
+                ref={importInputRef}
+                type="file"
+                accept=".json,application/json"
+                onChange={handleImportPreferencesFile}
+                className="hidden"
+              />
+              <button
+                type="button"
+                onClick={resetUserPreferences}
+                className="px-2.5 py-1.5 rounded-md text-xs text-[var(--fg-muted)] hover:text-[var(--danger-fg)] hover:bg-[var(--bg-hover)] border border-[var(--border)] flex items-center gap-1.5"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Reset</span>
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => setOpen(false)}
+              className="px-3.5 py-1.5 rounded-md text-xs font-medium bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-fg)]"
+            >
+              Done
+            </button>
+          </div>
         </div>
       </div>
     </div>

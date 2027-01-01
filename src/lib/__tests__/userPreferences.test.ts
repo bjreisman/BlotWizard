@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
+  USER_PREFERENCES_EXPORT_FORMAT,
   USER_PREFERENCES_STORAGE_KEY,
   applyFigureStyleDefaults,
   clearUserPreferences,
@@ -11,11 +12,13 @@ import {
   getPreferredSecondaryForChannel,
   listAllLadderPresets,
   loadUserPreferences,
+  parseImportedUserPreferences,
   parseLadderKdaList,
   recordCustomDropdownOption,
   resolveLadderPreset,
   sanitizeUserPreferences,
   saveUserPreferences,
+  serializeUserPreferences,
 } from '../userPreferences';
 import { createDefaultFigureSettings } from '../../types/project';
 import { useProjectStore } from '../../store/useProjectStore';
@@ -205,5 +208,44 @@ describe('userPreferences persistence, defaults, custom ladders, and dropdown or
     expect(useProjectStore.getState().userPreferences.figureStyle).toEqual({});
 
     clearUserPreferences();
+  });
+
+  it('exports and imports portable preferences JSON with validation', () => {
+    const prefs = createFactoryUserPreferences();
+    prefs.figureStyle = {
+      fontFamily: 'arial',
+      proteinLabelSizePt: 9,
+      showStripBorders: false,
+      borderWidthPt: 0.75,
+      displayUnit: 'in',
+    };
+    prefs.workflow.defaultTransferConditions = 'Trans-Blot Turbo (Mixed MW)';
+    prefs.workflow.defaultSecondary800 = 'IRDye 800CW Goat anti-Rabbit';
+    prefs.workflow.customLadders = [
+      { id: 'custom_magicmark', name: 'MagicMark XP', kDas: [220, 120, 100, 80, 60, 50, 40, 30, 20] },
+    ];
+    prefs.workflow.defaultMwPreset = 'custom_magicmark';
+
+    const json = serializeUserPreferences(prefs);
+    const parsedRaw = JSON.parse(json) as Record<string, unknown>;
+    expect(parsedRaw.format).toBe(USER_PREFERENCES_EXPORT_FORMAT);
+    expect(parsedRaw.version).toBe(1);
+
+    // Rejects invalid / unrelated JSON
+    expect(parseImportedUserPreferences('{bad json').ok).toBe(false);
+    expect(parseImportedUserPreferences('[]').ok).toBe(false);
+    expect(parseImportedUserPreferences('{"name":"unrelated"}').ok).toBe(false);
+    expect(parseImportedUserPreferences('{"format":"other-app","figureStyle":{}}').ok).toBe(false);
+
+    // Valid import via store persists to localStorage and activates default ladder
+    const res = useProjectStore.getState().importUserPreferencesJson(json);
+    expect(res.ok).toBe(true);
+    expect(useProjectStore.getState().activeMwPreset).toBe('custom_magicmark');
+    const reloaded = loadUserPreferences();
+    expect(reloaded.figureStyle.fontFamily).toBe('arial');
+    expect(reloaded.figureStyle.showStripBorders).toBe(false);
+    expect(reloaded.workflow.defaultTransferConditions).toBe('Trans-Blot Turbo (Mixed MW)');
+    expect(reloaded.workflow.defaultSecondary800).toBe('IRDye 800CW Goat anti-Rabbit');
+    expect(reloaded.workflow.customLadders[0].name).toBe('MagicMark XP');
   });
 });

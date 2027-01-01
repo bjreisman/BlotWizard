@@ -95,6 +95,7 @@ import {
   createFactoryUserPreferences,
   extractFigureStyleDefaults,
   loadUserPreferences,
+  parseImportedUserPreferences,
   recordCustomDropdownOption,
   saveUserPreferences,
 } from '../lib/userPreferences';
@@ -283,6 +284,7 @@ interface ProjectStore {
   removeCustomLadder: (id: string) => void;
   rememberDropdownOption: (field: DropdownOptionField, value: string) => void;
   removeCustomDropdownOption: (field: DropdownOptionField, value: string) => void;
+  importUserPreferencesJson: (rawText: string) => { ok: boolean; error?: string };
   resetUserPreferences: () => void;
   clearError: () => void;
   showToast: (msg: string) => void;
@@ -782,6 +784,20 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
     };
     saveUserPreferences(nextPrefs);
     set({ userPreferences: nextPrefs });
+  },
+
+  importUserPreferencesJson: (rawText) => {
+    const res = parseImportedUserPreferences(rawText);
+    if (!res.ok) {
+      return { ok: false, error: res.error };
+    }
+    saveUserPreferences(res.preferences);
+    set({
+      userPreferences: res.preferences,
+      activeMwPreset: res.preferences.workflow.defaultMwPreset,
+    });
+    get().showToast('Imported saved preferences');
+    return { ok: true };
   },
 
   resetUserPreferences: () => {

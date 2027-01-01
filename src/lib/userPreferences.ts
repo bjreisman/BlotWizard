@@ -535,3 +535,67 @@ export function getEffectiveStandardProtocol(workflow: LabWorkflowDefaults): {
     lysisBuffer: workflow.defaultLysisBuffer || '',
   };
 }
+
+export const USER_PREFERENCES_EXPORT_FORMAT = 'blotwizard-preferences';
+
+/**
+ * Serialize user preferences as a human-readable, portable JSON file.
+ */
+export function serializeUserPreferences(prefs: UserPreferences): string {
+  const sanitized = sanitizeUserPreferences(prefs);
+  return JSON.stringify(
+    {
+      format: USER_PREFERENCES_EXPORT_FORMAT,
+      version: sanitized.version,
+      exportedAt: new Date().toISOString(),
+      figureStyle: sanitized.figureStyle,
+      workflow: sanitized.workflow,
+    },
+    null,
+    2
+  );
+}
+
+/**
+ * Parse and validate an imported BlotWizard preferences JSON string.
+ */
+export function parseImportedUserPreferences(
+  rawText: string
+): { ok: true; preferences: UserPreferences } | { ok: false; error: string } {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    return { ok: false, error: 'File is not valid JSON.' };
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { ok: false, error: 'Preferences file must contain a JSON object.' };
+  }
+
+  const rec = parsed as Record<string, unknown>;
+  if (rec.format !== undefined && rec.format !== USER_PREFERENCES_EXPORT_FORMAT) {
+    return { ok: false, error: 'This JSON file is not a BlotWizard preferences export.' };
+  }
+
+  const hasFigureStyle =
+    rec.figureStyle !== undefined &&
+    typeof rec.figureStyle === 'object' &&
+    rec.figureStyle !== null &&
+    !Array.isArray(rec.figureStyle);
+  const hasWorkflow =
+    rec.workflow !== undefined &&
+    typeof rec.workflow === 'object' &&
+    rec.workflow !== null &&
+    !Array.isArray(rec.workflow);
+
+  if (!hasFigureStyle && !hasWorkflow) {
+    return {
+      ok: false,
+      error: 'Preferences file does not contain figureStyle or workflow settings.',
+    };
+  }
+
+  return { ok: true, preferences: sanitizeUserPreferences(rec) };
+}
+
