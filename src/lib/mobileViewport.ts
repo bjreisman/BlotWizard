@@ -1,19 +1,23 @@
 import { useCallback, useEffect, useState } from 'react';
 
 /**
- * Breakpoint for showing the mobile/compact landing screen instead of the
- * multi-pane desktop workspace:
- * - Any viewport narrower than 900px (phones, narrow split-screen windows)
- * - Short landscape phone viewports (height < 500px and width <= 960px)
+ * Media query for showing the mobile landing screen on entry:
+ * - Touch/coarse-pointer devices narrower than 900px (phones, portrait tablets)
+ * - Short landscape touch phones (height < 500px and width <= 960px)
+ * Desktop mouse/trackpad windows never match even when resized narrow.
  */
-export const COMPACT_VIEWPORT_MEDIA_QUERY =
-  '(max-width: 899px), (max-height: 499px) and (max-width: 960px)';
+export const MOBILE_VIEWPORT_MEDIA_QUERY =
+  '(max-width: 899px) and (pointer: coarse), (max-height: 499px) and (max-width: 960px) and (pointer: coarse)';
 
 export const MOBILE_BYPASS_STORAGE_KEY = 'blotwizard_mobile_workspace_bypass';
 export const CANONICAL_APP_URL = 'https://benjaminreisman.com/BlotWizard/';
 
-export function isCompactViewportSize(width: number, height: number): boolean {
-  return width < 900 || (height < 500 && width <= 960);
+export function isMobileCompactViewport(
+  width: number,
+  height: number,
+  hasCoarsePointer: boolean
+): boolean {
+  return hasCoarsePointer && (width < 900 || (height < 500 && width <= 960));
 }
 
 export function shouldAutoBypassMobileGate(
@@ -34,6 +38,15 @@ export function shouldAutoBypassMobileGate(
     return false;
   }
   return false;
+}
+
+export function shouldForceMobileLanding(search: string): boolean {
+  if (!search) return false;
+  try {
+    return new URLSearchParams(search).get('mobile') === '1';
+  } catch {
+    return false;
+  }
 }
 
 export function readMobileBypassPreference(): boolean {
@@ -125,115 +138,96 @@ function detectElectronDesktop(): boolean {
   );
 }
 
-function evaluateCompactViewport(): boolean {
-  if (typeof window === 'undefined') return false;
-  if (typeof window.matchMedia === 'function') {
-    return window.matchMedia(COMPACT_VIEWPORT_MEDIA_QUERY).matches;
+function evaluateMobileViewport(): boolean {
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    return window.matchMedia(MOBILE_VIEWPORT_MEDIA_QUERY).matches;
   }
-  return isCompactViewportSize(window.innerWidth, window.innerHeight);
+  return false;
 }
 
-export interface MobileGateDecisionState {
-  isCompactViewport: boolean;
-  showMobileLanding: boolean;
-}
-
-export function createInitialMobileGateState(
-  isCompactViewport: boolean,
-  autoOrSessionBypass: boolean
-): MobileGateDecisionState {
-  return {
-    isCompactViewport,
-    showMobileLanding: isCompactViewport && !autoOrSessionBypass,
-  };
-}
-
-export function reduceMobileGateOnViewportChange(
-  state: MobileGateDecisionState,
-  nextIsCompact: boolean
-): MobileGateDecisionState {
-  if (!nextIsCompact) {
-    return {
-      isCompactViewport: false,
-      showMobileLanding: false,
-    };
+export function resolveInitialShowMobileLanding(opts: {
+  isMobileViewport: boolean;
+  search: string;
+  isElectronDesktop: boolean;
+  hasSessionBypass: boolean;
+}): boolean {
+  if (shouldAutoBypassMobileGate(opts.search, opts.isElectronDesktop)) {
+    return false;
   }
-  return {
-    isCompactViewport: true,
-    showMobileLanding: state.showMobileLanding,
-  };
+  if (shouldForceMobileLanding(opts.search)) {
+    return true;
+  }
+  if (opts.hasSessionBypass) {
+    return false;
+  }
+  return opts.isMobileViewport;
 }
 
-export function reduceMobileGateShowOverview(
-  state: MobileGateDecisionState
-): MobileGateDecisionState {
-  return {
-    isCompactViewport: state.isCompactViewport,
-    showMobileLanding: state.isCompactViewport,
-  };
+export function reduceShowMobileLandingOnViewportChange(
+  currentlyShowingLanding: boolean,
+  nextIsMobileViewport: boolean,
+  forcedByQuery: boolean
+): boolean {
+  if (!currentlyShowingLanding) {
+    return false;
+  }
+  if (forcedByQuery) {
+    return true;
+  }
+  return nextIsMobileViewport;
 }
 
 export interface MobileGateState {
-  isCompactViewport: boolean;
-  bypassed: boolean;
   showMobileLanding: boolean;
   continueToWorkspace: () => void;
-  returnToMobileOverview: () => void;
 }
 
 export function useMobileGate(): MobileGateState {
-  const [gate, setGate] = useState<MobileGateDecisionState>(() => {
-    const initialCompact = evaluateCompactViewport();
-    const bypass =
-      typeof window !== 'undefined' &&
-      (shouldAutoBypassMobileGate(window.location.search, detectElectronDesktop()) ||
-        readMobileBypassPreference());
-    return createInitialMobileGateState(initialCompact, bypass);
+  const [forcedByQuery] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? shouldForceMobileLanding(window.location.search) : false
+  );
+  const [showMobileLanding, setShowMobileLanding] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return resolveInitialShowMobileLanding({
+      isMobileViewport: evaluateMobileViewport(),
+      search: window.location.search,
+      isElectronDesktop: detectElectronDesktop(),
+      hasSessionBypass: readMobileBypassPreference(),
+    });
   });
 
   useEffect(() => {
-    if (typeof window === 'undefined') return;
+    if (!showMobileLanding || forcedByQuery) return;
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
 
+    const mql = window.matchMedia(MOBILE_VIEWPORT_MEDIA_QUERY);
     const update = () => {
-      const nextIsCompact = evaluateCompactViewport();
-      setGate((prev) => reduceMobileGateOnViewportChange(prev, nextIsCompact));
+      setShowMobileLanding((prev) =>
+        reduceShowMobileLandingOnViewportChange(prev, mql.matches, forcedByQuery)
+      );
     };
 
-    if (typeof window.matchMedia === 'function') {
-      const mql = window.matchMedia(COMPACT_VIEWPORT_MEDIA_QUERY);
-      setGate((prev) => reduceMobileGateOnViewportChange(prev, mql.matches));
-      if (typeof mql.addEventListener === 'function') {
-        mql.addEventListener('change', update);
-        return () => mql.removeEventListener('change', update);
-      }
-      // Legacy Safari fallback
-      const legacyMql = mql as MediaQueryList & {
-        addListener?: (cb: () => void) => void;
-        removeListener?: (cb: () => void) => void;
-      };
-      legacyMql.addListener?.(update);
-      return () => legacyMql.removeListener?.(update);
+    update();
+    if (typeof mql.addEventListener === 'function') {
+      mql.addEventListener('change', update);
+      return () => mql.removeEventListener('change', update);
     }
-
-    window.addEventListener('resize', update);
-    return () => window.removeEventListener('resize', update);
-  }, []);
+    // Legacy Safari fallback
+    const legacyMql = mql as MediaQueryList & {
+      addListener?: (cb: () => void) => void;
+      removeListener?: (cb: () => void) => void;
+    };
+    legacyMql.addListener?.(update);
+    return () => legacyMql.removeListener?.(update);
+  }, [showMobileLanding, forcedByQuery]);
 
   const continueToWorkspace = useCallback(() => {
     writeMobileBypassPreference(true);
-    setGate((prev) => ({ ...prev, showMobileLanding: false }));
-  }, []);
-
-  const returnToMobileOverview = useCallback(() => {
-    writeMobileBypassPreference(false);
-    setGate((prev) => reduceMobileGateShowOverview(prev));
+    setShowMobileLanding(false);
   }, []);
 
   return {
-    isCompactViewport: gate.isCompactViewport,
-    bypassed: gate.isCompactViewport && !gate.showMobileLanding,
-    showMobileLanding: gate.showMobileLanding,
+    showMobileLanding,
     continueToWorkspace,
-    returnToMobileOverview,
   };
 }

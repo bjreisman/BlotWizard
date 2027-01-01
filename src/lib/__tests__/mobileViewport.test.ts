@@ -1,4 +1,4 @@
-import React, { act, useState } from 'react';
+import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../../App';
@@ -7,15 +7,15 @@ import { useProjectStore } from '../../store/useProjectStore';
 import {
   CANONICAL_APP_URL,
   MOBILE_BYPASS_STORAGE_KEY,
+  MOBILE_VIEWPORT_MEDIA_QUERY,
   copyTextToClipboard,
-  createInitialMobileGateState,
   getShareableBlotWizardUrl,
-  isCompactViewportSize,
+  isMobileCompactViewport,
   readMobileBypassPreference,
-  reduceMobileGateOnViewportChange,
-  reduceMobileGateShowOverview,
+  reduceShowMobileLandingOnViewportChange,
+  resolveInitialShowMobileLanding,
   shouldAutoBypassMobileGate,
-  useMobileGate,
+  shouldForceMobileLanding,
   writeMobileBypassPreference,
 } from '../mobileViewport';
 
@@ -35,7 +35,7 @@ function installMockMatchMedia(initialMatches: boolean): MockMediaQueryControlle
     get matches() {
       return currentMatches;
     },
-    media: '',
+    media: MOBILE_VIEWPORT_MEDIA_QUERY,
     onchange: null,
     addEventListener: (_type: string, cb: () => void) => {
       listeners.add(cb);
@@ -114,35 +114,46 @@ describe('mobileViewport helpers', () => {
     vi.restoreAllMocks();
   });
 
-  function mount(node: React.ReactElement): HTMLDivElement {
+  async function mountAsync(node: React.ReactElement): Promise<HTMLDivElement> {
     activeContainer = document.createElement('div');
     document.body.appendChild(activeContainer);
     activeRoot = createRoot(activeContainer);
-    act(() => {
+    await act(async () => {
       activeRoot?.render(node);
     });
     return activeContainer;
   }
 
-  it('classifies compact phone/tablet vs desktop viewport dimensions accurately', () => {
-    // Portrait phones
-    expect(isCompactViewportSize(375, 667)).toBe(true);
-    expect(isCompactViewportSize(390, 844)).toBe(true);
-    expect(isCompactViewportSize(430, 932)).toBe(true);
+  it('requires a coarse pointer on every branch of MOBILE_VIEWPORT_MEDIA_QUERY', () => {
+    const branches = MOBILE_VIEWPORT_MEDIA_QUERY.split(',').map((b) => b.trim());
+    expect(branches.length).toBe(2);
+    for (const branch of branches) {
+      expect(branch).toContain('(pointer: coarse)');
+    }
+  });
 
-    // Landscape phones (including tall modern phones > 900px wide)
-    expect(isCompactViewportSize(844, 390)).toBe(true);
-    expect(isCompactViewportSize(932, 430)).toBe(true);
+  it('matches only touch/coarse-pointer compact viewports and ignores narrow desktop windows', () => {
+    // Portrait phones (coarse pointer)
+    expect(isMobileCompactViewport(375, 667, true)).toBe(true);
+    expect(isMobileCompactViewport(390, 844, true)).toBe(true);
+    expect(isMobileCompactViewport(430, 932, true)).toBe(true);
 
-    // Portrait tablet / narrow desktop split
-    expect(isCompactViewportSize(768, 1024)).toBe(true);
-    expect(isCompactViewportSize(899, 900)).toBe(true);
+    // Landscape phones (coarse pointer)
+    expect(isMobileCompactViewport(844, 390, true)).toBe(true);
+    expect(isMobileCompactViewport(932, 430, true)).toBe(true);
 
-    // Landscape tablet & desktop displays
-    expect(isCompactViewportSize(900, 700)).toBe(false);
-    expect(isCompactViewportSize(1024, 768)).toBe(false);
-    expect(isCompactViewportSize(1280, 800)).toBe(false);
-    expect(isCompactViewportSize(1440, 900)).toBe(false);
+    // Portrait tablet (coarse pointer)
+    expect(isMobileCompactViewport(768, 1024, true)).toBe(true);
+
+    // Landscape tablet / wide touch device
+    expect(isMobileCompactViewport(1024, 768, true)).toBe(false);
+    expect(isMobileCompactViewport(900, 700, true)).toBe(false);
+
+    // Narrow desktop/mouse windows must NOT trigger mobile landing
+    expect(isMobileCompactViewport(390, 844, false)).toBe(false);
+    expect(isMobileCompactViewport(768, 900, false)).toBe(false);
+    expect(isMobileCompactViewport(844, 390, false)).toBe(false);
+    expect(isMobileCompactViewport(1280, 800, false)).toBe(false);
   });
 
   it('auto-bypasses mobile gate for Electron desktop, ?desktop=1, ?workspace=1, and ?open= handoff links', () => {
@@ -152,6 +163,75 @@ describe('mobileViewport helpers', () => {
     expect(shouldAutoBypassMobileGate('?desktop=1', false)).toBe(true);
     expect(shouldAutoBypassMobileGate('?workspace=1', false)).toBe(true);
     expect(shouldAutoBypassMobileGate('?open=%2Ftmp%2Fproject.bwz.zip', false)).toBe(true);
+  });
+
+  it('supports ?mobile=1 preview override and resolves initial gate state cleanly', () => {
+    expect(shouldForceMobileLanding('')).toBe(false);
+    expect(shouldForceMobileLanding('?mobile=0')).toBe(false);
+    expect(shouldForceMobileLanding('?mobile=1')).toBe(true);
+
+    // Desktop with ?mobile=1 shows landing (even if session bypass was set)
+    expect(
+      resolveInitialShowMobileLanding({
+        isMobileViewport: false,
+        search: '?mobile=1',
+        isElectronDesktop: false,
+        hasSessionBypass: true,
+      })
+    ).toBe(true);
+
+    // Explicit desktop bypass wins over ?mobile=1
+    expect(
+      resolveInitialShowMobileLanding({
+        isMobileViewport: true,
+        search: '?mobile=1&desktop=1',
+        isElectronDesktop: false,
+        hasSessionBypass: false,
+      })
+    ).toBe(false);
+
+    // Electron always goes to workspace
+    expect(
+      resolveInitialShowMobileLanding({
+        isMobileViewport: true,
+        search: '?mobile=1',
+        isElectronDesktop: true,
+        hasSessionBypass: false,
+      })
+    ).toBe(false);
+
+    // Touch phone respects session bypass
+    expect(
+      resolveInitialShowMobileLanding({
+        isMobileViewport: true,
+        search: '',
+        isElectronDesktop: false,
+        hasSessionBypass: true,
+      })
+    ).toBe(false);
+
+    // Touch phone without bypass shows landing
+    expect(
+      resolveInitialShowMobileLanding({
+        isMobileViewport: true,
+        search: '',
+        isElectronDesktop: false,
+        hasSessionBypass: false,
+      })
+    ).toBe(true);
+  });
+
+  it('treats mobile gate as one-way on viewport changes', () => {
+    // Once in workspace, never switch back to landing
+    expect(reduceShowMobileLandingOnViewportChange(false, true, false)).toBe(false);
+    expect(reduceShowMobileLandingOnViewportChange(false, true, true)).toBe(false);
+
+    // While on landing (unforced), rotating wide exits to workspace
+    expect(reduceShowMobileLandingOnViewportChange(true, false, false)).toBe(false);
+    expect(reduceShowMobileLandingOnViewportChange(true, true, false)).toBe(true);
+
+    // Forced ?mobile=1 preview stays open on desktop until user continues
+    expect(reduceShowMobileLandingOnViewportChange(true, false, true)).toBe(true);
   });
 
   it('persists and clears the session bypass preference safely', () => {
@@ -176,41 +256,6 @@ describe('mobileViewport helpers', () => {
     expect(getShareableBlotWizardUrl('http://127.0.0.1:4173/')).toBe(CANONICAL_APP_URL);
     expect(getShareableBlotWizardUrl('file:///Users/test/index.html')).toBe(CANONICAL_APP_URL);
     expect(getShareableBlotWizardUrl('')).toBe(CANONICAL_APP_URL);
-  });
-
-  describe('mobile gate state reducers', () => {
-    it('keeps workspace mounted when resizing from desktop to compact', () => {
-      const initial = createInitialMobileGateState(false, false);
-      expect(initial).toEqual({ isCompactViewport: false, showMobileLanding: false });
-
-      const narrowed = reduceMobileGateOnViewportChange(initial, true);
-      expect(narrowed).toEqual({ isCompactViewport: true, showMobileLanding: false });
-
-      const overview = reduceMobileGateShowOverview(narrowed);
-      expect(overview).toEqual({ isCompactViewport: true, showMobileLanding: true });
-    });
-
-    it('exits landing when resized wide and stays in workspace when narrowed again', () => {
-      const initial = createInitialMobileGateState(true, false);
-      expect(initial).toEqual({ isCompactViewport: true, showMobileLanding: true });
-
-      const widened = reduceMobileGateOnViewportChange(initial, false);
-      expect(widened).toEqual({ isCompactViewport: false, showMobileLanding: false });
-
-      const narrowedAgain = reduceMobileGateOnViewportChange(widened, true);
-      expect(narrowedAgain).toEqual({ isCompactViewport: true, showMobileLanding: false });
-    });
-
-    it('respects bypass on compact entry and ignores showOverview on desktop width', () => {
-      const bypassedCompact = createInitialMobileGateState(true, true);
-      expect(bypassedCompact).toEqual({ isCompactViewport: true, showMobileLanding: false });
-
-      const desktop = createInitialMobileGateState(false, false);
-      expect(reduceMobileGateShowOverview(desktop)).toEqual({
-        isCompactViewport: false,
-        showMobileLanding: false,
-      });
-    });
   });
 
   describe('copyTextToClipboard', () => {
@@ -288,72 +333,6 @@ describe('mobileViewport helpers', () => {
   });
 
   describe('React integration', () => {
-    it('preserves local draft state when resizing from desktop to compact until Overview is clicked', () => {
-      mockMedia = installMockMatchMedia(false);
-
-      const DraftWorkspace: React.FC = () => {
-        const [draft, setDraft] = useState('WT, KO');
-        return React.createElement('textarea', {
-          id: 'draft-box',
-          value: draft,
-          onChange: (e: React.ChangeEvent<HTMLTextAreaElement>) => setDraft(e.target.value),
-        });
-      };
-
-      const Harness: React.FC = () => {
-        const { isCompactViewport, showMobileLanding, returnToMobileOverview } = useMobileGate();
-        if (showMobileLanding) {
-          return React.createElement('div', { id: 'overview-screen' }, 'Overview');
-        }
-        return React.createElement(
-          'div',
-          null,
-          isCompactViewport
-            ? React.createElement(
-                'button',
-                { id: 'overview-btn', type: 'button', onClick: returnToMobileOverview },
-                'Overview'
-              )
-            : null,
-          React.createElement(DraftWorkspace)
-        );
-      };
-
-      const container = mount(React.createElement(Harness));
-      const textarea = container.querySelector('#draft-box') as HTMLTextAreaElement;
-      expect(textarea).not.toBeNull();
-      expect(textarea.value).toBe('WT, KO');
-
-      // Update local draft via React's native setter + input event
-      act(() => {
-        const setter = Object.getOwnPropertyDescriptor(
-          HTMLTextAreaElement.prototype,
-          'value'
-        )?.set;
-        setter?.call(textarea, 'WT, Drug 1uM, Drug 10uM');
-        textarea.dispatchEvent(new Event('input', { bubbles: true }));
-      });
-      expect(textarea.value).toBe('WT, Drug 1uM, Drug 10uM');
-
-      // Shrink viewport to compact — workspace must stay mounted with draft preserved
-      act(() => {
-        mockMedia?.setMatches(true);
-      });
-      const afterResize = container.querySelector('#draft-box') as HTMLTextAreaElement;
-      expect(afterResize).toBe(textarea);
-      expect(afterResize.value).toBe('WT, Drug 1uM, Drug 10uM');
-      expect(container.querySelector('#overview-screen')).toBeNull();
-
-      // Explicitly clicking Overview switches to the mobile overview screen
-      const overviewBtn = container.querySelector('#overview-btn') as HTMLButtonElement;
-      expect(overviewBtn).not.toBeNull();
-      act(() => {
-        overviewBtn.click();
-      });
-      expect(container.querySelector('#overview-screen')).not.toBeNull();
-      expect(container.querySelector('#draft-box')).toBeNull();
-    });
-
     it('shows selectable manual-copy URL input instead of Copied message when clipboard copy fails', async () => {
       Object.defineProperty(navigator, 'clipboard', {
         configurable: true,
@@ -364,7 +343,7 @@ describe('mobileViewport helpers', () => {
         value: vi.fn().mockReturnValue(false),
       });
 
-      const container = mount(
+      const container = await mountAsync(
         React.createElement(MobileLandingView, {
           onContinueToWorkspace: () => {},
         })
@@ -386,11 +365,15 @@ describe('mobileViewport helpers', () => {
       expect(fallbackInput?.readOnly).toBe(true);
     });
 
-    it('keeps real App workspace mounted behind Overview so FigureComposer pasteBox draft survives round-trip', async () => {
+    it('renders desktop workspace with no Overview/banner and preserves FigureComposer pasteBox draft on viewport change', async () => {
       mockMedia = installMockMatchMedia(false);
       useProjectStore.setState({ activeTab: 'figure' });
 
-      const container = mount(React.createElement(App));
+      const container = await mountAsync(React.createElement(App));
+      expect(container.querySelector('[data-testid="workspace-shell"]')).not.toBeNull();
+      expect(container.textContent).not.toContain('Overview');
+      expect(container.textContent).not.toContain('Desktop layout active');
+
       const pasteTextarea = container.querySelector(
         'textarea[placeholder="WT, Oma1^-/-^, *Atg5*^-/-^"]'
       ) as HTMLTextAreaElement | null;
@@ -406,7 +389,6 @@ describe('mobileViewport helpers', () => {
       });
       expect(pasteTextarea?.value).toBe('WT, Drug A, Drug B');
 
-      // Resize to compact: workspace stays mounted and Overview button appears
       await act(async () => {
         mockMedia?.setMatches(true);
       });
@@ -415,57 +397,14 @@ describe('mobileViewport helpers', () => {
       ) as HTMLTextAreaElement | null;
       expect(afterResize).toBe(pasteTextarea);
       expect(afterResize?.value).toBe('WT, Drug A, Drug B');
-
-      const overviewBtn = Array.from(container.querySelectorAll('button')).find(
-        (btn) => btn.textContent?.trim() === 'Overview'
-      );
-      expect(overviewBtn).toBeDefined();
-
-      // Tap Overview: landing view shows return button while workspace stays hidden & mounted
-      await act(async () => {
-        overviewBtn!.click();
-      });
-      const shellHidden = container.querySelector(
-        '[data-testid="workspace-shell"]'
-      ) as HTMLDivElement | null;
-      expect(shellHidden).not.toBeNull();
-      expect(shellHidden?.classList.contains('hidden')).toBe(true);
-      expect(shellHidden?.getAttribute('aria-hidden')).toBe('true');
-
-      const headerReturnBtn = container.querySelector(
-        '#mobile-header-return-workspace-btn'
-      ) as HTMLButtonElement | null;
-      expect(headerReturnBtn).not.toBeNull();
-      const bottomReturnBtn = container.querySelector(
-        '#mobile-continue-workspace-btn'
-      ) as HTMLButtonElement | null;
-      expect(bottomReturnBtn?.textContent).toContain('Return to workspace');
-
-      // Return to workspace: exact same textarea DOM node and unapplied draft preserved
-      await act(async () => {
-        headerReturnBtn!.click();
-      });
-      expect(container.querySelector('#mobile-header-return-workspace-btn')).toBeNull();
-      const shellVisible = container.querySelector(
-        '[data-testid="workspace-shell"]'
-      ) as HTMLDivElement | null;
-      expect(shellVisible).toBe(shellHidden);
-      expect(shellVisible?.classList.contains('flex')).toBe(true);
-      expect(shellVisible?.getAttribute('aria-hidden')).toBeNull();
-
-      const afterReturn = container.querySelector(
-        'textarea[placeholder="WT, Oma1^-/-^, *Atg5*^-/-^"]'
-      ) as HTMLTextAreaElement | null;
-      expect(afterReturn).toBe(pasteTextarea);
-      expect(afterReturn?.value).toBe('WT, Drug A, Drug B');
+      expect(container.querySelector('#mobile-continue-workspace-btn')).toBeNull();
     });
 
-    it('defers mounting workspace on initial compact load until user opens it', async () => {
+    it('shows mobile landing on touch entry without mounting workspace, then transitions one-way', async () => {
       mockMedia = installMockMatchMedia(true);
 
-      const container = mount(React.createElement(App));
+      const container = await mountAsync(React.createElement(App));
       expect(container.querySelector('[data-testid="workspace-shell"]')).toBeNull();
-      expect(container.querySelector('#mobile-header-return-workspace-btn')).toBeNull();
 
       const openBtn = container.querySelector(
         '#mobile-continue-workspace-btn'
@@ -476,11 +415,28 @@ describe('mobileViewport helpers', () => {
       await act(async () => {
         openBtn!.click();
       });
-      const shell = container.querySelector(
-        '[data-testid="workspace-shell"]'
-      ) as HTMLDivElement | null;
-      expect(shell).not.toBeNull();
-      expect(shell?.classList.contains('flex')).toBe(true);
+      expect(container.querySelector('[data-testid="workspace-shell"]')).not.toBeNull();
+      expect(container.querySelector('#mobile-continue-workspace-btn')).toBeNull();
+      expect(container.textContent).not.toContain('Overview');
+      expect(container.textContent).not.toContain('Desktop layout active');
+    });
+
+    it('auto-enters workspace when touch landing widens and stays in workspace if narrowed again', async () => {
+      mockMedia = installMockMatchMedia(true);
+
+      const container = await mountAsync(React.createElement(App));
+      expect(container.querySelector('#mobile-continue-workspace-btn')).not.toBeNull();
+
+      await act(async () => {
+        mockMedia?.setMatches(false);
+      });
+      expect(container.querySelector('[data-testid="workspace-shell"]')).not.toBeNull();
+      expect(container.querySelector('#mobile-continue-workspace-btn')).toBeNull();
+
+      await act(async () => {
+        mockMedia?.setMatches(true);
+      });
+      expect(container.querySelector('[data-testid="workspace-shell"]')).not.toBeNull();
       expect(container.querySelector('#mobile-continue-workspace-btn')).toBeNull();
     });
   });
