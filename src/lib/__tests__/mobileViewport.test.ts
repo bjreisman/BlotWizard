@@ -1,7 +1,9 @@
 import React, { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { App } from '../../App';
 import { MobileLandingView } from '../../components/MobileLandingView';
+import { useProjectStore } from '../../store/useProjectStore';
 import {
   CANONICAL_APP_URL,
   MOBILE_BYPASS_STORAGE_KEY,
@@ -75,12 +77,15 @@ describe('mobileViewport helpers', () => {
   let activeRoot: Root | null = null;
   let activeContainer: HTMLDivElement | null = null;
   let mockMedia: MockMediaQueryController | null = null;
+  let initialActiveTab = useProjectStore.getState().activeTab;
 
   beforeEach(() => {
     window.sessionStorage.clear();
+    initialActiveTab = useProjectStore.getState().activeTab;
   });
 
   afterEach(async () => {
+    useProjectStore.setState({ activeTab: initialActiveTab });
     if (activeRoot) {
       await act(async () => {
         activeRoot?.unmount();
@@ -379,6 +384,104 @@ describe('mobileViewport helpers', () => {
       expect(fallbackInput).not.toBeNull();
       expect(fallbackInput?.value).toBe(CANONICAL_APP_URL);
       expect(fallbackInput?.readOnly).toBe(true);
+    });
+
+    it('keeps real App workspace mounted behind Overview so FigureComposer pasteBox draft survives round-trip', async () => {
+      mockMedia = installMockMatchMedia(false);
+      useProjectStore.setState({ activeTab: 'figure' });
+
+      const container = mount(React.createElement(App));
+      const pasteTextarea = container.querySelector(
+        'textarea[placeholder="WT, Oma1^-/-^, *Atg5*^-/-^"]'
+      ) as HTMLTextAreaElement | null;
+      expect(pasteTextarea).not.toBeNull();
+
+      await act(async () => {
+        const setter = Object.getOwnPropertyDescriptor(
+          HTMLTextAreaElement.prototype,
+          'value'
+        )?.set;
+        setter?.call(pasteTextarea, 'WT, Drug A, Drug B');
+        pasteTextarea!.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      expect(pasteTextarea?.value).toBe('WT, Drug A, Drug B');
+
+      // Resize to compact: workspace stays mounted and Overview button appears
+      await act(async () => {
+        mockMedia?.setMatches(true);
+      });
+      const afterResize = container.querySelector(
+        'textarea[placeholder="WT, Oma1^-/-^, *Atg5*^-/-^"]'
+      ) as HTMLTextAreaElement | null;
+      expect(afterResize).toBe(pasteTextarea);
+      expect(afterResize?.value).toBe('WT, Drug A, Drug B');
+
+      const overviewBtn = Array.from(container.querySelectorAll('button')).find(
+        (btn) => btn.textContent?.trim() === 'Overview'
+      );
+      expect(overviewBtn).toBeDefined();
+
+      // Tap Overview: landing view shows return button while workspace stays hidden & mounted
+      await act(async () => {
+        overviewBtn!.click();
+      });
+      const shellHidden = container.querySelector(
+        '[data-testid="workspace-shell"]'
+      ) as HTMLDivElement | null;
+      expect(shellHidden).not.toBeNull();
+      expect(shellHidden?.classList.contains('hidden')).toBe(true);
+      expect(shellHidden?.getAttribute('aria-hidden')).toBe('true');
+
+      const headerReturnBtn = container.querySelector(
+        '#mobile-header-return-workspace-btn'
+      ) as HTMLButtonElement | null;
+      expect(headerReturnBtn).not.toBeNull();
+      const bottomReturnBtn = container.querySelector(
+        '#mobile-continue-workspace-btn'
+      ) as HTMLButtonElement | null;
+      expect(bottomReturnBtn?.textContent).toContain('Return to workspace');
+
+      // Return to workspace: exact same textarea DOM node and unapplied draft preserved
+      await act(async () => {
+        headerReturnBtn!.click();
+      });
+      expect(container.querySelector('#mobile-header-return-workspace-btn')).toBeNull();
+      const shellVisible = container.querySelector(
+        '[data-testid="workspace-shell"]'
+      ) as HTMLDivElement | null;
+      expect(shellVisible).toBe(shellHidden);
+      expect(shellVisible?.classList.contains('flex')).toBe(true);
+      expect(shellVisible?.getAttribute('aria-hidden')).toBeNull();
+
+      const afterReturn = container.querySelector(
+        'textarea[placeholder="WT, Oma1^-/-^, *Atg5*^-/-^"]'
+      ) as HTMLTextAreaElement | null;
+      expect(afterReturn).toBe(pasteTextarea);
+      expect(afterReturn?.value).toBe('WT, Drug A, Drug B');
+    });
+
+    it('defers mounting workspace on initial compact load until user opens it', async () => {
+      mockMedia = installMockMatchMedia(true);
+
+      const container = mount(React.createElement(App));
+      expect(container.querySelector('[data-testid="workspace-shell"]')).toBeNull();
+      expect(container.querySelector('#mobile-header-return-workspace-btn')).toBeNull();
+
+      const openBtn = container.querySelector(
+        '#mobile-continue-workspace-btn'
+      ) as HTMLButtonElement | null;
+      expect(openBtn).not.toBeNull();
+      expect(openBtn?.textContent).toContain('Open desktop workspace anyway');
+
+      await act(async () => {
+        openBtn!.click();
+      });
+      const shell = container.querySelector(
+        '[data-testid="workspace-shell"]'
+      ) as HTMLDivElement | null;
+      expect(shell).not.toBeNull();
+      expect(shell?.classList.contains('flex')).toBe(true);
+      expect(container.querySelector('#mobile-continue-workspace-btn')).toBeNull();
     });
   });
 });

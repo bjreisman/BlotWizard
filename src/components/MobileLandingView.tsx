@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeft,
   ArrowRight,
   Check,
   Copy,
@@ -18,6 +19,7 @@ import { BlotWizardLogo } from './BlotWizardLogo';
 
 interface MobileLandingViewProps {
   onContinueToWorkspace: () => void;
+  hasActiveWorkspace?: boolean;
 }
 
 const GITHUB_REPO_URL = 'https://github.com/bjreisman/BlotWizard';
@@ -310,6 +312,7 @@ const BlotTransformationPreview: React.FC = () => (
 
 export const MobileLandingView: React.FC<MobileLandingViewProps> = ({
   onContinueToWorkspace,
+  hasActiveWorkspace = false,
 }) => {
   const theme = useProjectStore((s) => s.theme);
   const toggleTheme = useProjectStore((s) => s.toggleTheme);
@@ -414,31 +417,45 @@ export const MobileLandingView: React.FC<MobileLandingViewProps> = ({
           </div>
         </div>
 
-        <button
-          type="button"
-          role="switch"
-          aria-checked={isDark}
-          aria-label="Toggle dark mode"
-          title={isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
-          onClick={toggleTheme}
-          className="relative h-7 w-[54px] rounded-full bg-[var(--bg-panel-bar)] border border-[var(--border-strong)] p-0.5 flex items-center justify-between transition-colors cursor-pointer shrink-0"
-        >
-          <Sun
-            className={`w-3.5 h-3.5 ml-1 z-10 transition-colors ${
-              !isDark ? 'text-amber-600' : 'text-[var(--fg-muted)] opacity-60'
-            }`}
-          />
-          <Moon
-            className={`w-3.5 h-3.5 mr-1 z-10 transition-colors ${
-              isDark ? 'text-sky-300' : 'text-[var(--fg-muted)] opacity-55'
-            }`}
-          />
-          <span
-            className={`absolute top-[2px] left-[2px] w-[22px] h-[22px] rounded-full bg-[var(--bg-card)] border border-[var(--border-strong)] shadow-sm transition-transform duration-200 ${
-              isDark ? 'translate-x-[26px]' : 'translate-x-0'
-            }`}
-          />
-        </button>
+        <div className="flex items-center gap-2 shrink-0">
+          {hasActiveWorkspace && (
+            <button
+              id="mobile-header-return-workspace-btn"
+              type="button"
+              onClick={onContinueToWorkspace}
+              className="px-2.5 py-1 rounded-lg text-xs font-medium text-[var(--accent-text)] bg-[var(--accent-soft)] hover:opacity-90 border border-[var(--accent-border)] flex items-center gap-1 cursor-pointer shrink-0"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>Workspace</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            role="switch"
+            aria-checked={isDark}
+            aria-label="Toggle dark mode"
+            title={isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+            onClick={toggleTheme}
+            className="relative h-7 w-[54px] rounded-full bg-[var(--bg-panel-bar)] border border-[var(--border-strong)] p-0.5 flex items-center justify-between transition-colors cursor-pointer shrink-0"
+          >
+            <Sun
+              className={`w-3.5 h-3.5 ml-1 z-10 transition-colors ${
+                !isDark ? 'text-amber-600' : 'text-[var(--fg-muted)] opacity-60'
+              }`}
+            />
+            <Moon
+              className={`w-3.5 h-3.5 mr-1 z-10 transition-colors ${
+                isDark ? 'text-sky-300' : 'text-[var(--fg-muted)] opacity-55'
+              }`}
+            />
+            <span
+              className={`absolute top-[2px] left-[2px] w-[22px] h-[22px] rounded-full bg-[var(--bg-card)] border border-[var(--border-strong)] shadow-sm transition-transform duration-200 ${
+                isDark ? 'translate-x-[26px]' : 'translate-x-0'
+              }`}
+            />
+          </button>
+        </div>
       </header>
 
       {/* Scrollable Main Content */}
@@ -675,7 +692,7 @@ export const MobileLandingView: React.FC<MobileLandingViewProps> = ({
             onClick={onContinueToWorkspace}
             className="w-full min-h-[42px] px-4 py-2.5 rounded-xl text-xs font-medium text-[var(--fg-secondary)] hover:text-[var(--fg)] bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border)] transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
           >
-            <span>Open desktop workspace anyway</span>
+            <span>{hasActiveWorkspace ? 'Return to workspace' : 'Open desktop workspace anyway'}</span>
             <ArrowRight className="w-3.5 h-3.5" />
           </button>
           <p className="text-[11px] text-[var(--fg-muted)]">
