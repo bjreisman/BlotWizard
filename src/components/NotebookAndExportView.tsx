@@ -47,6 +47,7 @@ export const NotebookAndExportView: React.FC = () => {
   const isSavingWorkspace = useProjectStore((s) => s.isSavingWorkspace);
   const chooseWorkspaceFolder = useProjectStore((s) => s.chooseWorkspaceFolder);
   const saveAllToWorkspace = useProjectStore((s) => s.saveAllToWorkspace);
+  const runWithAlignmentReview = useProjectStore((s) => s.runWithAlignmentReview);
   const importExcelFile = useProjectStore((s) => s.importExcelFile);
   const getProjectData = useProjectStore((s) => s.getProjectData);
   const saveBundle = useProjectStore((s) => s.saveBundle);
@@ -230,7 +231,7 @@ export const NotebookAndExportView: React.FC = () => {
           )}
 
           <div className="grid grid-cols-2 md:grid-cols-4 gap-2 pt-1">
-            <button disabled={strips.length === 0 || Boolean(busy)} onClick={() => void runDl('pdf', async () => { const bytes = await exportLayeredVectorPdf(getProjectData(), { clipMode: 'full' }); triggerDownload(bytes, `${baseName}.pdf`, 'application/pdf'); showToast('Downloaded Layered Vector PDF'); })} className="p-2.5 rounded-lg bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-left flex items-center gap-2 disabled:opacity-40">
+            <button disabled={strips.length === 0 || Boolean(busy)} onClick={() => void runWithAlignmentReview('PDF export', () => runDl('pdf', async () => { const bytes = await exportLayeredVectorPdf(getProjectData(), { clipMode: 'full' }); triggerDownload(bytes, `${baseName}.pdf`, 'application/pdf'); showToast('Downloaded Layered Vector PDF'); }))} className="p-2.5 rounded-lg bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-left flex items-center gap-2 disabled:opacity-40">
               {busy === 'pdf' ? <Loader2 className="w-4 h-4 text-[var(--accent-text)] animate-spin" /> : <FileText className="w-4 h-4 text-[var(--accent-text)] shrink-0" />}
               <div className="text-[11px]">
                 <div className="font-semibold text-[var(--fg)]">Layered PDF</div>
@@ -238,7 +239,7 @@ export const NotebookAndExportView: React.FC = () => {
               </div>
             </button>
 
-            <button disabled={strips.length === 0 || Boolean(busy)} onClick={() => void runDl('supp', async () => { const bytes = await exportSupplementPdf(getProjectData()); triggerDownload(bytes, `${baseName}_SourceData_Audit.pdf`, 'application/pdf'); showToast('Downloaded Audit Supplement PDF'); })} className="p-2.5 rounded-lg bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-left flex items-center gap-2 disabled:opacity-40">
+            <button disabled={strips.length === 0 || Boolean(busy)} onClick={() => void runWithAlignmentReview('Audit PDF export', () => runDl('supp', async () => { const bytes = await exportSupplementPdf(getProjectData()); triggerDownload(bytes, `${baseName}_SourceData_Audit.pdf`, 'application/pdf'); showToast('Downloaded Audit Supplement PDF'); }))} className="p-2.5 rounded-lg bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-left flex items-center gap-2 disabled:opacity-40">
               {busy === 'supp' ? <Loader2 className="w-4 h-4 text-[var(--info-fg)] animate-spin" /> : <ShieldCheck className="w-4 h-4 text-[var(--info-fg)] shrink-0" />}
               <div className="text-[11px]">
                 <div className="font-semibold text-[var(--fg)]">Audit PDF</div>
@@ -246,7 +247,7 @@ export const NotebookAndExportView: React.FC = () => {
               </div>
             </button>
 
-            <button disabled={strips.length === 0 || Boolean(busy)} onClick={() => void runDl('xlsx', async () => { const bytes = exportAuditExcelBytes(getProjectData(), linkedTiffPaths); triggerDownload(bytes, `${baseName}_Audit.xlsx`, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'); showToast('Downloaded Excel Audit Workbook'); })} className="p-2.5 rounded-lg bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-left flex items-center gap-2 disabled:opacity-40">
+            <button disabled={strips.length === 0 || Boolean(busy)} onClick={() => void runWithAlignmentReview('Excel export', () => runDl('xlsx', async () => { const bytes = exportAuditExcelBytes(getProjectData(), linkedTiffPaths); triggerDownload(bytes, `${baseName}_Audit.xlsx`, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'); showToast('Downloaded Excel Audit Workbook'); }))} className="p-2.5 rounded-lg bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-left flex items-center gap-2 disabled:opacity-40">
               <FileSpreadsheet className="w-4 h-4 text-[var(--sheet-fg)] shrink-0" />
               <div className="text-[11px]">
                 <div className="font-semibold text-[var(--fg)]">Excel Audit</div>

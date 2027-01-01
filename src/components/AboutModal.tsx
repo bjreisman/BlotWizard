@@ -133,7 +133,7 @@ export const AboutModal: React.FC = () => {
                 <Sparkles className="w-3.5 h-3.5 text-[var(--accent-text)]" />
                 <span>Built with</span>
               </div>
-              <div className="text-xs font-semibold text-[var(--fg)]">Gemini Neon</div>
+              <div className="text-xs font-semibold text-[var(--fg)]">Google Antigravity (Gemini 4 Neon)</div>
               <div className="text-[11px] text-[var(--fg-muted)]">
                 Iterative AI-assisted engineering grounded in real LI-COR Odyssey Western blot workflows
               </div>

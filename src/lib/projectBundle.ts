@@ -143,19 +143,53 @@ export async function importProjectBundle(
       const rawBytes = await rawEntry.async('uint8array');
       const { rawPath: _rp, isPngOrJpg, ...restMeta } = sc;
       void _rp;
+      const actualSha256 = await sha256Hex(rawBytes);
+      if (restMeta.sha256 && restMeta.sha256.toLowerCase() !== actualSha256.toLowerCase()) {
+        throw new Error(
+          `Bundle integrity error for "${sb.name}" (${chName}): SHA-256 mismatch (expected ${restMeta.sha256}, got ${actualSha256})`
+        );
+      }
 
       if (isTiffHeader(rawBytes)) {
         const decoded = decodeTiff(rawBytes);
+        if (
+          restMeta.width > 0 &&
+          restMeta.height > 0 &&
+          (decoded.width !== restMeta.width || decoded.height !== restMeta.height)
+        ) {
+          throw new Error(
+            `Bundle integrity error for "${sb.name}" (${chName}): dimension mismatch (expected ${restMeta.width}x${restMeta.height}, got ${decoded.width}x${decoded.height})`
+          );
+        }
         channels[chName] = {
           ...restMeta,
           width: decoded.width,
           height: decoded.height,
           data: decoded.data,
+          min: decoded.min,
+          max: decoded.max,
+          p01: decoded.p01,
+          p15: decoded.p15,
+          p50: decoded.p50,
+          p99: decoded.p99,
+          p996: decoded.p996,
+          p999: decoded.p999,
+          bitDepth: decoded.bitDepth,
+          sampleFormat: decoded.sampleFormat,
           rawBytes,
-          sha256: restMeta.sha256 || (await sha256Hex(rawBytes)),
+          sha256: actualSha256,
         };
       } else if (options?.decodeRasterFallback) {
         const decoded = await options.decodeRasterFallback(rawBytes);
+        if (
+          restMeta.width > 0 &&
+          restMeta.height > 0 &&
+          (decoded.width !== restMeta.width || decoded.height !== restMeta.height)
+        ) {
+          throw new Error(
+            `Bundle integrity error for "${sb.name}" (${chName}): dimension mismatch (expected ${restMeta.width}x${restMeta.height}, got ${decoded.width}x${decoded.height})`
+          );
+        }
         const stats = computeChannelStats(decoded.data);
         channels[chName] = {
           ...restMeta,
@@ -164,10 +198,19 @@ export async function importProjectBundle(
           data: decoded.data,
           ...stats,
           rawBytes,
-          sha256: restMeta.sha256 || (await sha256Hex(rawBytes)),
+          sha256: actualSha256,
         };
       } else if (isPngOrJpg || typeof Image !== 'undefined') {
         const decoded = await decodeRasterFallback(rawBytes);
+        if (
+          restMeta.width > 0 &&
+          restMeta.height > 0 &&
+          (decoded.width !== restMeta.width || decoded.height !== restMeta.height)
+        ) {
+          throw new Error(
+            `Bundle integrity error for "${sb.name}" (${chName}): dimension mismatch (expected ${restMeta.width}x${restMeta.height}, got ${decoded.width}x${decoded.height})`
+          );
+        }
         const stats = computeChannelStats(decoded.data);
         channels[chName] = {
           ...restMeta,
@@ -176,11 +219,23 @@ export async function importProjectBundle(
           data: decoded.data,
           ...stats,
           rawBytes,
-          sha256: restMeta.sha256 || (await sha256Hex(rawBytes)),
+          sha256: actualSha256,
         };
       } else {
         throw new Error(`Cannot decode embedded non-TIFF image in headless context: ${sc.rawPath}`);
       }
+    }
+
+    const firstCh = Object.values(channels)[0];
+    if (
+      firstCh &&
+      sb.width > 0 &&
+      sb.height > 0 &&
+      (firstCh.width !== sb.width || firstCh.height !== sb.height)
+    ) {
+      throw new Error(
+        `Bundle integrity error for blot "${sb.name}": blot dimensions ${sb.width}x${sb.height} do not match decoded channel dimensions ${firstCh.width}x${firstCh.height}`
+      );
     }
 
     blots.push({
@@ -189,11 +244,30 @@ export async function importProjectBundle(
       sourceFileName: sb.sourceFileName,
       ...(sb.sourceFullPath ? { sourceFullPath: sb.sourceFullPath } : {}),
       isPreview: sb.isPreview,
-      width: sb.width,
-      height: sb.height,
+      width: firstCh ? firstCh.width : sb.width,
+      height: firstCh ? firstCh.height : sb.height,
       acquisition: sb.acquisition,
       channels,
     });
+  }
+
+  // Validate strip dual-channel references against decoded blot channels (catches legacy invalid bundles)
+  const blotMap = new Map(blots.map((b) => [b.id, b]));
+  for (const st of serialized.strips) {
+    if (st.displayMode === 'dual' && st.dualChannels) {
+      const blot = blotMap.get(st.blotId);
+      const { ch700Key, ch800Key } = st.dualChannels;
+      if (!ch700Key || !ch800Key || ch700Key === ch800Key) {
+        throw new Error(
+          `Invalid dual-channel configuration on strip "${st.name}" (${st.id}): both slots map to "${ch700Key}". Remap channels before opening.`
+        );
+      }
+      if (blot && (!blot.channels[ch700Key] || !blot.channels[ch800Key])) {
+        throw new Error(
+          `Invalid dual-channel configuration on strip "${st.name}" (${st.id}): channel "${ch700Key}" or "${ch800Key}" is missing from blot "${blot.name}".`
+        );
+      }
+    }
   }
 
   return {

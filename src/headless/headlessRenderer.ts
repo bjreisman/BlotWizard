@@ -17,7 +17,12 @@ import type {
 } from '../types/project';
 import { computeFigureLayout, computeResampledStripDimensions } from '../lib/figureLayout';
 import type { FontBytesBundle } from '../lib/fontLoader';
-import { colormapRgb, computeAutoLevels, mixDualChannelRgba } from '../lib/imageRenderer';
+import {
+  computeAutoLevels,
+  mixDualChannelRgba,
+  renderChannelRotatedRgba as sharedRenderChannelRotatedRgba,
+  renderDualChannelRotatedRgba as sharedRenderDualChannelRotatedRgba,
+} from '../lib/imageRenderer';
 import { resolveStripLaneMarks } from '../lib/laneDetection';
 import { parseLicorZipBytes, parseStandaloneTiffBytes } from '../lib/licorParser';
 import { exportLayeredVectorPdf } from '../lib/pdfExporter';
@@ -170,7 +175,7 @@ function refTintRgb(color: ReferenceColor): [number, number, number] {
 
 /**
  * Render a single rotated/flipped raw channel into an RGBA image using the exact same
- * rotation frame (`sampleRotatedRawBuffer`) and colormap (`colormapRgb`) as the browser GUI.
+ * shared pixel renderer as the browser GUI (`src/lib/imageRenderer.ts`).
  */
 export function renderChannelRotatedRgba(
   channel: RawChannelBuffer,
@@ -180,46 +185,7 @@ export function renderChannelRotatedRgba(
   flipV = false,
   options?: { showSaturation?: boolean }
 ): RgbaImage {
-  const plane = sampleRotatedRawBuffer(channel, rotationDeg, flipH, flipV);
-  const { width, height, data } = plane;
-  const out = new Uint8ClampedArray(width * height * 4);
-  const lo = levels.min;
-  const invRange = 1 / Math.max(1e-6, levels.max - lo);
-  const gamma = Math.max(0.1, Math.min(5, levels.gamma || 1));
-  const invGamma = 1 / gamma;
-  const showSat = Boolean(options?.showSaturation);
-  const bgVal = levels.invert ? 255 : 0;
-
-  for (let i = 0; i < data.length; i++) {
-    const v = data[i];
-    const p = i * 4;
-    if (!Number.isFinite(v)) {
-      out[p] = bgVal;
-      out[p + 1] = bgVal;
-      out[p + 2] = bgVal;
-      out[p + 3] = 255;
-      continue;
-    }
-    if (showSat && v >= levels.max) {
-      out[p] = 255;
-      out[p + 1] = 255;
-      out[p + 2] = 0;
-      out[p + 3] = 255;
-      continue;
-    }
-    let t = (v - lo) * invRange;
-    if (t <= 0) t = 0;
-    else if (t >= 1) t = 1;
-    if (gamma !== 1) t = Math.pow(t, invGamma);
-
-    const [r, g, b] = colormapRgb(t, levels.colormap, levels.invert);
-    out[p] = r;
-    out[p + 1] = g;
-    out[p + 2] = b;
-    out[p + 3] = 255;
-  }
-
-  return { width, height, data: out };
+  return sharedRenderChannelRotatedRgba(channel, levels, rotationDeg, flipH, flipV, options);
 }
 
 /**
@@ -238,31 +204,20 @@ export function renderStripFullBlotRgba(
     const ch700 = blot.channels[dc.ch700Key];
     const ch800 = blot.channels[dc.ch800Key];
     if (ch700 && ch800) {
-      const p700 = sampleRotatedRawBuffer(ch700, strip.rotationDeg, strip.flipH, strip.flipV);
-      const p800 = sampleRotatedRawBuffer(ch800, strip.rotationDeg, strip.flipH, strip.flipV);
-      const rgba = mixDualChannelRgba(
-        p700.data,
+      return sharedRenderDualChannelRotatedRgba(
+        ch700,
         dc.levels700,
         dc.show700,
-        p800.data,
+        ch800,
         dc.levels800,
         dc.show800,
         strip.dualColorScheme,
         strip.dualInvertBg,
-        showSat
+        strip.rotationDeg,
+        strip.flipH,
+        strip.flipV,
+        { showSaturation: showSat }
       );
-      const bgVal = strip.dualInvertBg ? 255 : 0;
-      const len = Math.min(p700.data.length, p800.data.length);
-      for (let i = 0; i < len; i++) {
-        if (!Number.isFinite(p700.data[i]) && !Number.isFinite(p800.data[i])) {
-          const o = i * 4;
-          rgba[o] = bgVal;
-          rgba[o + 1] = bgVal;
-          rgba[o + 2] = bgVal;
-          rgba[o + 3] = 255;
-        }
-      }
-      return { width: p700.width, height: p700.height, data: rgba };
     }
   }
 

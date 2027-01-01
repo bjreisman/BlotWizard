@@ -1,6 +1,7 @@
 import {
   type BlotAsset,
   type BlotStrip,
+  type CropRect,
   type DisplayUnit,
   type FigureFontFamily,
   type FigureSettings,
@@ -72,6 +73,16 @@ export interface PlacedStrip {
   imgY: number;
   imgWidth: number;
   imgHeight: number;
+  /** Exact rotated-blot source rectangle exposed through the final figure clip mask (differs from strip.crop when aligned). */
+  visibleCropPx: CropRect;
+  /** True when the final visible source window reveals pixels outside the originally requested strip.crop. */
+  revealsOutsideRequestedCrop: boolean;
+  /** True when the final visible source window cuts off part of the originally requested strip.crop. */
+  excludesRequestedCrop: boolean;
+  /** True when the final clip window extends past the rotated blot bounds (empty background fill). */
+  hasIncompleteImageCoverage: boolean;
+  /** True when any edge of the final visible window differs materially from strip.crop. */
+  cropWindowChanged: boolean;
   proteinLabelX: number;
   proteinLabelY: number;
   proteinLabelAnchor: 'start' | 'end';
@@ -319,19 +330,21 @@ export function computeFigureLayout(
     const qb = row.quantBinding;
     if (!qb?.targetKey || !quantResult) return row.cells;
     const targetRes = quantResult.targets.find((t) => t.target.key === qb.targetKey);
-    if (!targetRes) return row.cells;
+    if (!targetRes) {
+      return lanes.map((lane) => (lane.isSpacer ? '' : '—'));
+    }
     const metric = qb.metric ?? 'foldChange';
     const decimals = qb.decimals ?? 1;
     return lanes.map((lane, i) => {
       if (lane.isSpacer) return '';
       const qRow = targetRes.rows[i];
-      if (!qRow) return row.cells[i] ?? '';
+      if (!qRow) return '—';
       let val: number | null = null;
       if (metric === 'foldChange') val = qRow.foldChange;
       else if (metric === 'ratioToControl') val = qRow.ratioToControl;
       else if (metric === 'normalizedSignal') val = qRow.normalizedSignal;
       else if (metric === 'signal') val = qRow.measurement?.signal ?? null;
-      if (val === null || !Number.isFinite(val)) return row.cells[i] ?? '';
+      if (val === null || !Number.isFinite(val)) return '—';
       return val.toFixed(decimals);
     });
   };
@@ -736,10 +749,47 @@ export function computeFigureLayout(
       }
     }
 
-    // Full uncropped rotated blot placement (so clip rect [sx, sy, stripW, stripH] reveals crop exactly)
+    // Full uncropped rotated blot placement (so clip rect [sx, sy, stripW, stripH] reveals visibleCropPx exactly)
     const imgY = sy - s.crop.y * scaleY;
     const imgWidth = rotDims.width * scaleX;
     const imgHeight = rotDims.height * scaleY;
+
+    // Derive exact visible source window exposed by the final clip mask [sx, sy, stripW, stripH]
+    const rawVisX0 = (sx - imgX) / Math.max(1e-9, scaleX);
+    const rawVisY0 = (sy - imgY) / Math.max(1e-9, scaleY);
+    const rawVisX1 = (sx + stripW - imgX) / Math.max(1e-9, scaleX);
+    const rawVisY1 = (sy + stripH - imgY) / Math.max(1e-9, scaleY);
+    const visX0 = Math.max(0, Math.min(rotDims.width, rawVisX0));
+    const visY0 = Math.max(0, Math.min(rotDims.height, rawVisY0));
+    const visX1 = Math.max(visX0, Math.min(rotDims.width, rawVisX1));
+    const visY1 = Math.max(visY0, Math.min(rotDims.height, rawVisY1));
+    const visibleCropPx: CropRect = {
+      x: visX0,
+      y: visY0,
+      width: visX1 - visX0,
+      height: visY1 - visY0,
+    };
+    const tolPx = 0.5;
+    const revealsOutsideRequestedCrop =
+      visX0 < s.crop.x - tolPx ||
+      visY0 < s.crop.y - tolPx ||
+      visX1 > s.crop.x + s.crop.width + tolPx ||
+      visY1 > s.crop.y + s.crop.height + tolPx;
+    const excludesRequestedCrop =
+      visX0 > s.crop.x + tolPx ||
+      visY0 > s.crop.y + tolPx ||
+      visX1 < s.crop.x + s.crop.width - tolPx ||
+      visY1 < s.crop.y + s.crop.height - tolPx;
+    const hasIncompleteImageCoverage =
+      rawVisX0 < -tolPx ||
+      rawVisY0 < -tolPx ||
+      rawVisX1 > rotDims.width + tolPx ||
+      rawVisY1 > rotDims.height + tolPx;
+    const cropWindowChanged =
+      revealsOutsideRequestedCrop || excludesRequestedCrop || hasIncompleteImageCoverage;
+    if (laneAlignment && cropWindowChanged) {
+      laneAlignment.clippingRisk = true;
+    }
 
     // MW markers mapped from full rotated blot yPx into strip height
     const mwMarkers: PlacedMwMarker[] = [];
@@ -798,6 +848,11 @@ export function computeFigureLayout(
       imgY,
       imgWidth,
       imgHeight,
+      visibleCropPx,
+      revealsOutsideRequestedCrop,
+      excludesRequestedCrop,
+      hasIncompleteImageCoverage,
+      cropWindowChanged,
       proteinLabelX,
       proteinLabelY: sy + stripH / 2,
       proteinLabelAnchor,
@@ -1480,4 +1535,21 @@ export function scaleFigureSettingsToTargetDimension(
   }
 
   return bestPatch;
+}
+
+/**
+ * Deterministic signature of all strips whose final aligned clip window differs materially
+ * from their originally requested crop. Returns null when no strip's crop window changed.
+ */
+export function computeAlignmentCropChangeSignature(layout: FigureLayout): string | null {
+  const parts: string[] = [];
+  for (const ps of layout.placedStrips) {
+    if (!ps.cropWindowChanged) continue;
+    const req = ps.strip.crop;
+    const vis = ps.visibleCropPx;
+    parts.push(
+      `${ps.strip.id}:${Math.round(req.x)},${Math.round(req.y)},${Math.round(req.width)},${Math.round(req.height)}->${Math.round(vis.x)},${Math.round(vis.y)},${Math.round(vis.width)},${Math.round(vis.height)}:${ps.revealsOutsideRequestedCrop ? 1 : 0}${ps.excludesRequestedCrop ? 1 : 0}${ps.hasIncompleteImageCoverage ? 1 : 0}`
+    );
+  }
+  return parts.length > 0 ? parts.join('|') : null;
 }

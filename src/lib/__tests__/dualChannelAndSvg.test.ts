@@ -8,7 +8,8 @@ import {
   createDefaultMetadata,
   parseFilenameSuggestions,
 } from '../../types/project';
-import { mixDualChannelRgba } from '../imageRenderer';
+import { mixDualChannelRgba, renderChannelRotatedRgba } from '../imageRenderer';
+import { renderChannelRotatedRgba as headlessRenderChannelRotatedRgba } from '../../headless/headlessRenderer';
 import { parseLicorZipBytes } from '../licorParser';
 import { exportLinkedSvg } from '../svgLinkedExporter';
 import { buildSyntheticLicorZip } from './syntheticLicorFixture';
@@ -109,5 +110,40 @@ describe('Dual-channel mixer, linked SVG, blank defaults & filename suggestions'
     expect(svg).toContain('<clipPath id="clip_st_dual">');
     expect(svg).toContain('href="../strips/01_Dual_Target_full.tif"');
     expect(svg).toContain('Dual Target');
+  });
+
+  it('produces bit-for-bit identical rotated pixels between shared GUI and CLI renderers at 3.5 deg with clipped highlights (P1)', () => {
+    const w = 24;
+    const h = 24;
+    const data = new Float32Array(w * h).fill(10);
+    // Strong bright highlight well above display max=100
+    for (let y = 8; y < 16; y++) {
+      for (let x = 8; x < 16; x++) data[y * w + x] = 2000;
+    }
+    const ch = {
+      channelName: '800',
+      width: w,
+      height: h,
+      data,
+      min: 10,
+      max: 2000,
+      p01: 10,
+      p15: 10,
+      p50: 10,
+      p99: 2000,
+      p996: 2000,
+      p999: 2000,
+      bitDepth: 16,
+      sampleFormat: 1,
+      sha256: 'parity35',
+      originalFileName: 'p.tif',
+      rawBytes: new Uint8Array(),
+    };
+    const levels = { min: 0, max: 100, gamma: 1, invert: true, colormap: 'grayscale' as const };
+    const gui = renderChannelRotatedRgba(ch, levels, 3.5, false, false);
+    const cli = headlessRenderChannelRotatedRgba(ch, levels, 3.5, false, false);
+    expect(cli.width).toBe(gui.width);
+    expect(cli.height).toBe(gui.height);
+    expect(Array.from(cli.data)).toEqual(Array.from(gui.data));
   });
 });

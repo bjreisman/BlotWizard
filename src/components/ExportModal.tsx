@@ -30,6 +30,7 @@ export const ExportModal: React.FC = () => {
   const getProjectData = useProjectStore((s) => s.getProjectData);
   const saveBundle = useProjectStore((s) => s.saveBundle);
   const saveAllToWorkspace = useProjectStore((s) => s.saveAllToWorkspace);
+  const runWithAlignmentReview = useProjectStore((s) => s.runWithAlignmentReview);
   const linkedTiffPaths = useProjectStore((s) => s.linkedTiffPaths);
   const metadata = useProjectStore((s) => s.metadata);
   const showToast = useProjectStore((s) => s.showToast);
@@ -107,17 +108,17 @@ export const ExportModal: React.FC = () => {
           </button>
 
           <div className="grid grid-cols-2 gap-2">
-            <button disabled={Boolean(busy)} onClick={() => void runExport('pdf', async () => { const bytes = await exportLayeredVectorPdf(getProjectData(), { clipMode: 'full' }); triggerDownload(bytes, `${baseName}.pdf`, 'application/pdf'); showToast('Exported Layered Vector PDF'); })} className="p-3 rounded-xl bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-left flex items-center gap-2.5">
+            <button disabled={Boolean(busy)} onClick={() => void runWithAlignmentReview('PDF export', () => runExport('pdf', async () => { const bytes = await exportLayeredVectorPdf(getProjectData(), { clipMode: 'full' }); triggerDownload(bytes, `${baseName}.pdf`, 'application/pdf'); showToast('Exported Layered Vector PDF'); }))} className="p-3 rounded-xl bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-left flex items-center gap-2.5">
               {busy === 'pdf' ? <Loader2 className="w-4 h-4 text-[var(--accent-text)] animate-spin" /> : <FileText className="w-4 h-4 text-[var(--accent-text)] shrink-0" />}
               <div><div className="text-xs font-semibold text-[var(--fg)]">Layered PDF</div><div className="text-[10px] text-[var(--fg-muted)]">Vector clipping masks</div></div>
             </button>
 
-            <button disabled={Boolean(busy)} onClick={() => void runExport('supp', async () => { const bytes = await exportSupplementPdf(getProjectData()); triggerDownload(bytes, `${baseName}_SourceData_Audit.pdf`, 'application/pdf'); showToast('Exported Source-Data Audit PDF'); })} className="p-3 rounded-xl bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-left flex items-center gap-2.5">
+            <button disabled={Boolean(busy)} onClick={() => void runWithAlignmentReview('Audit PDF export', () => runExport('supp', async () => { const bytes = await exportSupplementPdf(getProjectData()); triggerDownload(bytes, `${baseName}_SourceData_Audit.pdf`, 'application/pdf'); showToast('Exported Source-Data Audit PDF'); }))} className="p-3 rounded-xl bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-left flex items-center gap-2.5">
               {busy === 'supp' ? <Loader2 className="w-4 h-4 text-[var(--info-fg)] animate-spin" /> : <ShieldCheck className="w-4 h-4 text-[var(--info-fg)] shrink-0" />}
               <div><div className="text-xs font-semibold text-[var(--fg)]">Audit PDF</div><div className="text-[10px] text-[var(--fg-muted)]">Uncropped blots + SHA</div></div>
             </button>
 
-            <button disabled={Boolean(busy)} onClick={() => void runExport('xlsx', async () => { const bytes = exportAuditExcelBytes(getProjectData(), linkedTiffPaths); triggerDownload(bytes, `${baseName}_Audit.xlsx`, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'); showToast('Exported Excel Audit Workbook'); })} className="p-3 rounded-xl bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-left flex items-center gap-2.5">
+            <button disabled={Boolean(busy)} onClick={() => void runWithAlignmentReview('Excel export', () => runExport('xlsx', async () => { const bytes = exportAuditExcelBytes(getProjectData(), linkedTiffPaths); triggerDownload(bytes, `${baseName}_Audit.xlsx`, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'); showToast('Exported Excel Audit Workbook'); }))} className="p-3 rounded-xl bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-left flex items-center gap-2.5">
               <FileSpreadsheet className="w-4 h-4 text-[var(--sheet-fg)] shrink-0" />
               <div><div className="text-xs font-semibold text-[var(--fg)]">Excel Audit (.xlsx)</div><div className="text-[10px] text-[var(--fg-muted)]">Metadata + audit trail</div></div>
             </button>
@@ -139,8 +140,8 @@ export const ExportModal: React.FC = () => {
               ))}
             </div>
             <div className="flex gap-1.5">
-              <button disabled={Boolean(busy)} onClick={() => void runExport('png', async () => { const blob = await exportFlattenedPng(getProjectData(), dpi); triggerDownload(blob, `${baseName}_${dpi}dpi.png`, 'image/png'); })} className="px-2.5 py-1 rounded bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] text-xs text-[var(--fg)]">PNG</button>
-              <button disabled={Boolean(busy)} onClick={() => void runExport('tiff', async () => { const bytes = exportFlattenedTiff(getProjectData(), dpi); triggerDownload(bytes, `${baseName}_${dpi}dpi.tif`, 'image/tiff'); })} className="px-2.5 py-1 rounded bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] text-xs text-[var(--fg)]">TIFF</button>
+              <button disabled={Boolean(busy)} onClick={() => void runWithAlignmentReview('PNG export', () => runExport('png', async () => { const blob = await exportFlattenedPng(getProjectData(), dpi); triggerDownload(blob, `${baseName}_${dpi}dpi.png`, 'image/png'); }))} className="px-2.5 py-1 rounded bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] text-xs text-[var(--fg)]">PNG</button>
+              <button disabled={Boolean(busy)} onClick={() => void runWithAlignmentReview('TIFF export', () => runExport('tiff', async () => { const bytes = exportFlattenedTiff(getProjectData(), dpi); triggerDownload(bytes, `${baseName}_${dpi}dpi.tif`, 'image/tiff'); }))} className="px-2.5 py-1 rounded bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] text-xs text-[var(--fg)]">TIFF</button>
             </div>
           </div>
         </div>

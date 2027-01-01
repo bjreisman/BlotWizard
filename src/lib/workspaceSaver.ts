@@ -1,6 +1,8 @@
 import {
   type ProjectData,
+  formatStripChannelHashes,
   formatStripChannelLabel,
+  getStripChannelHashes,
   isStripLinear,
 } from '../types/project';
 import { exportAuditExcelBytes } from './excelMetadata';
@@ -19,6 +21,9 @@ export interface SaveWorkspaceResult {
   baseDir: string;
   written: string[];
   linkedTiffPaths: Record<string, string>;
+  removedObsolete?: string[];
+  skippedManualFiles?: string[];
+  uncertainOwnershipFiles?: string[];
 }
 
 /**
@@ -119,8 +124,9 @@ export async function saveWorkspaceFolder(
     experiment: project.metadata,
     strips: project.strips.map((st, idx) => {
       const blot = blotMap.get(st.blotId);
-      const ch = blot?.channels[st.channel];
       const ps = placedMap.get(st.id);
+      const chHashes = getStripChannelHashes(st, blot);
+      const visCrop = ps?.visibleCropPx ?? st.crop;
       return {
         order: idx + 1,
         id: st.id,
@@ -133,29 +139,44 @@ export async function saveWorkspaceFolder(
         rotationDeg: st.rotationDeg,
         flipH: st.flipH,
         flipV: st.flipV,
-        cropPx: st.crop,
+        cropPx: visCrop,
+        visibleCropPx: visCrop,
+        requestedCropPx: st.crop,
+        revealsOutsideRequestedCrop: ps?.revealsOutsideRequestedCrop ?? false,
+        excludesRequestedCrop: ps?.excludesRequestedCrop ?? false,
+        hasIncompleteImageCoverage: ps?.hasIncompleteImageCoverage ?? false,
+        cropWindowChanged: ps?.cropWindowChanged ?? false,
         levels: st.displayMode === 'dual' && st.dualChannels ? st.dualChannels : st.levels,
         linearCompliant: isStripLinear(st),
         nativePpi: ps ? Math.round(ps.effectivePpi * 10) / 10 : undefined,
         outputDpi: ps ? Math.round(ps.outputDpi * 10) / 10 : undefined,
         mwMarkers: st.mwMarkers,
         laneMarks: st.laneMarks,
-        rawSha256: ch?.sha256 || '',
+        channelSha256: chHashes,
+        rawSha256: formatStripChannelHashes(chHashes),
         linkedTiff: linkedTiffPaths[st.id] || '',
         antibody: st.antibody,
         antibodySecondaryChannel: st.antibodySecondaryChannel,
+        channelAntibodies: st.channelAntibodies,
       };
     }),
     quantification: project.quantification
       ? (() => {
           const qr = computeProjectQuantification(project);
+          const warnings = [
+            qr.loadingControlWarning,
+            qr.referenceWarning,
+            ...qr.targets.flatMap((t) => [t.roiWarning, t.foldChangeWarning]),
+          ].filter((w): w is string => Boolean(w));
           return {
             backgroundMethod: qr.config.backgroundMethod,
             borderSides: qr.config.borderSides,
             borderWidthPx: qr.config.borderWidthPx,
             normalizationMode: qr.config.normalizationMode,
             loadingControl: qr.loadingControlTarget?.label ?? null,
+            loadingControlMissing: Boolean(qr.loadingControlMissing),
             referenceBaseline: qr.referenceBaselineLabel,
+            warnings,
             rowCount: buildQuantificationExportRows(qr).length,
           };
         })()
@@ -212,5 +233,8 @@ export async function saveWorkspaceFolder(
     baseDir,
     written: writeRes.written,
     linkedTiffPaths,
+    removedObsolete: writeRes.removedObsolete,
+    skippedManualFiles: writeRes.skippedManualFiles,
+    uncertainOwnershipFiles: writeRes.uncertainOwnershipFiles,
   };
 }

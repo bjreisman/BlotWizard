@@ -332,9 +332,9 @@ export function countSaturatedPixelsInRect(
   y1: number,
   invertSignal?: boolean
 ): number {
-  const checkLow = Boolean(invertSignal ?? plane.isBrightBg);
-  const checkHigh = !invertSignal && !plane.isBrightBg;
-  if (!checkLow && !checkHigh) return 0;
+  const effectiveInvert = invertSignal ?? plane.isBrightBg;
+  const checkLow = effectiveInvert;
+  const checkHigh = !effectiveInvert;
 
   const isSat = (v: number): boolean => {
     if (!Number.isFinite(v)) return false;

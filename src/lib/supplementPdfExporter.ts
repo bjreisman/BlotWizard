@@ -3,9 +3,14 @@ import {
   type BlotAsset,
   type BlotStrip,
   type ProjectData,
+  formatStripChannelHashes,
   formatStripChannelLabel,
+  getStripAntibodyForChannel,
+  getStripChannelHashes,
+  getStripContributingChannels,
   isStripLinear,
 } from '../types/project';
+import { computeFigureLayout } from './figureLayout';
 import { type FontBytesBundle, embedFontSet } from './fontLoader';
 import { canvasToPngBytes, computeAutoLevels, renderRotatedBlotCanvas } from './imageRenderer';
 import { projectCropCornersToView } from './rawSampler';
@@ -124,16 +129,26 @@ export async function exportSupplementPdf(
     y -= 12;
   };
 
+  const layout = computeFigureLayout(
+    project.blots,
+    project.strips,
+    project.lanes,
+    project.groups,
+    project.figureSettings,
+    project.annotationRows,
+    project.quantification
+  );
+  const placedMap = new Map(layout.placedStrips.map((ps) => [ps.strip.id, ps]));
+
   for (const strip of project.strips) {
     if (strip.displayMode === 'dual' && strip.dualChannels) {
-      const chA = strip.dualChannels.ch700Key;
-      const chB = strip.dualChannels.ch800Key;
-      drawAbRow(`${strip.antibody.target || strip.name} (${chA})`, strip.antibody);
-      if (strip.antibodySecondaryChannel) {
-        drawAbRow(`${strip.antibodySecondaryChannel.target || strip.name} (${chB})`, strip.antibodySecondaryChannel);
+      for (const chKey of getStripContributingChannels(strip)) {
+        const ab = getStripAntibodyForChannel(strip, chKey);
+        drawAbRow(`${ab.target || ''} (${chKey})`.trim(), ab);
       }
     } else {
-      drawAbRow(`${strip.antibody.target || strip.name} (${strip.channel})`, strip.antibody);
+      const ab = getStripAntibodyForChannel(strip, strip.channel);
+      drawAbRow(`${ab.target || strip.name} (${strip.channel})`, ab);
     }
   }
 
@@ -159,7 +174,9 @@ export async function exportSupplementPdf(
       y = PAGE_H - M;
     }
     const blot = blotMap.get(strip.blotId);
-    const ch = blot?.channels[strip.channel];
+    const chHashes = getStripChannelHashes(strip, blot);
+    const ps = placedMap.get(strip.id);
+    const visCrop = ps?.visibleCropPx ?? strip.crop;
     const linear = isStripLinear(strip);
     const flips = [strip.flipH ? 'H' : '', strip.flipV ? 'V' : ''].filter(Boolean).join('') || 'none';
     const levelsText =
@@ -171,7 +188,7 @@ export async function exportSupplementPdf(
     drawText(formatStripChannelLabel(strip).slice(0, 19), pCols[1], y, 7.0);
     drawText(`${strip.rotationDeg.toFixed(1)}°/${flips}`, pCols[2], y, 7.0);
     drawText(
-      `${Math.round(strip.crop.x)},${Math.round(strip.crop.y)},${Math.round(strip.crop.width)},${Math.round(strip.crop.height)}`,
+      `${Math.round(visCrop.x)},${Math.round(visCrop.y)},${Math.round(visCrop.width)},${Math.round(visCrop.height)}`,
       pCols[3],
       y,
       7.0
@@ -185,7 +202,7 @@ export async function exportSupplementPdf(
       !linear,
       linear ? rgb(0.35, 0.38, 0.42) : rgb(0.75, 0.35, 0.0)
     );
-    drawText(ch ? ch.sha256.slice(0, 12) : '—', pCols[6], y, 7.0);
+    drawText(formatStripChannelHashes(chHashes, 12) || '—', pCols[6], y, 6.2);
     y -= 12;
   }
 
@@ -344,7 +361,8 @@ export async function exportSupplementPdf(
     const scaleY = drawH / ch.height;
 
     for (const st of grp.strips) {
-      const corners = projectCropCornersToView(st.crop, ch.width, ch.height, {
+      const visCrop = placedMap.get(st.id)?.visibleCropPx ?? st.crop;
+      const corners = projectCropCornersToView(visCrop, ch.width, ch.height, {
         rotationDeg: st.rotationDeg,
         flipH: st.flipH,
         flipV: st.flipV,

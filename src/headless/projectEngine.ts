@@ -22,12 +22,25 @@ import {
   createDefaultFigureSettings,
   createDefaultMetadata,
   createDefaultQuantificationSettings,
+  formatStripChannelHashes,
   formatStripChannelLabel,
+  getStripChannelHashes,
   isStripLinear,
   makeId,
   parseFilenameSuggestions,
+  resolveDualChannelPair,
+  seedStripChannelAntibodies,
+  syncStripLegacyAntibodies,
 } from '../types/project';
-import { exportAuditExcelBytes, importExcelMetadataBytes } from '../lib/excelMetadata';
+import {
+  type AtomicWorkspaceCommitOptions,
+  commitWorkspaceFilesAtomic,
+} from '../lib/atomicWorkspaceWriter';
+import {
+  applyImportedExcelToProject,
+  exportAuditExcelBytes,
+  importExcelMetadataBytes,
+} from '../lib/excelMetadata';
 import { computeFigureLayout, ptToUnit } from '../lib/figureLayout';
 import { computeAutoLevels, getRotatedDimensions } from '../lib/imageRenderer';
 import { syncAnnotationRowsToLaneCount } from '../lib/laneAnnotations';
@@ -148,46 +161,27 @@ export function importExcelIntoProject(
   annotationRowCount: number;
   groupCount: number;
   matchedStripCount: number;
+  warnings: string[];
 } {
   const bytes = toUint8Copy(fs.readFileSync(path.resolve(xlsxPath)));
   const imported = importExcelMetadataBytes(bytes);
+  const applied = applyImportedExcelToProject(project, imported);
 
   const expFields = Object.keys(imported.experiment);
-  project.metadata = { ...project.metadata, ...imported.experiment };
-
-  if (imported.lanes && imported.lanes.length > 0) {
-    project.lanes = imported.lanes;
-  }
-  if (imported.groups && imported.groups.length > 0) {
-    project.groups = imported.groups;
-  }
-  if (imported.annotationRows && imported.annotationRows.length > 0) {
-    project.annotationRows = syncAnnotationRowsToLaneCount(
-      imported.annotationRows,
-      project.lanes.length
-    );
-  }
-
-  let matchedStripCount = 0;
-  for (const row of imported.strips) {
-    const targetLower = row.proteinTarget.toLowerCase();
-    const hit = project.strips.find(
-      (st) =>
-        st.name.toLowerCase() === targetLower ||
-        st.antibody.target.toLowerCase() === targetLower
-    );
-    if (hit) {
-      hit.antibody = { ...hit.antibody, ...row.antibody };
-      matchedStripCount++;
-    }
-  }
+  project.metadata = applied.metadata;
+  project.lanes = applied.lanes;
+  project.groups = applied.groups;
+  project.annotationRows = applied.annotationRows;
+  project.strips = applied.strips;
+  project.quantification = applied.quantification;
 
   return {
     experimentFields: expFields,
-    laneCount: imported.lanes ? imported.lanes.length : null,
+    laneCount: imported.lanes ? applied.lanes.length : null,
     annotationRowCount: imported.annotationRows?.length ?? 0,
     groupCount: imported.groups?.length ?? 0,
-    matchedStripCount,
+    matchedStripCount: applied.matchedStripCount,
+    warnings: applied.warnings,
   };
 }
 
@@ -209,10 +203,25 @@ export function resolveBlot(project: ProjectData, blotRef: string | number): Blo
     if (project.blots[idx]) return project.blots[idx];
   }
   const refLower = ref.toLowerCase();
-  const byExactName = project.blots.find((b) => b.name.toLowerCase() === refLower);
-  if (byExactName) return byExactName;
-  const bySub = project.blots.find((b) => b.name.toLowerCase().includes(refLower));
-  if (bySub) return bySub;
+  const formatCandidates = (list: BlotAsset[]) =>
+    list.map((b) => `${b.id} (${b.name} — ${b.sourceFullPath || b.sourceFileName})`).join(', ');
+
+  const exactMatches = project.blots.filter((b) => b.name.toLowerCase() === refLower);
+  if (exactMatches.length === 1) return exactMatches[0];
+  if (exactMatches.length > 1) {
+    throw new Error(
+      `Ambiguous blot name "${blotRef}": matched ${exactMatches.length} blots. Specify an ID or index. Candidates: ${formatCandidates(exactMatches)}`
+    );
+  }
+
+  const subMatches = project.blots.filter((b) => b.name.toLowerCase().includes(refLower));
+  if (subMatches.length === 1) return subMatches[0];
+  if (subMatches.length > 1) {
+    throw new Error(
+      `Ambiguous blot reference "${blotRef}": matched ${subMatches.length} blots. Specify an ID or index. Candidates: ${formatCandidates(subMatches)}`
+    );
+  }
+
   throw new Error(
     `Could not find blot matching "${blotRef}". Available: ${project.blots.map((b, i) => `[${i}] ${b.id} (${b.name})`).join(', ')}`
   );
@@ -297,8 +306,13 @@ export function upsertStripInProject(
   }
 
   const chKeys = Object.keys(blot.channels).sort();
+  if (input.channel !== undefined && !blot.channels[input.channel]) {
+    throw new Error(
+      `Channel "${input.channel}" not found on blot "${blot.name}" (${blot.id}). Available channels: ${chKeys.join(', ')}`
+    );
+  }
   const chKey =
-    input.channel && blot.channels[input.channel]
+    input.channel !== undefined
       ? input.channel
       : existing && blot.channels[existing.channel]
         ? existing.channel
@@ -353,9 +367,14 @@ export function upsertStripInProject(
   }
 
   let dualChannels = existing?.dualChannels;
-  if (displayMode === 'dual' && chKeys.length >= 2) {
-    const k700 = chKeys.includes('700') ? '700' : chKeys[0];
-    const k800 = chKeys.includes('800') ? '800' : chKeys.find((k) => k !== k700) ?? chKeys[1];
+  if (displayMode === 'dual') {
+    const pair = resolveDualChannelPair(blot);
+    if (!pair) {
+      throw new Error(
+        `Dual-channel mode requires at least two distinct channels on blot "${blot.name}" (${blot.id}). Available: ${chKeys.join(', ')}`
+      );
+    }
+    const { ch700Key: k700, ch800Key: k800 } = pair;
     const baseL700 = shouldAutoLevels
       ? computeRoiAutoLevels(blot.channels[k700], crop, rotationDeg, flipH, flipV, {
           invert: false,
@@ -393,13 +412,39 @@ export function upsertStripInProject(
     chKeys.find((k) => k !== chKey);
 
   const name = input.name ?? existing?.name ?? `Target (${chKey})`;
-  const antibody: AntibodyRecord = {
-    ...(existing?.antibody ?? createDefaultAntibody(name)),
-    ...(input.antibody ?? {}),
-  };
-  if (!antibody.target && name) antibody.target = name;
+  const chMap = existing ? seedStripChannelAntibodies(existing) : {};
+  const primaryAbKey =
+    displayMode === 'dual' && dualChannels ? dualChannels.ch700Key : chKey;
+  if (input.antibody) {
+    const abKey = displayMode === 'single' ? chKey : primaryAbKey;
+    chMap[abKey] = {
+      ...(chMap[abKey] ?? createDefaultAntibody(displayMode === 'single' ? name : '')),
+      ...input.antibody,
+    };
+  } else if (!chMap[chKey] && displayMode === 'single') {
+    chMap[chKey] = createDefaultAntibody(name);
+  }
+  if (displayMode === 'dual' && dualChannels) {
+    if (input.antibodySecondaryChannel) {
+      chMap[dualChannels.ch800Key] = {
+        ...(chMap[dualChannels.ch800Key] ?? createDefaultAntibody('')),
+        ...input.antibodySecondaryChannel,
+      };
+    } else if (!chMap[dualChannels.ch800Key]) {
+      chMap[dualChannels.ch800Key] = createDefaultAntibody('');
+    }
+    if (!chMap[dualChannels.ch700Key]) {
+      chMap[dualChannels.ch700Key] = createDefaultAntibody('');
+    }
+  }
+  const antibody: AntibodyRecord =
+    chMap[primaryAbKey] ?? createDefaultAntibody(displayMode === 'single' ? name : '');
+  if (displayMode === 'single' && !antibody.target && name) {
+    antibody.target = name;
+    chMap[primaryAbKey] = antibody;
+  }
 
-  const strip: BlotStrip = {
+  const strip: BlotStrip = syncStripLegacyAntibodies({
     id: existing?.id ?? input.id ?? makeId('strip'),
     name,
     subLabel: input.subLabel ?? existing?.subLabel,
@@ -425,13 +470,12 @@ export function upsertStripInProject(
     customHeightPt: input.customHeightPt ?? existing?.customHeightPt,
     xOffsetPt: input.xOffsetPt ?? existing?.xOffsetPt ?? 0,
     antibody,
-    antibodySecondaryChannel: input.antibodySecondaryChannel
-      ? {
-          ...(existing?.antibodySecondaryChannel ?? createDefaultAntibody('')),
-          ...input.antibodySecondaryChannel,
-        }
-      : existing?.antibodySecondaryChannel,
-  };
+    antibodySecondaryChannel:
+      displayMode === 'dual' && dualChannels
+        ? chMap[dualChannels.ch800Key]
+        : existing?.antibodySecondaryChannel,
+    channelAntibodies: chMap,
+  });
 
   let created = false;
   if (existingIdx >= 0) {
@@ -607,10 +651,24 @@ export function runQuantificationInProject(
   if (input?.loadingControlTargetKey !== undefined) {
     q.loadingControlTargetKey = input.loadingControlTargetKey;
   }
-  if (input?.referenceLaneIndices && project.lanes.length > 0) {
-    q.referenceLaneIds = input.referenceLaneIndices
-      .map((i) => project.lanes[i]?.id)
-      .filter((id): id is string => Boolean(id));
+  if (input?.referenceLaneIndices) {
+    if (input.referenceLaneIndices.length === 0) {
+      throw new Error('referenceLaneIndices must contain at least one valid lane index.');
+    }
+    const resolvedIds: string[] = [];
+    for (const idx of input.referenceLaneIndices) {
+      if (!Number.isInteger(idx) || idx < 0 || idx >= project.lanes.length) {
+        throw new Error(
+          `Invalid reference lane index: ${idx} (valid range: 0..${project.lanes.length - 1})`
+        );
+      }
+      const lane = project.lanes[idx];
+      if (lane.isSpacer) {
+        throw new Error(`Reference lane index ${idx} refers to a spacer lane.`);
+      }
+      if (!resolvedIds.includes(lane.id)) resolvedIds.push(lane.id);
+    }
+    q.referenceLaneIds = resolvedIds;
   }
   project.quantification = q;
 
@@ -773,10 +831,13 @@ export interface HeadlessExportResult {
   excelPath: string;
   auditTrailPath: string;
   previewMethod: 'pdftoppm' | 'fallback';
+  removedObsolete?: string[];
+  skippedManualFiles?: string[];
+  uncertainOwnershipFiles?: string[];
 }
 
 /**
- * Write the complete reproducible BlotWizard workspace folder headlessly:
+ * Write the complete reproducible BlotWizard workspace folder headlessly (atomically staged with rollback):
  * strips/*.tif, exports/<base>.pdf, exports/<base>_linked.svg, exports/<base>_SourceData_Audit.pdf,
  * exports/<base>_preview.png, metadata_and_audit.xlsx, audit_trail.json, project.bwz.json, and project.bwz.zip.
  */
@@ -788,11 +849,11 @@ export async function exportWorkspaceHeadless(
     targetDpi?: number;
     previewDpi?: number;
     createdBy?: string;
+    onBeforeInstallFile?: AtomicWorkspaceCommitOptions['onBeforeInstallFile'];
   }
 ): Promise<HeadlessExportResult> {
   const baseDir = path.resolve(outDir);
-  fs.mkdirSync(path.join(baseDir, 'strips'), { recursive: true });
-  fs.mkdirSync(path.join(baseDir, 'exports'), { recursive: true });
+  const encoder = new TextEncoder();
 
   const baseName =
     (project.metadata.notebookId || project.metadata.title || 'blotwizard_figure')
@@ -814,7 +875,7 @@ export async function exportWorkspaceHeadless(
   const blotMap = new Map(project.blots.map((b) => [b.id, b]));
   const placedMap = new Map(layout.placedStrips.map((ps) => [ps.strip.id, ps]));
 
-  const written: string[] = [];
+  const filesToCommit: { relPath: string; bytes: Uint8Array }[] = [];
   const relativeFromExports: Record<string, string> = {};
   const linkedTiffPaths: Record<string, string> = {};
 
@@ -836,18 +897,16 @@ export async function exportWorkspaceHeadless(
     );
 
     const fileName = stripSafeFileName(i, st.name);
-    const fullPath = path.join(baseDir, 'strips', fileName);
-    fs.writeFileSync(fullPath, tiffBytes);
-    written.push(fullPath);
+    const relPath = `strips/${fileName}`;
+    filesToCommit.push({ relPath, bytes: tiffBytes });
     relativeFromExports[st.id] = `../strips/${fileName}`;
-    linkedTiffPaths[st.id] = fullPath;
+    linkedTiffPaths[st.id] = path.join(baseDir, 'strips', fileName);
   }
 
   // 2. Linked SVG
   const svgString = exportLinkedSvg(project, relativeFromExports);
-  const svgPath = path.join(baseDir, 'exports', `${baseName}_linked.svg`);
-  fs.writeFileSync(svgPath, svgString, 'utf8');
-  written.push(svgPath);
+  const svgRel = `exports/${baseName}_linked.svg`;
+  filesToCommit.push({ relPath: svgRel, bytes: encoder.encode(svgString) });
 
   // 3. Layered Vector PDF
   const pdfBytes = await exportLayeredVectorPdf(project, {
@@ -867,9 +926,8 @@ export async function exportWorkspaceHeadless(
       };
     },
   });
-  const pdfPath = path.join(baseDir, 'exports', `${baseName}.pdf`);
-  fs.writeFileSync(pdfPath, pdfBytes);
-  written.push(pdfPath);
+  const pdfRel = `exports/${baseName}.pdf`;
+  filesToCommit.push({ relPath: pdfRel, bytes: pdfBytes });
 
   // 4. Source-Data & Audit Supplement PDF
   const suppBytes = await exportSupplementPdf(project, {
@@ -908,24 +966,21 @@ export async function exportWorkspaceHeadless(
       };
     },
   });
-  const supplementPdfPath = path.join(baseDir, 'exports', `${baseName}_SourceData_Audit.pdf`);
-  fs.writeFileSync(supplementPdfPath, suppBytes);
-  written.push(supplementPdfPath);
+  const suppRel = `exports/${baseName}_SourceData_Audit.pdf`;
+  filesToCommit.push({ relPath: suppRel, bytes: suppBytes });
 
   // 5. Figure preview PNG
   const preview = await renderFigurePreviewPng(project, {
     dpi: options?.previewDpi ?? 150,
     fontsDir: options?.fontsDir,
   });
-  const previewPath = path.join(baseDir, 'exports', `${baseName}_preview.png`);
-  fs.writeFileSync(previewPath, preview.pngBytes);
-  written.push(previewPath);
+  const previewRel = `exports/${baseName}_preview.png`;
+  filesToCommit.push({ relPath: previewRel, bytes: preview.pngBytes });
 
   // 6. Excel Audit Workbook
   const xlsxBytes = exportAuditExcelBytes(project, linkedTiffPaths);
-  const excelPath = path.join(baseDir, 'metadata_and_audit.xlsx');
-  fs.writeFileSync(excelPath, xlsxBytes);
-  written.push(excelPath);
+  const excelRel = 'metadata_and_audit.xlsx';
+  filesToCommit.push({ relPath: excelRel, bytes: xlsxBytes });
 
   // 7. JSON Audit Trail
   const auditTrail = {
@@ -938,8 +993,9 @@ export async function exportWorkspaceHeadless(
     experiment: project.metadata,
     strips: project.strips.map((st, idx) => {
       const blot = blotMap.get(st.blotId);
-      const ch = blot?.channels[st.channel];
       const ps = placedMap.get(st.id);
+      const chHashes = getStripChannelHashes(st, blot);
+      const visCrop = ps?.visibleCropPx ?? st.crop;
       return {
         order: idx + 1,
         id: st.id,
@@ -952,37 +1008,51 @@ export async function exportWorkspaceHeadless(
         rotationDeg: st.rotationDeg,
         flipH: st.flipH,
         flipV: st.flipV,
-        cropPx: st.crop,
+        cropPx: visCrop,
+        visibleCropPx: visCrop,
+        requestedCropPx: st.crop,
+        revealsOutsideRequestedCrop: ps?.revealsOutsideRequestedCrop ?? false,
+        excludesRequestedCrop: ps?.excludesRequestedCrop ?? false,
+        hasIncompleteImageCoverage: ps?.hasIncompleteImageCoverage ?? false,
+        cropWindowChanged: ps?.cropWindowChanged ?? false,
         levels: st.displayMode === 'dual' && st.dualChannels ? st.dualChannels : st.levels,
         linearCompliant: isStripLinear(st),
         nativePpi: ps ? Math.round(ps.effectivePpi * 10) / 10 : undefined,
         outputDpi: ps ? Math.round(ps.outputDpi * 10) / 10 : undefined,
         mwMarkers: st.mwMarkers,
         laneMarks: st.laneMarks,
-        rawSha256: ch?.sha256 || '',
+        channelSha256: chHashes,
+        rawSha256: formatStripChannelHashes(chHashes),
         linkedTiff: linkedTiffPaths[st.id] || '',
         antibody: st.antibody,
         antibodySecondaryChannel: st.antibodySecondaryChannel,
+        channelAntibodies: st.channelAntibodies,
       };
     }),
     quantification: project.quantification
       ? (() => {
           const qr = computeProjectQuantification(project);
+          const warnings = [
+            qr.loadingControlWarning,
+            qr.referenceWarning,
+            ...qr.targets.flatMap((t) => [t.roiWarning, t.foldChangeWarning]),
+          ].filter((w): w is string => Boolean(w));
           return {
             backgroundMethod: qr.config.backgroundMethod,
             borderSides: qr.config.borderSides,
             borderWidthPx: qr.config.borderWidthPx,
             normalizationMode: qr.config.normalizationMode,
             loadingControl: qr.loadingControlTarget?.label ?? null,
+            loadingControlMissing: Boolean(qr.loadingControlMissing),
             referenceBaseline: qr.referenceBaselineLabel,
+            warnings,
             rowCount: buildQuantificationExportRows(qr).length,
           };
         })()
       : undefined,
   };
-  const auditTrailPath = path.join(baseDir, 'audit_trail.json');
-  fs.writeFileSync(auditTrailPath, JSON.stringify(auditTrail, null, 2), 'utf8');
-  written.push(auditTrailPath);
+  const auditTrailRel = 'audit_trail.json';
+  filesToCommit.push({ relPath: auditTrailRel, bytes: encoder.encode(JSON.stringify(auditTrail, null, 2)) });
 
   // 8. Lightweight project.bwz.json
   const lightweightProject = {
@@ -1012,29 +1082,38 @@ export async function exportWorkspaceHeadless(
     metadata: project.metadata,
     quantification: project.quantification,
   };
-  const jsonPath = path.join(baseDir, 'project.bwz.json');
-  fs.writeFileSync(jsonPath, JSON.stringify(lightweightProject, null, 2), 'utf8');
-  written.push(jsonPath);
+  filesToCommit.push({
+    relPath: 'project.bwz.json',
+    bytes: encoder.encode(JSON.stringify(lightweightProject, null, 2)),
+  });
 
   // 9. Self-contained reopenable project.bwz.zip
-  const bundlePath = path.join(baseDir, 'project.bwz.zip');
+  const bundleRel = 'project.bwz.zip';
   const bundleBytes = await exportProjectBundle(project);
-  fs.writeFileSync(bundlePath, bundleBytes);
-  written.push(bundlePath);
+  filesToCommit.push({ relPath: bundleRel, bytes: bundleBytes });
 
+  const commitRes = commitWorkspaceFilesAtomic(baseDir, filesToCommit, {
+    onBeforeInstallFile: options?.onBeforeInstallFile,
+  });
+
+  const committedBase = commitRes.baseDir;
+  const bundlePath = path.join(committedBase, bundleRel);
   return {
-    baseDir,
+    baseDir: committedBase,
     baseName,
-    written,
+    written: commitRes.written,
     bundlePath,
     guiOpenUrl: `http://localhost:5173/?open=${encodeURIComponent(bundlePath)}`,
-    previewPath,
-    pdfPath,
-    supplementPdfPath,
-    svgPath,
-    excelPath,
-    auditTrailPath,
+    previewPath: path.join(committedBase, previewRel),
+    pdfPath: path.join(committedBase, pdfRel),
+    supplementPdfPath: path.join(committedBase, suppRel),
+    svgPath: path.join(committedBase, svgRel),
+    excelPath: path.join(committedBase, excelRel),
+    auditTrailPath: path.join(committedBase, auditTrailRel),
     previewMethod: preview.method,
+    removedObsolete: commitRes.removedObsolete,
+    skippedManualFiles: commitRes.skippedManualFiles,
+    uncertainOwnershipFiles: commitRes.uncertainOwnershipFiles,
   };
 }
 

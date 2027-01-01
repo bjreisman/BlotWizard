@@ -31,8 +31,18 @@ import {
   makeQuantBandTargetKey,
   parseFilenameSuggestions,
   parseQuantTargetKey,
+  resolveDualChannelPair,
+  seedStripChannelAntibodies,
+  syncStripLegacyAntibodies,
 } from '../types/project';
-import { importExcelMetadataBytes } from '../lib/excelMetadata';
+import {
+  applyImportedExcelToProject,
+  importExcelMetadataBytes,
+} from '../lib/excelMetadata';
+import {
+  computeAlignmentCropChangeSignature,
+  computeFigureLayout,
+} from '../lib/figureLayout';
 import { computeAutoLevels, getRotatedDimensions } from '../lib/imageRenderer';
 import {
   type AnnotationPresetId,
@@ -60,6 +70,7 @@ import {
 import {
   checkLocalFsAvailable,
   clearCachedWorkspaceDirHandle,
+  inspectWorkspaceDir,
   localFileToFile,
   pickLocalFilesWithPaths,
   pickWorkspaceFolder,
@@ -71,6 +82,31 @@ import { saveWorkspaceFolder } from '../lib/workspaceSaver';
 export type WorkspaceTab = 'import' | 'blots' | 'figure' | 'quantify' | 'export';
 export type EditorTool = 'crop' | 'horizon' | 'mw' | 'lanes';
 export type AppTheme = 'light' | 'dark';
+
+export interface PendingOverwriteConfirm {
+  baseDir: string;
+  existingFiles: string[];
+  existingTitle?: string;
+  existingNotebookId?: string;
+  isDifferentProject: boolean;
+}
+
+export interface PendingAlignmentReviewItem {
+  stripId: string;
+  stripName: string;
+  requestedCrop: CropRect;
+  visibleCrop: CropRect;
+  revealsOutside: boolean;
+  excludesRequested: boolean;
+  incompleteCoverage: boolean;
+}
+
+export interface PendingAlignmentReview {
+  signature: string;
+  actionLabel: string;
+  items: PendingAlignmentReviewItem[];
+  onConfirm: () => Promise<void> | void;
+}
 
 function readInitialTheme(): AppTheme {
   if (typeof window === 'undefined') return 'light';
@@ -122,6 +158,9 @@ interface ProjectStore {
   lastSavedFiles: string[];
   linkedTiffPaths: Record<string, string>;
   isSavingWorkspace: boolean;
+  pendingOverwriteConfirm: PendingOverwriteConfirm | null;
+  reviewedAlignmentCropSignature: string | null;
+  pendingAlignmentReview: PendingAlignmentReview | null;
 
   activeTab: WorkspaceTab;
   theme: AppTheme;
@@ -174,7 +213,17 @@ interface ProjectStore {
   removeBlot: (blotId: string) => void;
 
   chooseWorkspaceFolder: () => Promise<void>;
-  saveAllToWorkspace: () => Promise<void>;
+  saveAllToWorkspace: (options?: { forceOverwrite?: boolean }) => Promise<void>;
+  confirmWorkspaceOverwrite: () => Promise<void>;
+  cancelWorkspaceOverwrite: () => void;
+  chooseDifferentFolderAndSave: () => Promise<void>;
+  runWithAlignmentReview: (
+    actionLabel: string,
+    fn: () => Promise<void> | void
+  ) => Promise<void>;
+  approveAlignmentReview: () => Promise<void>;
+  cancelAlignmentReview: () => void;
+  disableAlignmentFromReview: () => void;
 
   applyMetadataSuggestions: () => void;
   dismissMetadataSuggestions: () => void;
@@ -316,17 +365,11 @@ function pruneQuantOverrides(
     }
     nextPer[key] = { ...val, laneOverrides: nextOverrides };
   }
-  const survivingRefIds = quant.referenceLaneIds.filter((id) => validIds.has(id));
-  // Keep stale reference IDs if ALL selected references were removed so computeProjectQuantification
-  // surfaces a warning instead of silently shifting the baseline to lane 1.
-  const nextRefIds =
-    quant.referenceLaneIds.length > 0 && survivingRefIds.length === 0
-      ? quant.referenceLaneIds
-      : survivingRefIds;
+  // Preserve referenceLaneIds intact whenever any selected reference lane is removed or made spacer
+  // so computeProjectQuantification flags referenceWarning until the user reconfirms.
   return {
     ...quant,
     perTarget: nextPer,
-    referenceLaneIds: nextRefIds,
   };
 }
 
@@ -342,10 +385,9 @@ function makeDefaultLanes(count = 3): LaneItem[] {
 }
 
 function initDualChannels(blot: BlotAsset): DualChannelSettings | undefined {
-  const keys = Object.keys(blot.channels).sort();
-  if (keys.length < 2) return undefined;
-  const ch700Key = keys.includes('700') ? '700' : keys[0];
-  const ch800Key = keys.includes('800') ? '800' : keys.find((k) => k !== ch700Key) ?? keys[1];
+  const pair = resolveDualChannelPair(blot);
+  if (!pair) return undefined;
+  const { ch700Key, ch800Key } = pair;
   const l700 = computeAutoLevels(blot.channels[ch700Key], false);
   const l800 = computeAutoLevels(blot.channels[ch800Key], false);
   return {
@@ -386,6 +428,9 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
   lastSavedFiles: [],
   linkedTiffPaths: {},
   isSavingWorkspace: false,
+  pendingOverwriteConfirm: null,
+  reviewedAlignmentCropSignature: null,
+  pendingAlignmentReview: null,
 
   activeTab: 'import',
   theme: readInitialTheme(),
@@ -639,95 +684,17 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
     try {
       const bytes = new Uint8Array(await file.arrayBuffer());
       const parsed = importExcelMetadataBytes(bytes);
+      const applied = applyImportedExcelToProject(get().getProjectData(), parsed);
       get().pushUndoSnapshot();
 
-      set((s) => {
-        const nextMeta = { ...s.metadata };
-        for (const [k, v] of Object.entries(parsed.experiment)) {
-          if (v && v.trim()) {
-            nextMeta[k as keyof ExperimentMetadata] = v;
-          }
-        }
-
-        let nextStrips = s.strips;
-        if (parsed.strips.length > 0 && s.strips.length > 0) {
-          nextStrips = s.strips.map((st, idx) => {
-            const matches = parsed.strips.filter(
-              (row) =>
-                (row.stripOrder !== undefined && row.stripOrder === idx + 1) ||
-                (row.proteinTarget && row.proteinTarget.toLowerCase() === st.name.toLowerCase())
-            );
-            if (matches.length === 0) return st;
-
-            let updated = { ...st };
-            for (const m of matches) {
-              if (
-                st.displayMode === 'dual' &&
-                st.dualChannels &&
-                m.channel &&
-                m.channel === st.dualChannels.ch800Key
-              ) {
-                updated.antibodySecondaryChannel = {
-                  ...createDefaultAntibody(m.proteinTarget),
-                  ...updated.antibodySecondaryChannel,
-                  ...m.antibody,
-                };
-              } else {
-                updated.antibody = {
-                  ...createDefaultAntibody(m.proteinTarget || st.name),
-                  ...updated.antibody,
-                  ...m.antibody,
-                };
-                if (m.proteinTarget && (!updated.name || /^Strip \d+$/.test(updated.name) || /^\d+ nm$/.test(updated.name))) {
-                  updated.name = m.proteinTarget;
-                }
-              }
-            }
-            return updated;
-          });
-        }
-
-        const nextLanes =
-          parsed.lanes && parsed.lanes.length > 0
-            ? parsed.lanes.map((l, i) => ({
-                ...l,
-                id: s.lanes[i]?.id ?? l.id,
-              }))
-            : s.lanes;
-        const nextValidIds = new Set(nextLanes.map((l) => l.id));
-        if (parsed.lanes && parsed.lanes.length > 0) {
-          if (parsed.lanes.length === s.lanes.length) {
-            nextStrips = rebindLaneMarksIfSameCount(nextStrips, s.lanes, nextLanes);
-          } else {
-            nextStrips = nextStrips.map((st) => {
-              if (!st.laneMarks || st.laneMarks.length === 0) return st;
-              return nextLanes.length < s.lanes.length
-                ? { ...st, laneMarks: st.laneMarks.filter((m) => nextValidIds.has(m.laneId)) }
-                : { ...st, laneMarks: createEvenLaneMarks(st.crop, nextLanes) };
-            });
-          }
-        }
-
-        const nextAnnotationRows =
-          parsed.annotationRows && parsed.annotationRows.length > 0
-            ? syncAnnotationRowsToLaneCount(parsed.annotationRows, nextLanes.length)
-            : syncAnnotationRowsToLaneCount(s.annotationRows, nextLanes.length);
-
-        const nextGroups =
-          parsed.groups && parsed.groups.length > 0 ? parsed.groups : s.groups;
-
-        return {
-          metadata: nextMeta,
-          lanes: nextLanes,
-          groups: nextGroups,
-          annotationRows: nextAnnotationRows,
-          strips: nextStrips,
-          quantification:
-            parsed.lanes && parsed.lanes.length > 0
-              ? pruneQuantOverrides(s.quantification, nextValidIds)
-              : s.quantification,
-        };
-      });
+      set((s) => ({
+        metadata: applied.metadata,
+        lanes: applied.lanes,
+        groups: applied.groups,
+        annotationRows: applied.annotationRows,
+        strips: applied.strips,
+        quantification: applied.quantification ?? s.quantification,
+      }));
 
       const details: string[] = [];
       if (parsed.lanes && parsed.lanes.length > 0) details.push(`${parsed.lanes.length} lanes`);
@@ -735,6 +702,9 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
         details.push(
           `${parsed.annotationRows.length} nested table row${parsed.annotationRows.length === 1 ? '' : 's'}`
         );
+      }
+      if (applied.warnings.length > 0) {
+        details.push(`${applied.warnings.length} warning${applied.warnings.length === 1 ? '' : 's'}`);
       }
       get().showToast(
         details.length > 0
@@ -772,12 +742,49 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
     }
   },
 
-  saveAllToWorkspace: async () => {
+  saveAllToWorkspace: async (options) => {
     const state = get();
     if (state.strips.length === 0) {
       set({ importError: 'Add at least one protein strip before saving outputs.' });
       return;
     }
+
+    // Gate on alignment crop-change review before touching the disk or prompting overwrite
+    if (!options?.forceOverwrite) {
+      const layout = computeFigureLayout(
+        state.blots,
+        state.strips,
+        state.lanes,
+        state.groups,
+        state.figureSettings,
+        state.annotationRows,
+        state.quantification
+      );
+      const sig = computeAlignmentCropChangeSignature(layout);
+      if (sig && sig !== state.reviewedAlignmentCropSignature) {
+        const items: PendingAlignmentReviewItem[] = layout.placedStrips
+          .filter((ps) => ps.cropWindowChanged)
+          .map((ps) => ({
+            stripId: ps.strip.id,
+            stripName: ps.strip.name,
+            requestedCrop: ps.strip.crop,
+            visibleCrop: ps.visibleCropPx,
+            revealsOutside: ps.revealsOutsideRequestedCrop,
+            excludesRequested: ps.excludesRequestedCrop,
+            incompleteCoverage: ps.hasIncompleteImageCoverage,
+          }));
+        set({
+          pendingAlignmentReview: {
+            signature: sig,
+            actionLabel: 'saving workspace',
+            items,
+            onConfirm: () => get().saveAllToWorkspace(),
+          },
+        });
+        return;
+      }
+    }
+
     let dir = state.workspaceDirPath;
     if (!dir) {
       dir = await pickWorkspaceFolder(state.sourceParentDir || undefined);
@@ -785,7 +792,40 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
       set({ workspaceDirPath: dir });
     }
 
-    set({ isSavingWorkspace: true, importError: null });
+    if (!options?.forceOverwrite) {
+      try {
+        const check = await inspectWorkspaceDir(dir);
+        if (check.hasExistingOutputs) {
+          const nbDiff = Boolean(
+            check.existingNotebookId?.trim() &&
+              state.metadata.notebookId.trim() &&
+              check.existingNotebookId.trim() !== state.metadata.notebookId.trim()
+          );
+          const titleDiff = Boolean(
+            check.existingTitle?.trim() &&
+              state.metadata.title.trim() &&
+              check.existingTitle.trim() !== state.metadata.title.trim()
+          );
+          set({
+            pendingOverwriteConfirm: {
+              baseDir: dir,
+              existingFiles: check.existingFiles,
+              existingTitle: check.existingTitle,
+              existingNotebookId: check.existingNotebookId,
+              isDifferentProject: nbDiff || titleDiff,
+            },
+          });
+          return;
+        }
+      } catch (err) {
+        set({
+          importError: err instanceof Error ? err.message : String(err),
+        });
+        return;
+      }
+    }
+
+    set({ isSavingWorkspace: true, pendingOverwriteConfirm: null, importError: null });
     try {
       const result = await saveWorkspaceFolder(dir, state.getProjectData());
       set({
@@ -794,13 +834,106 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
         linkedTiffPaths: result.linkedTiffPaths,
         isSavingWorkspace: false,
       });
-      get().showToast(`Saved ${result.written.length} files to workspace folder`);
+      const notes: string[] = [];
+      if (result.removedObsolete?.length) {
+        notes.push(`cleaned ${result.removedObsolete.length} obsolete`);
+      }
+      if (result.skippedManualFiles?.length) {
+        notes.push(`kept ${result.skippedManualFiles.length} modified file(s)`);
+      }
+      if (result.uncertainOwnershipFiles?.length) {
+        notes.push(`${result.uncertainOwnershipFiles.length} unowned file(s) untouched`);
+      }
+      get().showToast(
+        `Saved ${result.written.length} files to workspace folder${notes.length ? ` (${notes.join(', ')})` : ''}`
+      );
     } catch (err) {
       set({
         isSavingWorkspace: false,
         importError: err instanceof Error ? err.message : String(err),
       });
     }
+  },
+
+  confirmWorkspaceOverwrite: async () => {
+    set({ pendingOverwriteConfirm: null });
+    await get().saveAllToWorkspace({ forceOverwrite: true });
+  },
+
+  cancelWorkspaceOverwrite: () => {
+    set({ pendingOverwriteConfirm: null });
+  },
+
+  chooseDifferentFolderAndSave: async () => {
+    const cur = get();
+    set({ pendingOverwriteConfirm: null });
+    try {
+      const chosen = await pickWorkspaceFolder(cur.sourceParentDir || cur.workspaceDirPath || undefined);
+      if (!chosen) return;
+      set({ workspaceDirPath: chosen });
+      await get().saveAllToWorkspace();
+    } catch (err) {
+      set({ importError: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  runWithAlignmentReview: async (actionLabel, fn) => {
+    const state = get();
+    const layout = computeFigureLayout(
+      state.blots,
+      state.strips,
+      state.lanes,
+      state.groups,
+      state.figureSettings,
+      state.annotationRows,
+      state.quantification
+    );
+    const sig = computeAlignmentCropChangeSignature(layout);
+    if (sig && sig !== state.reviewedAlignmentCropSignature) {
+      const items: PendingAlignmentReviewItem[] = layout.placedStrips
+        .filter((ps) => ps.cropWindowChanged)
+        .map((ps) => ({
+          stripId: ps.strip.id,
+          stripName: ps.strip.name,
+          requestedCrop: ps.strip.crop,
+          visibleCrop: ps.visibleCropPx,
+          revealsOutside: ps.revealsOutsideRequestedCrop,
+          excludesRequested: ps.excludesRequestedCrop,
+          incompleteCoverage: ps.hasIncompleteImageCoverage,
+        }));
+      set({
+        pendingAlignmentReview: {
+          signature: sig,
+          actionLabel,
+          items,
+          onConfirm: fn,
+        },
+      });
+      return;
+    }
+    await fn();
+  },
+
+  approveAlignmentReview: async () => {
+    const pending = get().pendingAlignmentReview;
+    if (!pending) return;
+    set({
+      reviewedAlignmentCropSignature: pending.signature,
+      pendingAlignmentReview: null,
+    });
+    await pending.onConfirm();
+  },
+
+  cancelAlignmentReview: () => {
+    set({ pendingAlignmentReview: null });
+  },
+
+  disableAlignmentFromReview: () => {
+    set((s) => ({
+      figureSettings: { ...s.figureSettings, alignStripsToLanes: false },
+      pendingAlignmentReview: null,
+      reviewedAlignmentCropSignature: null,
+    }));
   },
 
   applyMetadataSuggestions: () => {
@@ -823,8 +956,15 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
   createStripFromBlot: (blotId, channel, options) => {
     const blot = get().blots.find((b) => b.id === blotId);
     if (!blot) return '';
-    const chKey = blot.channels[channel] ? channel : Object.keys(blot.channels)[0];
-    if (!chKey) return '';
+    const availableChannels = Object.keys(blot.channels).sort();
+    if (availableChannels.length === 0) return '';
+    if (channel && !blot.channels[channel]) {
+      set({
+        importError: `Channel "${channel}" not found on blot "${blot.name}". Available channels: ${availableChannels.join(', ')}`,
+      });
+      return '';
+    }
+    const chKey = channel || (availableChannels.includes('800') ? '800' : availableChannels[0]);
     get().pushUndoSnapshot();
 
     const ch = blot.channels[chKey];
@@ -899,6 +1039,12 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
       xOffsetPt: 0,
       antibody: createDefaultAntibody(''),
       antibodySecondaryChannel: dualChannels ? createDefaultAntibody('') : undefined,
+      channelAntibodies: dualChannels
+        ? {
+            [dualChannels.ch700Key]: createDefaultAntibody(''),
+            [dualChannels.ch800Key]: createDefaultAntibody(''),
+          }
+        : { [chKey]: createDefaultAntibody('') },
     };
 
     set((s) => ({
@@ -942,6 +1088,12 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
       crop: { ...src.crop, y: newY },
       antibody: createDefaultAntibody(''),
       antibodySecondaryChannel: src.dualChannels ? createDefaultAntibody('') : undefined,
+      channelAntibodies: src.dualChannels
+        ? {
+            [src.dualChannels.ch700Key]: createDefaultAntibody(''),
+            [src.dualChannels.ch800Key]: createDefaultAntibody(''),
+          }
+        : { [chKey]: createDefaultAntibody('') },
     };
 
     set((s) => {
@@ -978,20 +1130,19 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
     set((s) => ({
       strips: s.strips.map((st) => {
         if (st.id !== stripId) return st;
-        if (secondaryChannel) {
-          return {
-            ...st,
-            antibodySecondaryChannel: {
-              ...createDefaultAntibody(''),
-              ...st.antibodySecondaryChannel,
-              ...patch,
-            },
-          };
-        }
-        return {
-          ...st,
-          antibody: { ...st.antibody, ...patch },
+        const chMap = seedStripChannelAntibodies(st);
+        const targetCh =
+          st.displayMode === 'dual' && st.dualChannels
+            ? secondaryChannel
+              ? st.dualChannels.ch800Key
+              : st.dualChannels.ch700Key
+            : st.channel;
+        chMap[targetCh] = {
+          ...createDefaultAntibody(''),
+          ...chMap[targetCh],
+          ...patch,
         };
+        return syncStripLegacyAntibodies({ ...st, channelAntibodies: chMap });
       }),
     }));
   },
@@ -1006,20 +1157,30 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
       const dc = strip.dualChannels ?? initDualChannels(blot);
       if (!dc) return;
       set((s) => ({
-        strips: s.strips.map((st) =>
-          st.id === stripId
-            ? {
-                ...st,
-                displayMode: 'dual',
-                dualChannels: { ...dc, show700: true, show800: true },
-                antibodySecondaryChannel: st.antibodySecondaryChannel ?? createDefaultAntibody(''),
-              }
-            : st
-        ),
+        strips: s.strips.map((st) => {
+          if (st.id !== stripId) return st;
+          const chMap = seedStripChannelAntibodies(st);
+          if (!chMap[dc.ch700Key]) chMap[dc.ch700Key] = createDefaultAntibody('');
+          if (!chMap[dc.ch800Key]) chMap[dc.ch800Key] = createDefaultAntibody('');
+          return syncStripLegacyAntibodies({
+            ...st,
+            displayMode: 'dual',
+            dualChannels: { ...dc, show700: true, show800: true },
+            channelAntibodies: chMap,
+          });
+        }),
       }));
     } else {
       set((s) => ({
-        strips: s.strips.map((st) => (st.id === stripId ? { ...st, displayMode: 'single' } : st)),
+        strips: s.strips.map((st) => {
+          if (st.id !== stripId) return st;
+          const chMap = seedStripChannelAntibodies(st);
+          return syncStripLegacyAntibodies({
+            ...st,
+            displayMode: 'single',
+            channelAntibodies: chMap,
+          });
+        }),
       }));
     }
   },
@@ -1050,33 +1211,36 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
 
     if (next700 && next800) {
       set((s) => ({
-        strips: s.strips.map((st) =>
-          st.id === stripId
-            ? {
-                ...st,
-                displayMode: 'dual',
-                dualChannels: { ...dc, show700: true, show800: true },
-                antibodySecondaryChannel: st.antibodySecondaryChannel ?? createDefaultAntibody(''),
-              }
-            : st
-        ),
+        strips: s.strips.map((st) => {
+          if (st.id !== stripId) return st;
+          const chMap = seedStripChannelAntibodies(st);
+          if (!chMap[dc.ch700Key]) chMap[dc.ch700Key] = createDefaultAntibody('');
+          if (!chMap[dc.ch800Key]) chMap[dc.ch800Key] = createDefaultAntibody('');
+          return syncStripLegacyAntibodies({
+            ...st,
+            displayMode: 'dual',
+            dualChannels: { ...dc, show700: true, show800: true },
+            channelAntibodies: chMap,
+          });
+        }),
       }));
     } else {
       const activeKey = next700 ? dc.ch700Key : dc.ch800Key;
       const auto = computeAutoLevels(blot.channels[activeKey]);
       set((s) => ({
-        strips: s.strips.map((st) =>
-          st.id === stripId
-            ? {
-                ...st,
-                displayMode: 'single',
-                channel: activeKey,
-                levels: st.channel === activeKey ? st.levels : auto,
-                referenceChannel: next700 ? dc.ch800Key : dc.ch700Key,
-                dualChannels: { ...dc, show700: next700, show800: next800 },
-              }
-            : st
-        ),
+        strips: s.strips.map((st) => {
+          if (st.id !== stripId) return st;
+          const chMap = seedStripChannelAntibodies(st);
+          return syncStripLegacyAntibodies({
+            ...st,
+            displayMode: 'single',
+            channel: activeKey,
+            levels: st.channel === activeKey ? st.levels : auto,
+            referenceChannel: next700 ? dc.ch800Key : dc.ch700Key,
+            dualChannels: { ...dc, show700: next700, show800: next800 },
+            channelAntibodies: chMap,
+          });
+        }),
       }));
     }
   },
@@ -1683,7 +1847,6 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
         };
       });
       const validIds = new Set(lanes.map((l) => l.id));
-      const nonSpacerIds = new Set(lanes.filter((l) => !l.isSpacer).map((l) => l.id));
       const nextStrips =
         lanes.length === s.lanes.length
           ? rebindLaneMarksIfSameCount(s.strips, s.lanes, lanes)
@@ -1702,21 +1865,12 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
         .filter((g) => g.startLaneIdx <= g.endLaneIdx);
 
       const pruned = pruneQuantOverrides(s.quantification, validIds);
-      const refSurviving = pruned.referenceLaneIds.filter((id) => nonSpacerIds.has(id));
-      const nextQuant: QuantificationSettings = {
-        ...pruned,
-        referenceLaneIds:
-          pruned.referenceLaneIds.length > 0 && refSurviving.length === 0
-            ? pruned.referenceLaneIds
-            : refSurviving,
-      };
-
       return {
         lanes,
         strips: nextStrips,
         groups: nextGroups,
         annotationRows: syncAnnotationRowsToLaneCount(s.annotationRows, lanes.length),
-        quantification: nextQuant,
+        quantification: pruned,
       };
     });
     get().showToast(`Loaded ${parts.length} lane labels`);
@@ -1760,8 +1914,30 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
       const removedIdx = s.lanes.findIndex((l) => l.id === laneId);
       const nextLanes = s.lanes.filter((l) => l.id !== laneId);
       const validIds = new Set(nextLanes.map((l) => l.id));
+      const nextGroups =
+        removedIdx < 0
+          ? s.groups
+          : s.groups
+              .map((g) => {
+                if (removedIdx < g.startLaneIdx) {
+                  return {
+                    ...g,
+                    startLaneIdx: g.startLaneIdx - 1,
+                    endLaneIdx: g.endLaneIdx - 1,
+                  };
+                }
+                if (removedIdx <= g.endLaneIdx) {
+                  return {
+                    ...g,
+                    endLaneIdx: g.endLaneIdx - 1,
+                  };
+                }
+                return g;
+              })
+              .filter((g) => g.startLaneIdx <= g.endLaneIdx);
       return {
         lanes: nextLanes,
+        groups: nextGroups,
         annotationRows:
           removedIdx >= 0
             ? removeLaneFromAnnotationRows(s.annotationRows, removedIdx)
@@ -2010,6 +2186,9 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
       workspaceDirPath: null,
       lastSavedFiles: [],
       linkedTiffPaths: {},
+      pendingOverwriteConfirm: null,
+      reviewedAlignmentCropSignature: null,
+      pendingAlignmentReview: null,
       selectedBlotId: data.blots[0]?.id ?? null,
       selectedStripId: strips[0]?.id ?? null,
       activeTab: strips.length > 0 ? 'blots' : 'import',

@@ -12,6 +12,7 @@ import {
   type StripLaneMark,
   type StripQuantSettings,
   createDefaultQuantificationSettings,
+  getStripAntibodyForChannel,
   makeQuantBandTargetKey,
   makeQuantTargetKey,
 } from '../types/project';
@@ -41,15 +42,17 @@ export interface QuantTargetInfo {
 export interface RawBandMeasurement {
   bandRect: CropRect;
   areaPx: number;
-  rawTotal: number;
-  rawMean: number;
-  rawMax: number;
-  bgPerPx: number;
-  bgTotal: number;
-  bgStdDev: number;
-  signal: number;
+  rawTotal: number | null;
+  rawMean: number | null;
+  rawMax: number | null;
+  bgPerPx: number | null;
+  bgTotal: number | null;
+  bgStdDev: number | null;
+  signal: number | null;
   saturatedPixelCount: number;
   snr: number | null;
+  measurementWarning?: string | null;
+  outsideStripCrop?: boolean;
 }
 
 export interface LaneQuantRow {
@@ -86,6 +89,8 @@ export interface TargetQuantResult {
   groupSummaries: GroupQuantSummary[];
   totalSaturatedPx: number;
   foldChangeWarning?: string | null;
+  roiWarning?: string | null;
+  hasOutsideCropRoi?: boolean;
 }
 
 export interface QuantificationResult {
@@ -95,6 +100,7 @@ export interface QuantificationResult {
   referenceBaselineLabel: string;
   loadingControlMissing?: boolean;
   loadingControlWarning?: string | null;
+  suggestedLoadingControlTargetKey?: string | null;
   referenceWarning?: string | null;
 }
 
@@ -158,12 +164,12 @@ export function listQuantTargets(
     if (s.displayMode === 'dual' && s.dualChannels) {
       const dc = s.dualChannels;
       if (dc.show700 && blot.channels[dc.ch700Key]) {
-        const abTarget = s.antibody.target?.trim();
+        const abTarget = getStripAntibodyForChannel(s, dc.ch700Key).target?.trim();
         const label = abTarget ? `${abTarget} (${dc.ch700Key} nm)` : `${s.name} (${dc.ch700Key} nm)`;
         pushBaseAndExtras(s, dc.ch700Key, label, true);
       }
       if (dc.show800 && blot.channels[dc.ch800Key]) {
-        const abTarget = s.antibodySecondaryChannel?.target?.trim();
+        const abTarget = getStripAntibodyForChannel(s, dc.ch800Key).target?.trim();
         const label = abTarget ? `${abTarget} (${dc.ch800Key} nm)` : `${s.name} (${dc.ch800Key} nm)`;
         pushBaseAndExtras(s, dc.ch800Key, label, true);
       }
@@ -176,13 +182,13 @@ export function listQuantTargets(
 }
 
 /**
- * Pick a sensible default loading control target key (common housekeeping protein names first, else last target).
+ * Suggest a housekeeping loading control target key when at least 2 targets exist.
+ * Never falls back to an arbitrary strip (nor self-normalizes a single strip).
  */
 export function suggestLoadingControlTargetKey(targets: QuantTargetInfo[]): string | null {
-  if (targets.length === 0) return null;
+  if (targets.length < 2) return null;
   const hk = targets.find((t) => HOUSEKEEPING_REGEX.test(t.label) || HOUSEKEEPING_REGEX.test(t.stripName));
-  if (hk) return hk.key;
-  return targets[targets.length - 1].key;
+  return hk ? hk.key : null;
 }
 
 /**
@@ -391,21 +397,31 @@ export function measureBandRoi(
     return {
       bandRect,
       areaPx: 0,
-      rawTotal: 0,
-      rawMean: 0,
-      rawMax: 0,
-      bgPerPx: 0,
-      bgTotal: 0,
-      bgStdDev: 0,
-      signal: 0,
+      rawTotal: null,
+      rawMean: null,
+      rawMax: null,
+      bgPerPx: null,
+      bgTotal: null,
+      bgStdDev: null,
+      signal: null,
       saturatedPixelCount: 0,
       snr: null,
+      measurementWarning: 'Band ROI has no valid pixels inside image bounds.',
+      outsideStripCrop: false,
     };
   }
 
-  let bgPerPx = 0;
-  let bgTotal = 0;
-  let bgStdDev = 0;
+  const cropBounds = resolveRoiPixelBounds(crop, plane.width, plane.height);
+  const outsideStripCrop =
+    x1 <= cropBounds.x0 ||
+    x0 >= cropBounds.x1 ||
+    y1 <= cropBounds.y0 ||
+    y0 >= cropBounds.y1;
+
+  let bgPerPx: number | null = null;
+  let bgTotal: number | null = null;
+  let bgStdDev: number | null = null;
+  let measurementWarning: string | null = null;
 
   if (method === 'local_median' || method === 'local_average') {
     const borderRects = getBackgroundBorderRects(
@@ -426,13 +442,14 @@ export function measureBandRoi(
         bgPerPx = stats.mean;
       }
       bgTotal = bgPerPx * areaPx;
+    } else {
+      measurementWarning = 'Local background border has no valid pixels inside image bounds.';
     }
   } else if (method === 'lane_profile') {
     // Middle 75% of lane width across the crop height; linear baseline between upper/lower flank p15 valleys
     const bandW = x1 - x0;
     const midW = Math.max(1, Math.round(bandW * 0.75));
     const lx0 = x0 + Math.floor((bandW - midW) / 2);
-    const cropBounds = resolveRoiPixelBounds(crop, plane.width, plane.height);
     const upperRect: CropRect = {
       x: lx0,
       y: cropBounds.y0,
@@ -451,32 +468,36 @@ export function measureBandRoi(
 
     const hasUpper = upperVals.length > 0;
     const hasLower = lowerVals.length > 0;
-    let bgTop = 0;
-    let bgBottom = 0;
+    if (hasUpper || hasLower) {
+      let bgTop = 0;
+      let bgBottom = 0;
 
-    if (hasUpper) {
-      const sU = [...upperVals].sort((a, b) => a - b);
-      bgTop = percentileSorted(sU, 0.15);
-    }
-    if (hasLower) {
-      const sL = [...lowerVals].sort((a, b) => a - b);
-      bgBottom = percentileSorted(sL, 0.15);
-    }
-    if (hasUpper && !hasLower) bgBottom = bgTop;
-    else if (hasLower && !hasUpper) bgTop = bgBottom;
+      if (hasUpper) {
+        const sU = [...upperVals].sort((a, b) => a - b);
+        bgTop = percentileSorted(sU, 0.15);
+      }
+      if (hasLower) {
+        const sL = [...lowerVals].sort((a, b) => a - b);
+        bgBottom = percentileSorted(sL, 0.15);
+      }
+      if (hasUpper && !hasLower) bgBottom = bgTop;
+      else if (hasLower && !hasUpper) bgTop = bgBottom;
 
-    const allFlank = [...upperVals, ...lowerVals];
-    bgStdDev = calcMeanAndStd(allFlank).std;
+      const allFlank = [...upperVals, ...lowerVals];
+      bgStdDev = calcMeanAndStd(allFlank).std;
 
-    // Linearly interpolate bg(y) across every row inside the band box
-    const nRows = rowValidCounts.length;
-    bgTotal = 0;
-    for (let ri = 0; ri < nRows; ri++) {
-      const t = nRows > 1 ? ri / (nRows - 1) : 0.5;
-      const bgY = bgTop + (bgBottom - bgTop) * t;
-      bgTotal += bgY * rowValidCounts[ri];
+      // Linearly interpolate bg(y) across every row inside the band box
+      const nRows = rowValidCounts.length;
+      bgTotal = 0;
+      for (let ri = 0; ri < nRows; ri++) {
+        const t = nRows > 1 ? ri / (nRows - 1) : 0.5;
+        const bgY = bgTop + (bgBottom - bgTop) * t;
+        bgTotal += bgY * rowValidCounts[ri];
+      }
+      bgPerPx = bgTotal / areaPx;
+    } else {
+      measurementWarning = 'Lane profile flanks have no valid pixels inside crop bounds.';
     }
-    bgPerPx = bgTotal / areaPx;
   } else if (method === 'user_roi') {
     if (userBgRoi && userBgRoi.width >= 1 && userBgRoi.height >= 1) {
       const bgVals = collectRectValues(plane, [userBgRoi], invertSignal);
@@ -485,7 +506,11 @@ export function measureBandRoi(
         bgVals.sort((a, b) => a - b);
         bgPerPx = medianSorted(bgVals);
         bgTotal = bgPerPx * areaPx;
+      } else {
+        measurementWarning = 'User-defined background box has no valid pixels inside image bounds.';
       }
+    } else {
+      measurementWarning = 'User-defined background box is not configured.';
     }
   } else {
     // method === 'none'
@@ -495,9 +520,9 @@ export function measureBandRoi(
   }
 
   const rawMean = rawTotal / areaPx;
-  const signal = rawTotal - bgTotal;
+  const signal = bgTotal !== null ? rawTotal - bgTotal : null;
   const snr =
-    method === 'none' || bgStdDev <= 1e-9
+    method === 'none' || bgStdDev === null || bgPerPx === null || bgStdDev <= 1e-9
       ? null
       : (rawMax - bgPerPx) / bgStdDev;
 
@@ -513,6 +538,8 @@ export function measureBandRoi(
     signal,
     saturatedPixelCount,
     snr,
+    measurementWarning,
+    outsideStripCrop,
   };
 }
 
@@ -800,7 +827,9 @@ export function autoFitBandRois(
 }
 
 function summarizeMemberRows(groupLabel: string, memberRows: LaneQuantRow[]): GroupQuantSummary {
-  const nets = memberRows.map((r) => r.measurement!.signal).filter(Number.isFinite);
+  const nets = memberRows
+    .map((r) => r.measurement?.signal ?? null)
+    .filter((v): v is number => v !== null && Number.isFinite(v));
   const norms = memberRows
     .map((r) => r.normalizedSignal)
     .filter((v): v is number => v !== null && Number.isFinite(v));
@@ -869,6 +898,7 @@ export function computeProjectQuantification(project: ProjectData): Quantificati
   let resolvedCtrlKey: string | null = null;
   let loadingControlMissing = false;
   let loadingControlWarning: string | null = null;
+  let suggestedLoadingControlTargetKey: string | null = null;
   if (baseConfig.normalizationMode === 'loading_control') {
     if (explicitCtrlKey !== null && explicitCtrlKey !== undefined) {
       if (targetInfos.some((t) => t.key === explicitCtrlKey)) {
@@ -877,11 +907,19 @@ export function computeProjectQuantification(project: ProjectData): Quantificati
         // Never silently switch an explicitly configured loading control to another target
         resolvedCtrlKey = explicitCtrlKey;
         loadingControlMissing = true;
+        suggestedLoadingControlTargetKey = suggestLoadingControlTargetKey(targetInfos);
         loadingControlWarning =
           'Configured loading control is no longer available. Select a new loading control.';
       }
     } else {
-      resolvedCtrlKey = suggestLoadingControlTargetKey(targetInfos);
+      // Never auto-normalize a single target to itself or depend on strip order
+      resolvedCtrlKey = null;
+      loadingControlMissing = true;
+      suggestedLoadingControlTargetKey = suggestLoadingControlTargetKey(targetInfos);
+      loadingControlWarning =
+        targetInfos.length < 2
+          ? 'Add a loading control strip or switch Normalization to "None (Raw Net Signal)".'
+          : 'No loading control selected. Choose a loading control target to compute normalized values.';
     }
   }
 
@@ -893,17 +931,21 @@ export function computeProjectQuantification(project: ProjectData): Quantificati
   const nonSpacerLanes = project.lanes.filter((l) => !l.isSpacer);
   const activeRefLaneIds =
     baseConfig.referenceLaneIds.filter((id) => nonSpacerLanes.some((l) => l.id === id));
+  const missingRefLaneIds =
+    baseConfig.referenceLaneIds.filter((id) => !nonSpacerLanes.some((l) => l.id === id));
   let effectiveRefLaneIds: string[] = [];
   let referenceWarning: string | null = null;
   if (baseConfig.referenceLaneIds.length > 0) {
-    if (activeRefLaneIds.length > 0) {
-      effectiveRefLaneIds = activeRefLaneIds;
-    } else {
+    if (missingRefLaneIds.length > 0) {
       effectiveRefLaneIds = [];
       if (baseConfig.referenceMode === 'control_lane') {
         referenceWarning =
-          'Selected reference lane(s) are no longer available. Select a reference lane.';
+          activeRefLaneIds.length > 0
+            ? 'One or more selected reference lanes were removed. Reconfirm reference lane(s).'
+            : 'Selected reference lane(s) are no longer available. Select a reference lane.';
       }
+    } else {
+      effectiveRefLaneIds = activeRefLaneIds;
     }
   } else {
     effectiveRefLaneIds = nonSpacerLanes.length > 0 ? [nonSpacerLanes[0].id] : [];
@@ -917,7 +959,11 @@ export function computeProjectQuantification(project: ProjectData): Quantificati
   if (baseConfig.referenceMode === 'max_lane') {
     referenceBaselineLabel = 'Max lane = 1.0';
   } else if (baseConfig.referenceMode === 'control_lane') {
-    referenceBaselineLabel = refNames ? `Ref: ${refNames} = 1.0` : 'Ref: none (select reference lane)';
+    referenceBaselineLabel = refNames
+      ? `Ref: ${refNames} = 1.0`
+      : missingRefLaneIds.length > 0 && activeRefLaneIds.length > 0
+        ? 'Ref: reconfirm reference lane(s)'
+        : 'Ref: none (select reference lane)';
   }
 
   // First pass: raw measurements for every target
@@ -1018,9 +1064,12 @@ export function computeProjectQuantification(project: ProjectData): Quantificati
               ? cSig / refCtrlSignal
               : null;
           normFactors.push(nf);
-          const ratio = cSig !== null && cSig > 0 ? meas.signal / cSig : null;
+          const ratio =
+            meas.signal !== null && cSig !== null && cSig > 0 ? meas.signal / cSig : null;
           ratios.push(ratio);
-          normSignals.push(nf !== null && nf > 0 ? meas.signal / nf : null);
+          normSignals.push(
+            meas.signal !== null && nf !== null && nf > 0 ? meas.signal / nf : null
+          );
         }
       } else {
         ctrlSignals.push(null);
@@ -1076,9 +1125,15 @@ export function computeProjectQuantification(project: ProjectData): Quantificati
     }
 
     let totalSaturatedPx = 0;
+    let hasOutsideCropRoi = false;
+    const measWarnings = new Set<string>();
     const rows: LaneQuantRow[] = project.lanes.map((lane, i) => {
       const meas = entry.measurements[i];
-      if (meas) totalSaturatedPx += meas.saturatedPixelCount;
+      if (meas) {
+        totalSaturatedPx += meas.saturatedPixelCount;
+        if (meas.outsideStripCrop) hasOutsideCropRoi = true;
+        if (meas.measurementWarning) measWarnings.add(meas.measurementWarning);
+      }
       const fcVal = fcSeries[i];
       const foldChange =
         !lane.isSpacer && fcVal !== null && refFcBaseline !== null && refFcBaseline > 0
@@ -1103,6 +1158,13 @@ export function computeProjectQuantification(project: ProjectData): Quantificati
       };
     });
 
+    const roiWarningParts: string[] = [];
+    if (hasOutsideCropRoi) {
+      roiWarningParts.push('One or more band ROIs lie completely outside the visible strip crop.');
+    }
+    for (const w of measWarnings) roiWarningParts.push(w);
+    const roiWarning = roiWarningParts.length > 0 ? roiWarningParts.join(' ') : null;
+
     targets.push({
       target: info,
       isLoadingControl,
@@ -1115,6 +1177,8 @@ export function computeProjectQuantification(project: ProjectData): Quantificati
       ),
       totalSaturatedPx,
       foldChangeWarning,
+      roiWarning,
+      hasOutsideCropRoi,
     });
   }
 
@@ -1122,13 +1186,15 @@ export function computeProjectQuantification(project: ProjectData): Quantificati
     config: {
       ...baseConfig,
       loadingControlTargetKey: resolvedCtrlKey,
-      referenceLaneIds: effectiveRefLaneIds,
+      referenceLaneIds:
+        missingRefLaneIds.length > 0 ? baseConfig.referenceLaneIds : effectiveRefLaneIds,
     },
     targets,
     loadingControlTarget: ctrlInfo,
     referenceBaselineLabel,
     loadingControlMissing,
     loadingControlWarning,
+    suggestedLoadingControlTargetKey,
     referenceWarning,
   };
 }
@@ -1170,9 +1236,9 @@ export function buildQuantificationExportRows(
         r.groupLabel,
         result.config.backgroundMethod,
         r.measurement.areaPx,
-        Number(r.measurement.rawTotal.toFixed(2)),
-        Number(r.measurement.bgTotal.toFixed(2)),
-        Number(r.measurement.signal.toFixed(2)),
+        r.measurement.rawTotal !== null ? Number(r.measurement.rawTotal.toFixed(2)) : '',
+        r.measurement.bgTotal !== null ? Number(r.measurement.bgTotal.toFixed(2)) : '',
+        r.measurement.signal !== null ? Number(r.measurement.signal.toFixed(2)) : '',
         ctrlLabel,
         r.controlSignal !== null ? Number(r.controlSignal.toFixed(2)) : '',
         r.ratioToControl !== null ? Number(r.ratioToControl.toFixed(5)) : '',

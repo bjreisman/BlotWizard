@@ -289,6 +289,7 @@ export interface BlotStrip {
   xOffsetPt: number;
   antibody: AntibodyRecord;
   antibodySecondaryChannel?: AntibodyRecord;
+  channelAntibodies?: Record<string, AntibodyRecord>;
 }
 
 export interface LaneItem {
@@ -592,6 +593,157 @@ export function parseFilenameSuggestions(
 
 export function makeId(prefix = 'id'): string {
   return `${prefix}_${Math.random().toString(36).slice(2, 9)}${Date.now().toString(36).slice(-4)}`;
+}
+
+/**
+ * Pick two distinct channel keys for dual-channel display.
+ * Guarantees ch700Key !== ch800Key even for non-standard pairs like ['800', 'white'].
+ */
+export function resolveDualChannelPair(
+  blot: BlotAsset
+): { ch700Key: string; ch800Key: string } | null {
+  const keys = Object.keys(blot.channels).sort();
+  if (keys.length < 2) return null;
+  if (keys.includes('700') && keys.includes('800')) {
+    return { ch700Key: '700', ch800Key: '800' };
+  }
+  if (keys.includes('800')) {
+    const other = keys.find((k) => k !== '800')!;
+    return { ch700Key: other, ch800Key: '800' };
+  }
+  if (keys.includes('700')) {
+    const other = keys.find((k) => k !== '700')!;
+    return { ch700Key: '700', ch800Key: other };
+  }
+  return { ch700Key: keys[0], ch800Key: keys[1] };
+}
+
+/**
+ * Return the ordered list of physical channel keys contributing to a strip's rendered pixels.
+ */
+export function getStripContributingChannels(strip: BlotStrip, blot?: BlotAsset): string[] {
+  const raw: string[] = [];
+  if (strip.displayMode === 'dual' && strip.dualChannels) {
+    if (strip.dualChannels.show700) raw.push(strip.dualChannels.ch700Key);
+    if (strip.dualChannels.show800) raw.push(strip.dualChannels.ch800Key);
+  } else {
+    raw.push(strip.channel);
+  }
+  const unique: string[] = [];
+  for (const ch of raw) {
+    if (!ch || unique.includes(ch)) continue;
+    if (blot && !blot.channels[ch]) continue;
+    unique.push(ch);
+  }
+  return unique;
+}
+
+/**
+ * Map every contributing channel of a strip to its raw source SHA-256 digest.
+ */
+export function getStripChannelHashes(
+  strip: BlotStrip,
+  blot?: BlotAsset
+): Record<string, string> {
+  const hashes: Record<string, string> = {};
+  if (!blot) return hashes;
+  for (const chKey of getStripContributingChannels(strip, blot)) {
+    const ch = blot.channels[chKey];
+    if (ch?.sha256) hashes[chKey] = ch.sha256;
+  }
+  return hashes;
+}
+
+/**
+ * Format a channel-to-SHA-256 map for tabular audit exports.
+ */
+export function formatStripChannelHashes(
+  hashes: Record<string, string>,
+  shortLen?: number
+): string {
+  const entries = Object.entries(hashes);
+  if (entries.length === 0) return '';
+  const fmt = (h: string) => (shortLen ? h.slice(0, shortLen) : h);
+  if (entries.length === 1) return fmt(entries[0][1]);
+  return entries.map(([k, h]) => `${k}:${fmt(h)}`).join('; ');
+}
+
+/**
+ * Read the antibody record associated with a physical channel on a strip.
+ * Prefers `strip.channelAntibodies[channelKey]` and falls back to legacy fields when absent.
+ */
+export function getStripAntibodyForChannel(
+  strip: BlotStrip,
+  channelKey: string
+): AntibodyRecord {
+  if (strip.channelAntibodies && strip.channelAntibodies[channelKey]) {
+    return strip.channelAntibodies[channelKey];
+  }
+  if (strip.displayMode === 'dual' && strip.dualChannels) {
+    if (channelKey === strip.dualChannels.ch800Key) {
+      return strip.antibodySecondaryChannel ?? createDefaultAntibody('');
+    }
+    if (channelKey === strip.dualChannels.ch700Key) {
+      return strip.antibody;
+    }
+    return createDefaultAntibody('');
+  }
+  if (channelKey === strip.channel) {
+    return strip.antibody;
+  }
+  return createDefaultAntibody('');
+}
+
+/**
+ * Clone `strip.channelAntibodies`, seeding any currently bound slot from legacy fields if missing.
+ */
+export function seedStripChannelAntibodies(strip: BlotStrip): Record<string, AntibodyRecord> {
+  const map: Record<string, AntibodyRecord> = {};
+  if (strip.channelAntibodies) {
+    for (const [k, v] of Object.entries(strip.channelAntibodies)) {
+      map[k] = { ...v };
+    }
+  }
+  if (strip.displayMode === 'dual' && strip.dualChannels) {
+    if (!map[strip.dualChannels.ch700Key]) {
+      map[strip.dualChannels.ch700Key] = { ...strip.antibody };
+    }
+    if (
+      strip.antibodySecondaryChannel &&
+      !map[strip.dualChannels.ch800Key]
+    ) {
+      map[strip.dualChannels.ch800Key] = { ...strip.antibodySecondaryChannel };
+    }
+  } else if (strip.channel && !map[strip.channel]) {
+    map[strip.channel] = { ...strip.antibody };
+  }
+  return map;
+}
+
+/**
+ * Keep `channelAntibodies` authoritative and mirror currently active slots back onto legacy fields.
+ */
+export function syncStripLegacyAntibodies(strip: BlotStrip): BlotStrip {
+  const map = seedStripChannelAntibodies(strip);
+  if (strip.displayMode === 'dual' && strip.dualChannels) {
+    const ab700 = map[strip.dualChannels.ch700Key] ?? createDefaultAntibody('');
+    const ab800 = map[strip.dualChannels.ch800Key] ?? createDefaultAntibody('');
+    map[strip.dualChannels.ch700Key] = ab700;
+    map[strip.dualChannels.ch800Key] = ab800;
+    return {
+      ...strip,
+      channelAntibodies: map,
+      antibody: ab700,
+      antibodySecondaryChannel: ab800,
+    };
+  }
+  const abPrimary = map[strip.channel] ?? createDefaultAntibody('');
+  map[strip.channel] = abPrimary;
+  return {
+    ...strip,
+    channelAntibodies: map,
+    antibody: abPrimary,
+  };
 }
 
 /**

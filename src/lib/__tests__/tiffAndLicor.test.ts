@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { zlibSync } from 'fflate';
 import JSZip from 'jszip';
 import { describe, expect, it } from 'vitest';
 import { parseLicorAcqText, parseLicorZipBytes, parseStandaloneTiffBytes } from '../licorParser';
@@ -186,6 +187,131 @@ describe('LI-COR parser & TIFF decoder', () => {
     pb[dataOff] = 0x05; // literal run of 6 bytes, but only 1 byte follows
     pb[dataOff + 1] = 0xaa;
     expect(() => decodeTiff(pb)).toThrow(/PackBits/i);
+  });
+
+  it('handles Adobe Deflate (zlib), uint32 Predictor 2 (LE & BE), and rejects non-finite float16, Orientation!=1, and unsupported predictors', () => {
+    const buildSimpleTiff = (opts: {
+      width: number;
+      height: number;
+      bitsPerSample: number;
+      sampleFormat: number;
+      compression: number;
+      predictor?: number;
+      orientation?: number;
+      littleEndian?: boolean;
+      pixelData: Uint8Array;
+    }): Uint8Array => {
+      const le = opts.littleEndian ?? true;
+      const tags: [number, number, number, number][] = [
+        [256, 4, 1, opts.width],
+        [257, 4, 1, opts.height],
+        [258, 3, 1, opts.bitsPerSample],
+        [259, 3, 1, opts.compression],
+        [262, 3, 1, 1],
+        [273, 4, 1, 0], // filled below
+        [277, 3, 1, 1],
+        [278, 4, 1, opts.height],
+        [279, 4, 1, opts.pixelData.byteLength],
+        [339, 3, 1, opts.sampleFormat],
+      ];
+      if (opts.orientation !== undefined) tags.push([274, 3, 1, opts.orientation]);
+      if (opts.predictor !== undefined) tags.push([317, 3, 1, opts.predictor]);
+      tags.sort((a, b) => a[0] - b[0]);
+
+      const dataOff = 8 + 2 + tags.length * 12 + 4;
+      const out = new Uint8Array(dataOff + opts.pixelData.byteLength);
+      const v = new DataView(out.buffer);
+      out[0] = le ? 0x49 : 0x4d;
+      out[1] = le ? 0x49 : 0x4d;
+      v.setUint16(2, 42, le);
+      v.setUint32(4, 8, le);
+      v.setUint16(8, tags.length, le);
+      let p = 10;
+      for (const [id, type, count, rawVal] of tags) {
+        const val = id === 273 ? dataOff : rawVal;
+        v.setUint16(p, id, le);
+        v.setUint16(p + 2, type, le);
+        v.setUint32(p + 4, count, le);
+        if (type === 3 && count === 1) v.setUint16(p + 8, val, le);
+        else v.setUint32(p + 8, val, le);
+        p += 12;
+      }
+      out.set(opts.pixelData, dataOff);
+      return out;
+    };
+
+    // #10a: float16 +Infinity must throw instead of becoming 0
+    const infBytes = new Uint8Array(4);
+    new DataView(infBytes.buffer).setUint16(0, 0x7c00, true); // +Infinity
+    new DataView(infBytes.buffer).setUint16(2, 0x3c00, true); // 1.0
+    const infTiff = buildSimpleTiff({
+      width: 2,
+      height: 1,
+      bitsPerSample: 16,
+      sampleFormat: 3,
+      compression: 1,
+      pixelData: infBytes,
+    });
+    expect(() => decodeTiff(infTiff)).toThrow(/non-finite/i);
+
+    // #10b: Orientation 2 must be rejected
+    const orientTiff = buildSimpleTiff({
+      width: 2,
+      height: 1,
+      bitsPerSample: 8,
+      sampleFormat: 1,
+      compression: 1,
+      orientation: 2,
+      pixelData: new Uint8Array([10, 20]),
+    });
+    expect(() => decodeTiff(orientTiff)).toThrow(/orientation/i);
+
+    // #10c: uint32 Predictor 2 horizontal differencing in both LE and BE -> [10, 15, 21]
+    for (const le of [true, false]) {
+      const diffs = new Uint8Array(12);
+      const dv = new DataView(diffs.buffer);
+      dv.setUint32(0, 10, le);
+      dv.setUint32(4, 5, le);
+      dv.setUint32(8, 6, le);
+      const predTiff = buildSimpleTiff({
+        width: 3,
+        height: 1,
+        bitsPerSample: 32,
+        sampleFormat: 1,
+        compression: 1,
+        predictor: 2,
+        littleEndian: le,
+        pixelData: diffs,
+      });
+      const decoded = decodeTiff(predTiff);
+      expect(Array.from(decoded.data)).toEqual([10, 15, 21]);
+    }
+
+    // Unsupported predictor 3 (floating-point differencing) rejected
+    const pred3Tiff = buildSimpleTiff({
+      width: 1,
+      height: 1,
+      bitsPerSample: 32,
+      sampleFormat: 3,
+      compression: 1,
+      predictor: 3,
+      pixelData: new Uint8Array(4),
+    });
+    expect(() => decodeTiff(pred3Tiff)).toThrow(/predictor/i);
+
+    // #10d: zlib-wrapped Adobe Deflate (compression 8) decodes exact pixels
+    const rawPixels = new Uint8Array([10, 20, 30, 40, 50, 60]);
+    const zlibPixels = zlibSync(rawPixels);
+    const deflateTiff = buildSimpleTiff({
+      width: 3,
+      height: 2,
+      bitsPerSample: 8,
+      sampleFormat: 1,
+      compression: 8,
+      pixelData: zlibPixels,
+    });
+    const decDeflate = decodeTiff(deflateTiff);
+    expect(Array.from(decDeflate.data)).toEqual([10, 20, 30, 40, 50, 60]);
   });
 
   it.skipIf(!BENCHMARK_ZIP || !fs.existsSync(BENCHMARK_ZIP))(

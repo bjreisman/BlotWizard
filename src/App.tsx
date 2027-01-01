@@ -1,12 +1,14 @@
 import React, { useEffect } from 'react';
 import { AlertCircle, X } from 'lucide-react';
 import { AboutModal } from './components/AboutModal';
+import { AlignmentReviewModal } from './components/AlignmentReviewModal';
 import { BlotEditorCanvas } from './components/BlotEditorCanvas';
 import { BlotSidebar } from './components/BlotSidebar';
 import { ExportModal } from './components/ExportModal';
 import { FigureComposer } from './components/FigureComposer';
 import { ImportSetupView } from './components/ImportSetupView';
 import { NotebookAndExportView } from './components/NotebookAndExportView';
+import { OverwriteConfirmModal } from './components/OverwriteConfirmModal';
 import { QuantificationView } from './components/QuantificationView';
 import { StripInspector } from './components/StripInspector';
 import { TopBar } from './components/TopBar';
@@ -102,6 +104,8 @@ export const App: React.FC = () => {
       </div>
 
       <ExportModal />
+      <AlignmentReviewModal />
+      <OverwriteConfirmModal />
       <AboutModal />
 
       {toastMessage && (

@@ -3,37 +3,69 @@ import {
   type AnnotationDock,
   type AnnotationRowType,
   type AntibodyRecord,
+  type BandRoiOverride,
   type BinarySymbolStyle,
+  type BlotStrip,
   type ExperimentMetadata,
   type GroupBracket,
   type GroupLineStyle,
   type LaneAnnotationRow,
   type LaneItem,
   type ProjectData,
+  type QuantificationSettings,
+  type StripQuantSettings,
   type WedgeDirection,
   type WedgeFillStyle,
+  createDefaultAntibody,
+  formatStripChannelHashes,
   formatStripChannelLabel,
+  getStripAntibodyForChannel,
+  getStripChannelHashes,
+  getStripContributingChannels,
   isStripLinear,
   makeId,
+  seedStripChannelAntibodies,
+  syncStripLegacyAntibodies,
 } from '../types/project';
-import { classifyAnnotationRowType, createAnnotationRow, normalizeBinaryCell } from './laneAnnotations';
+import { computeFigureLayout } from './figureLayout';
+import {
+  classifyAnnotationRowType,
+  createAnnotationRow,
+  normalizeBinaryCell,
+  syncAnnotationRowsToLaneCount,
+} from './laneAnnotations';
+import { createEvenLaneMarks, resolveStripLaneMarks } from './laneDetection';
 import {
   QUANT_EXPORT_HEADERS,
   buildQuantificationExportRows,
   computeProjectQuantification,
 } from './quantification';
 
+export interface ImportedStripMetadata {
+  stripId?: string;
+  stripOrder?: number;
+  proteinTarget: string;
+  channel?: string;
+  antibody: Partial<AntibodyRecord>;
+}
+
 export interface ImportedExcelMetadata {
   experiment: Partial<ExperimentMetadata>;
   lanes: LaneItem[] | null;
   groups: GroupBracket[] | null;
   annotationRows: LaneAnnotationRow[] | null;
-  strips: {
-    stripOrder?: number;
-    proteinTarget: string;
-    channel?: string;
-    antibody: Partial<AntibodyRecord>;
-  }[];
+  strips: ImportedStripMetadata[];
+}
+
+export interface AppliedExcelImportResult {
+  metadata: ExperimentMetadata;
+  lanes: LaneItem[];
+  groups: GroupBracket[];
+  annotationRows: LaneAnnotationRow[];
+  strips: BlotStrip[];
+  quantification: QuantificationSettings | undefined;
+  matchedStripCount: number;
+  warnings: string[];
 }
 
 const EXP_FIELD_MAP: { key: keyof ExperimentMetadata; label: string; hint: string }[] = [
@@ -281,6 +313,7 @@ export function generateExcelTemplateBytes(project?: ProjectData): Uint8Array {
   const stripRows: (string | number)[][] = [
     [
       'Strip_Order',
+      'Strip_ID',
       'Channel',
       'Protein_Target',
       'Primary_Vendor',
@@ -294,9 +327,16 @@ export function generateExcelTemplateBytes(project?: ProjectData): Uint8Array {
     ],
   ];
 
-  const pushAbRow = (order: number, channel: string, ab: AntibodyRecord, fallbackName: string) => {
+  const pushAbRow = (
+    order: number,
+    stripId: string,
+    channel: string,
+    ab: AntibodyRecord,
+    fallbackName: string
+  ) => {
     stripRows.push([
       order,
+      stripId,
       channel,
       ab.target || fallbackName,
       ab.primaryVendor,
@@ -313,21 +353,25 @@ export function generateExcelTemplateBytes(project?: ProjectData): Uint8Array {
   if (project && project.strips.length > 0) {
     project.strips.forEach((st, idx) => {
       if (st.displayMode === 'dual' && st.dualChannels) {
-        pushAbRow(idx + 1, st.dualChannels.ch700Key, st.antibody, st.name);
-        if (st.antibodySecondaryChannel) {
-          pushAbRow(idx + 1, st.dualChannels.ch800Key, st.antibodySecondaryChannel, st.name);
+        const channels = getStripContributingChannels(st);
+        const allSlots = Array.from(
+          new Set([st.dualChannels.ch700Key, st.dualChannels.ch800Key, ...channels])
+        );
+        for (const chKey of allSlots) {
+          pushAbRow(idx + 1, st.id, chKey, getStripAntibodyForChannel(st, chKey), '');
         }
       } else {
-        pushAbRow(idx + 1, st.channel, st.antibody, st.name);
+        pushAbRow(idx + 1, st.id, st.channel, getStripAntibodyForChannel(st, st.channel), st.name);
       }
     });
   } else {
-    stripRows.push([1, '800', '', '', '', '', '', '', '', '', '']);
-    stripRows.push([2, '700', '', '', '', '', '', '', '', '', '']);
+    stripRows.push([1, '', '800', '', '', '', '', '', '', '', '', '']);
+    stripRows.push([2, '', '700', '', '', '', '', '', '', '', '', '']);
   }
   const wsStrips = XLSX.utils.aoa_to_sheet(stripRows);
   wsStrips['!cols'] = [
     { wch: 11 },
+    { wch: 18 },
     { wch: 10 },
     { wch: 18 },
     { wch: 16 },
@@ -352,18 +396,51 @@ export function generateExcelTemplateBytes(project?: ProjectData): Uint8Array {
       ? project.lanes.length
       : 6;
 
-  const metaHeaders = ['Dock', 'Type', 'Row_Label', 'Style'];
+  const metaHeaders = ['Dock', 'Type', 'Row_Label', 'Style', 'Row_ID', 'Quant_Binding'];
   const laneHeaders = Array.from({ length: laneCount }, (_, i) => `Lane_${i + 1}`);
   const tableRows: (string | number)[][] = [[...metaHeaders, ...laneHeaders]];
 
+  const hasBoundRows = Boolean(
+    project?.annotationRows?.some((r) => Boolean(r.quantBinding?.targetKey))
+  );
+  const liveQuant = hasBoundRows && project ? computeProjectQuantification(project) : null;
+
   if (hasPopulatedTable) {
     for (const r of project!.annotationRows!) {
+      const qb = r.quantBinding;
+      const bindingToken = qb?.targetKey
+        ? `${qb.targetKey}|${qb.metric ?? 'foldChange'}|${qb.decimals ?? 1}`
+        : '';
+      let exportedCells: string[];
+      if (qb?.targetKey) {
+        const tRes = liveQuant?.targets.find((t) => t.target.key === qb.targetKey);
+        const metric = qb.metric ?? 'foldChange';
+        const decimals = qb.decimals ?? 1;
+        exportedCells = Array.from({ length: laneCount }, (_, i) => {
+          const lane = project?.lanes[i];
+          if (lane?.isSpacer) return '';
+          const qRow = tRes?.rows[i];
+          if (!qRow) return '—';
+          let val: number | null = null;
+          if (metric === 'foldChange') val = qRow.foldChange;
+          else if (metric === 'ratioToControl') val = qRow.ratioToControl;
+          else if (metric === 'normalizedSignal') val = qRow.normalizedSignal;
+          else if (metric === 'signal') val = qRow.measurement?.signal ?? null;
+          if (val === null || !Number.isFinite(val)) return '—';
+          return val.toFixed(decimals);
+        });
+      } else {
+        exportedCells = Array.from({ length: laneCount }, (_, i) => r.cells[i] ?? '');
+      }
+
       tableRows.push([
         r.dock === 'after_strip' ? `after:${r.afterStripId ?? ''}` : r.dock,
         r.type,
         r.rowLabel,
         formatRowStyleTokens(r),
-        ...Array.from({ length: laneCount }, (_, i) => r.cells[i] ?? ''),
+        r.id,
+        bindingToken,
+        ...exportedCells,
       ]);
     }
   } else {
@@ -376,14 +453,14 @@ export function generateExcelTemplateBytes(project?: ProjectData): Uint8Array {
       ['bottom', 'group'],
     ];
     for (const [dock, type] of starterSpecs) {
-      tableRows.push([dock, type, '', '', ...emptyCells]);
+      tableRows.push([dock, type, '', '', '', '', ...emptyCells]);
     }
   }
 
   // Blank separator + human-readable comment guide row (skipped on import)
   tableRows.push([]);
   tableRows.push([
-    '# Guide: Dock = top | bottom; Type = group | binary | text | wedge | divider (blank = auto-detect); Style tags (comma-separated): bracket, none, dots, desc, outline, angle=-45, right, bold, regular, italic, unlinked, hidden, color=#dc2626, size=9, height=10. Add Lane_7, Lane_8... columns as needed.',
+    '# Guide: Dock = top | bottom; Type = group | binary | text | wedge | divider (blank = auto-detect); Style tags (comma-separated): bracket, none, dots, desc, outline, angle=-45, right, bold, regular, italic, unlinked, hidden, color=#dc2626, size=9, height=10. Add Lane_7, Lane_8... columns as needed. Preserve Row_ID and Quant_Binding for live-linked rows.',
   ]);
 
   const wsTable = XLSX.utils.aoa_to_sheet(tableRows);
@@ -392,6 +469,8 @@ export function generateExcelTemplateBytes(project?: ProjectData): Uint8Array {
     { wch: 11 },
     { wch: 18 },
     { wch: 24 },
+    { wch: 16 },
+    { wch: 26 },
     ...laneHeaders.map(() => ({ wch: 12 })),
   ];
   XLSX.utils.book_append_sheet(wb, wsTable, 'Lane_Table');
@@ -412,7 +491,17 @@ export function exportAuditExcelBytes(
   const wb = XLSX.read(baseBytes, { type: 'array' });
 
   const blotMap = new Map(project.blots.map((b) => [b.id, b]));
-  const auditRows: (string | number)[] [] = [
+  const layout = computeFigureLayout(
+    project.blots,
+    project.strips,
+    project.lanes,
+    project.groups,
+    project.figureSettings,
+    project.annotationRows,
+    project.quantification
+  );
+  const placedMap = new Map(layout.placedStrips.map((ps) => [ps.strip.id, ps]));
+  const auditRows: (string | number)[][] = [
     [
       'Strip_Order',
       'Strip_Name',
@@ -439,12 +528,19 @@ export function exportAuditExcelBytes(
       'MW_Markers_kDa',
       'Raw_SHA256',
       'Linked_TIFF_Path',
+      'Requested_Crop_Px',
+      'Reveals_Outside_Crop',
+      'Excludes_Requested_Crop',
+      'Incomplete_Coverage',
+      'Crop_Window_Changed',
     ],
   ];
 
   project.strips.forEach((st, idx) => {
     const blot = blotMap.get(st.blotId);
-    const ch = blot?.channels[st.channel];
+    const chHashes = getStripChannelHashes(st, blot);
+    const ps = placedMap.get(st.id);
+    const visCrop = ps?.visibleCropPx ?? st.crop;
     const isDual = st.displayMode === 'dual' && Boolean(st.dualChannels);
     auditRows.push([
       idx + 1,
@@ -458,10 +554,10 @@ export function exportAuditExcelBytes(
       st.rotationDeg,
       st.flipH ? 'TRUE' : 'FALSE',
       st.flipV ? 'TRUE' : 'FALSE',
-      Math.round(st.crop.x),
-      Math.round(st.crop.y),
-      Math.round(st.crop.width),
-      Math.round(st.crop.height),
+      Math.round(visCrop.x),
+      Math.round(visCrop.y),
+      Math.round(visCrop.width),
+      Math.round(visCrop.height),
       isDual ? st.dualChannels!.levels700.min : st.levels.min,
       isDual ? st.dualChannels!.levels700.max : st.levels.max,
       isDual ? st.dualChannels!.levels700.gamma : st.levels.gamma,
@@ -470,8 +566,13 @@ export function exportAuditExcelBytes(
       isDual ? st.dualChannels!.levels800.gamma : '',
       isStripLinear(st) ? 'YES' : 'NO',
       st.mwMarkers.map((m) => m.kDa).join(', '),
-      ch?.sha256 ?? '',
+      formatStripChannelHashes(chHashes),
       linkedTiffPaths?.[st.id] ?? '',
+      `${Math.round(st.crop.x)},${Math.round(st.crop.y)},${Math.round(st.crop.width)},${Math.round(st.crop.height)}`,
+      ps?.revealsOutsideRequestedCrop ? 'YES' : 'NO',
+      ps?.excludesRequestedCrop ? 'YES' : 'NO',
+      ps?.hasIncompleteImageCoverage ? 'YES' : 'NO',
+      ps?.cropWindowChanged ? 'YES' : 'NO',
     ]);
   });
 
@@ -633,10 +734,12 @@ export function importExcelMetadataBytes(bytes: Uint8Array): ImportedExcelMetada
       const secDil = String(r.Secondary_Dilution ?? r.secondary_dilution ?? '').trim();
       const notes = String(r.Notes ?? r.notes ?? '').trim();
       const ch = String(r.Channel ?? r.channel ?? '').trim();
+      const stripId = String(r.Strip_ID ?? r.strip_id ?? '').trim();
       const orderNum = Number.parseInt(String(r.Strip_Order ?? r.strip_order ?? ''), 10);
 
-      if (!target && !vendor && !cat && !sec) continue;
+      if (!stripId && !target && !vendor && !cat && !sec) continue;
       result.strips.push({
+        ...(stripId ? { stripId } : {}),
         stripOrder: Number.isFinite(orderNum) ? orderNum : undefined,
         proteinTarget: target,
         channel: ch || undefined,
@@ -771,8 +874,32 @@ export function importExcelMetadataBytes(bytes: Uint8Array): ImportedExcelMetada
         const visRaw = String(r.Visible ?? r.visible ?? '').trim();
         const visible = visRaw !== '' ? toBool(visRaw) : styleTokens.visible ?? true;
 
-        const cells =
-          type === 'binary'
+        const rowIdRaw = String(r.Row_ID ?? r.row_id ?? '').trim();
+        const qbRaw = String(r.Quant_Binding ?? r.quant_binding ?? '').trim();
+        let quantBinding: LaneAnnotationRow['quantBinding'];
+        if (qbRaw) {
+          const [targetKey, metricRaw, decimalsRaw] = qbRaw.split('|');
+          const cleanKey = (targetKey ?? '').trim();
+          if (cleanKey) {
+            const metric =
+              metricRaw === 'ratioToControl' ||
+              metricRaw === 'normalizedSignal' ||
+              metricRaw === 'signal' ||
+              metricRaw === 'foldChange'
+                ? metricRaw
+                : 'foldChange';
+            const dec = Number.parseInt(decimalsRaw ?? '', 10);
+            quantBinding = {
+              targetKey: cleanKey,
+              metric,
+              decimals: Number.isFinite(dec) ? Math.max(0, Math.min(4, dec)) : 1,
+            };
+          }
+        }
+
+        const cells = quantBinding
+          ? cellsRaw.map(() => '')
+          : type === 'binary'
             ? cellsRaw.map((c) => {
                 const norm = normalizeBinaryCell(c, 'plus-minus');
                 return norm === '\u2212' ? '-' : norm;
@@ -781,7 +908,9 @@ export function importExcelMetadataBytes(bytes: Uint8Array): ImportedExcelMetada
 
         parsedRows.push(
           createAnnotationRow(type, cells.length, dock, {
+            ...(rowIdRaw ? { id: rowIdRaw } : {}),
             ...(afterStripId ? { afterStripId } : {}),
+            ...(quantBinding ? { quantBinding } : {}),
             rowLabel,
             rowLabelSide,
             lineStyle,
@@ -853,4 +982,280 @@ export function importExcelMetadataBytes(bytes: Uint8Array): ImportedExcelMetada
   }
 
   return result;
+}
+
+/**
+ * Shared non-mutating Excel import resolver used by both the GUI store and headless CLI/MCP.
+ * Matches strip rows strictly by Strip_ID + channel first, accepts unambiguous legacy rows only,
+ * rejects conflicts/ambiguities before any state mutation, preserves lane IDs and ROI overrides,
+ * and preserves live `quantBinding` rows so stale cached values never replace computed results.
+ */
+export function applyImportedExcelToProject(
+  project: ProjectData,
+  imported: ImportedExcelMetadata
+): AppliedExcelImportResult {
+  const warnings: string[] = [];
+  const nextMeta: ExperimentMetadata = { ...project.metadata };
+  for (const [k, v] of Object.entries(imported.experiment)) {
+    if (typeof v === 'string' && v.trim()) {
+      nextMeta[k as keyof ExperimentMetadata] = v;
+    }
+  }
+
+  const nextStrips = project.strips.map((st) => ({ ...st }));
+  const blotMap = new Map(project.blots.map((b) => [b.id, b]));
+  const conflicts: string[] = [];
+  const resolvedMatches: {
+    stripIdx: number;
+    channelKey: string;
+    row: ImportedStripMetadata;
+  }[] = [];
+  const claimedSlots = new Set<string>();
+
+  if (imported.strips.length > 0 && nextStrips.length > 0) {
+    const stripSupportsChannel = (st: BlotStrip, chKey: string): boolean => {
+      if (st.displayMode === 'dual' && st.dualChannels) {
+        return chKey === st.dualChannels.ch700Key || chKey === st.dualChannels.ch800Key;
+      }
+      if (st.channel === chKey) return true;
+      return Boolean(blotMap.get(st.blotId)?.channels[chKey]);
+    };
+
+    const pickChannelForStrip = (st: BlotStrip, requestedCh?: string): string | null => {
+      if (requestedCh) {
+        return stripSupportsChannel(st, requestedCh) ? requestedCh : null;
+      }
+      if (st.displayMode === 'dual' && st.dualChannels) {
+        return st.dualChannels.ch700Key;
+      }
+      return st.channel;
+    };
+
+    for (let ri = 0; ri < imported.strips.length; ri++) {
+      const row = imported.strips[ri];
+      const rowDesc = `Row ${ri + 1} (${row.proteinTarget || 'unnamed'}${row.channel ? `, ${row.channel}` : ''})`;
+
+      let matchIdx = -1;
+      let targetCh: string | null = null;
+
+      if (row.stripId) {
+        matchIdx = nextStrips.findIndex((st) => st.id === row.stripId);
+        if (matchIdx < 0) {
+          conflicts.push(`${rowDesc}: Strip_ID "${row.stripId}" not found in project.`);
+          continue;
+        }
+        targetCh = pickChannelForStrip(nextStrips[matchIdx], row.channel);
+        if (!targetCh) {
+          conflicts.push(
+            `${rowDesc}: channel "${row.channel}" is not valid for strip "${nextStrips[matchIdx].name}" (${row.stripId}).`
+          );
+          continue;
+        }
+      } else {
+        // Legacy workbook without Strip_ID — accept only unambiguous matches
+        let candidates = nextStrips
+          .map((st, idx) => ({ st, idx }))
+          .filter(({ st }) => (!row.channel ? true : stripSupportsChannel(st, row.channel)));
+
+        const targetLower = row.proteinTarget.trim().toLowerCase();
+        if (targetLower) {
+          candidates = candidates.filter(({ st }) => {
+            if (st.name.toLowerCase() === targetLower) return true;
+            if (row.channel) {
+              const chAb = getStripAntibodyForChannel(st, row.channel);
+              return chAb.target.trim().toLowerCase() === targetLower;
+            }
+            const abMain = getStripAntibodyForChannel(st, st.channel);
+            if (abMain.target.trim().toLowerCase() === targetLower) return true;
+            if (st.displayMode === 'dual' && st.dualChannels) {
+              return (
+                getStripAntibodyForChannel(st, st.dualChannels.ch700Key).target.trim().toLowerCase() === targetLower ||
+                getStripAntibodyForChannel(st, st.dualChannels.ch800Key).target.trim().toLowerCase() === targetLower
+              );
+            }
+            return false;
+          });
+        }
+
+        if (candidates.length === 1) {
+          matchIdx = candidates[0].idx;
+          targetCh = pickChannelForStrip(candidates[0].st, row.channel);
+        } else if (candidates.length > 1) {
+          const orderIdx =
+            row.stripOrder !== undefined ? row.stripOrder - 1 : -1;
+          const byOrder = candidates.find((c) => c.idx === orderIdx);
+          if (byOrder && row.channel) {
+            matchIdx = byOrder.idx;
+            targetCh = pickChannelForStrip(byOrder.st, row.channel);
+          } else {
+            const cNames = candidates
+              .map((c) => `${c.st.id} (${c.st.name}/${c.st.channel})`)
+              .join(', ');
+            conflicts.push(
+              `${rowDesc}: ambiguous legacy strip match (${cNames}). Export a fresh workbook with Strip_ID.`
+            );
+            continue;
+          }
+        } else {
+          conflicts.push(
+            `${rowDesc}: no matching strip found in project. Export a fresh workbook with Strip_ID.`
+          );
+          continue;
+        }
+      }
+
+      if (matchIdx < 0 || !targetCh) {
+        conflicts.push(`${rowDesc}: could not resolve target channel.`);
+        continue;
+      }
+
+      const slotKey = `${nextStrips[matchIdx].id}::${targetCh}`;
+      if (claimedSlots.has(slotKey)) {
+        conflicts.push(
+          `${rowDesc}: multiple workbook rows map to the same strip/channel (${slotKey}).`
+        );
+        continue;
+      }
+      claimedSlots.add(slotKey);
+      resolvedMatches.push({ stripIdx: matchIdx, channelKey: targetCh, row });
+    }
+  }
+
+  if (conflicts.length > 0) {
+    throw new Error(`Excel import aborted due to strip/antibody conflicts:\n- ${conflicts.join('\n- ')}`);
+  }
+
+  for (const m of resolvedMatches) {
+    const st = nextStrips[m.stripIdx];
+    const chMap = seedStripChannelAntibodies(st);
+    const merged: AntibodyRecord = {
+      ...createDefaultAntibody(m.row.proteinTarget),
+      ...chMap[m.channelKey],
+      ...m.row.antibody,
+    };
+    chMap[m.channelKey] = merged;
+    let updated: BlotStrip = { ...st, channelAntibodies: chMap };
+    if (
+      st.displayMode !== 'dual' &&
+      m.row.proteinTarget &&
+      (!updated.name || /^Strip \d+$/.test(updated.name) || /^\d+ nm$/.test(updated.name))
+    ) {
+      updated.name = m.row.proteinTarget;
+    }
+    nextStrips[m.stripIdx] = syncStripLegacyAntibodies(updated);
+  }
+
+  // Lanes + laneMarks + ROI overrides
+  const oldLanes = project.lanes;
+  const nextLanes =
+    imported.lanes && imported.lanes.length > 0
+      ? imported.lanes.map((l, i) => ({
+          ...l,
+          id: oldLanes[i]?.id ?? l.id,
+        }))
+      : oldLanes;
+  const validIds = new Set(nextLanes.map((l) => l.id));
+
+  if (imported.lanes && imported.lanes.length > 0) {
+    for (let i = 0; i < nextStrips.length; i++) {
+      const st = nextStrips[i];
+      if (!st.laneMarks || st.laneMarks.length === 0) continue;
+      if (nextLanes.length === oldLanes.length) {
+        const resolved = resolveStripLaneMarks(st, oldLanes);
+        nextStrips[i] = {
+          ...st,
+          laneMarks: resolved.map((m, li) => ({
+            ...m,
+            laneId: nextLanes[li]?.id ?? m.laneId,
+          })),
+        };
+      } else if (nextLanes.length < oldLanes.length) {
+        nextStrips[i] = {
+          ...st,
+          laneMarks: st.laneMarks.filter((m) => validIds.has(m.laneId)),
+        };
+      } else {
+        nextStrips[i] = {
+          ...st,
+          laneMarks: createEvenLaneMarks(st.crop, nextLanes),
+        };
+      }
+    }
+  }
+
+  let nextQuant = project.quantification;
+  if (imported.lanes && imported.lanes.length > 0 && nextQuant) {
+    const nextPer: Record<string, StripQuantSettings> = {};
+    for (const [k, v] of Object.entries(nextQuant.perTarget)) {
+      const nextOverrides: Record<string, BandRoiOverride> = {};
+      for (const [laneId, ov] of Object.entries(v.laneOverrides ?? {})) {
+        if (validIds.has(laneId)) nextOverrides[laneId] = ov;
+      }
+      nextPer[k] = { ...v, laneOverrides: nextOverrides };
+    }
+    nextQuant = { ...nextQuant, perTarget: nextPer };
+  }
+
+  // Annotation rows — preserve live quantBinding identity & never substitute cached numbers
+  const existingRows = project.annotationRows ?? [];
+  let nextAnnotationRows: LaneAnnotationRow[];
+  if (imported.annotationRows && imported.annotationRows.length > 0) {
+    const matchedExistingIds = new Set<string>();
+    const existingById = new Map(existingRows.map((r) => [r.id, r]));
+    const mapped = imported.annotationRows.map((ir) => {
+      let ex = existingById.get(ir.id);
+      if (!ex && !ir.quantBinding) {
+        const legacyMatches = existingRows.filter(
+          (e) =>
+            !matchedExistingIds.has(e.id) &&
+            e.dock === ir.dock &&
+            (e.afterStripId ?? '') === (ir.afterStripId ?? '') &&
+            e.type === ir.type &&
+            e.rowLabel.trim().toLowerCase() === ir.rowLabel.trim().toLowerCase()
+        );
+        if (legacyMatches.length === 1) ex = legacyMatches[0];
+      }
+      if (ex) matchedExistingIds.add(ex.id);
+      const binding = ir.quantBinding ?? ex?.quantBinding;
+      if (binding?.targetKey) {
+        return {
+          ...ir,
+          id: ex?.id ?? ir.id,
+          quantBinding: binding,
+          cells: Array.from({ length: nextLanes.length }, () => ''),
+        };
+      }
+      return ir;
+    });
+
+    // Preserve any existing live-bound rows missing from a legacy imported workbook
+    for (const ex of existingRows) {
+      if (ex.quantBinding?.targetKey && !matchedExistingIds.has(ex.id)) {
+        mapped.push({
+          ...ex,
+          cells: Array.from({ length: nextLanes.length }, () => ''),
+        });
+        warnings.push(
+          `Preserved live-bound row "${ex.rowLabel || ex.id}" because it was missing from the imported workbook.`
+        );
+      }
+    }
+    nextAnnotationRows = syncAnnotationRowsToLaneCount(mapped, nextLanes.length);
+  } else {
+    nextAnnotationRows = syncAnnotationRowsToLaneCount(existingRows, nextLanes.length);
+  }
+
+  const nextGroups =
+    imported.groups && imported.groups.length > 0 ? imported.groups : project.groups;
+
+  return {
+    metadata: nextMeta,
+    lanes: nextLanes,
+    groups: nextGroups,
+    annotationRows: nextAnnotationRows,
+    strips: nextStrips,
+    quantification: nextQuant,
+    matchedStripCount: resolvedMatches.length,
+    warnings,
+  };
 }

@@ -1,4 +1,4 @@
-import { inflateSync } from 'fflate';
+import { inflateSync, unzlibSync } from 'fflate';
 import { float16ToFloat32 } from './float16';
 
 export interface DecodedTiff {
@@ -250,7 +250,11 @@ function decompressChunk(
       return decompressLzw(src);
     case 8:
     case 32946:
-      return inflateSync(src);
+      try {
+        return unzlibSync(src);
+      } catch {
+        return inflateSync(src);
+      }
     case 32773:
       return decompressPackBits(src, expectedBytes);
     default:
@@ -285,6 +289,19 @@ function undoHorizontalPredictor(
         view.setUint16((row + i) * 2, (cur + prev) & 0xffff, littleEndian);
       }
     }
+  } else if (bitDepth === 32) {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const stride = width * samplesPerPixel;
+    for (let y = 0; y < height; y++) {
+      const row = y * stride;
+      for (let i = samplesPerPixel; i < stride; i++) {
+        const cur = view.getUint32((row + i) * 4, littleEndian);
+        const prev = view.getUint32((row + i - samplesPerPixel) * 4, littleEndian);
+        view.setUint32((row + i) * 4, (cur + prev) >>> 0, littleEndian);
+      }
+    }
+  } else {
+    throw new Error(`Unsupported TIFF bit depth for horizontal predictor: ${bitDepth}`);
   }
 }
 
@@ -349,7 +366,10 @@ function decodeSampleRowToFloat32(
       } else {
         val = readSingleSample(pOff);
       }
-      outBuffer[dstRowOffset + sx] = Number.isFinite(val) ? val : 0;
+      if (!Number.isFinite(val)) {
+        throw new Error(`Invalid TIFF: non-finite sample value (${val})`);
+      }
+      outBuffer[dstRowOffset + sx] = val;
     }
   }
 }
@@ -452,12 +472,25 @@ export function decodeTiff(bytes: Uint8Array): DecodedTiff {
   const compression = getOne(259, 1);
   const photometric = getOne(262, 1);
   const samplesPerPixel = getOne(277, bitsPerSampleArr.length || 1);
+  const orientation = getOne(274, 1);
   const planarConfig = getOne(284, 1);
   const sampleFormat = getOne(339, 1);
   const predictor = getOne(317, 1);
   const xResolution = tags.get(282)?.values[0];
   const yResolution = tags.get(283)?.values[0];
   const resolutionUnit = tags.get(296)?.values[0];
+
+  if (orientation !== 1) {
+    throw new Error(
+      `Unsupported TIFF orientation: ${orientation} (only orientation 1 is supported)`
+    );
+  }
+  if (predictor !== 1 && predictor !== 2) {
+    throw new Error(`Unsupported TIFF predictor: ${predictor}`);
+  }
+  if (predictor === 2 && sampleFormat === 3) {
+    throw new Error('Unsupported TIFF predictor 2 for floating-point samples');
+  }
 
   if (bitDepth < 8 || bitDepth % 8 !== 0) {
     throw new Error(`Unsupported TIFF bit depth: ${bitDepth}`);

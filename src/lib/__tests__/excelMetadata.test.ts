@@ -5,13 +5,17 @@ import {
   createDefaultAntibody,
   createDefaultFigureSettings,
   createDefaultMetadata,
+  createDefaultQuantificationSettings,
+  makeQuantTargetKey,
 } from '../../types/project';
 import {
+  applyImportedExcelToProject,
   exportAuditExcelBytes,
   formatRowStyleTokens,
   generateExcelTemplateBytes,
   importExcelMetadataBytes,
 } from '../excelMetadata';
+import { computeFigureLayout } from '../figureLayout';
 import { createAnnotationRow } from '../laneAnnotations';
 
 describe('Excel metadata template, import, and audit workbook', () => {
@@ -330,5 +334,154 @@ describe('Excel metadata template, import, and audit workbook', () => {
       ['top', 'binary', 'Drug A'],
       ['bottom', 'group', 'Fraction'],
     ]);
+  });
+
+  it('preserves distinct catalogs for duplicate-named strips, rejects ambiguous legacy rows, and preserves live quantBinding (P0 #2)', () => {
+    const chData = new Float32Array(20 * 20).fill(50);
+    const makeCh = (name: string) => ({
+      channelName: name,
+      width: 20,
+      height: 20,
+      data: chData,
+      min: 50,
+      max: 50,
+      p01: 50,
+      p15: 50,
+      p50: 50,
+      p99: 50,
+      p996: 50,
+      p999: 50,
+      bitDepth: 16,
+      sampleFormat: 1,
+      sha256: `sha_${name}`,
+      originalFileName: `${name}.tif`,
+      rawBytes: new Uint8Array(),
+    });
+    const project: ProjectData = {
+      schemaVersion: 1,
+      blots: [
+        {
+          id: 'b1',
+          name: 'Blot1',
+          sourceFileName: 'b1.tif',
+          isPreview: false,
+          width: 20,
+          height: 20,
+          channels: { '700': makeCh('700'), '800': makeCh('800') },
+          acquisition: {},
+        },
+      ],
+      strips: [
+        {
+          id: 'strip_800',
+          name: 'Target',
+          blotId: 'b1',
+          channel: '800',
+          displayMode: 'single',
+          dualColorScheme: 'red-green',
+          dualInvertBg: false,
+          showReferenceOverlay: false,
+          referenceOpacity: 0.45,
+          referenceColor: 'red',
+          levels: { min: 0, max: 100, gamma: 1, invert: true, colormap: 'grayscale' },
+          rotationDeg: 0,
+          flipH: false,
+          flipV: false,
+          crop: { x: 0, y: 0, width: 20, height: 20 },
+          mwMarkers: [],
+          visibleInFigure: true,
+          xOffsetPt: 0,
+          antibody: { ...createDefaultAntibody('Target'), primaryCatalog: 'CAT800' },
+          channelAntibodies: { '800': { ...createDefaultAntibody('Target'), primaryCatalog: 'CAT800' } },
+        },
+        {
+          id: 'strip_700',
+          name: 'Target',
+          blotId: 'b1',
+          channel: '700',
+          displayMode: 'single',
+          dualColorScheme: 'red-green',
+          dualInvertBg: false,
+          showReferenceOverlay: false,
+          referenceOpacity: 0.45,
+          referenceColor: 'red',
+          levels: { min: 0, max: 100, gamma: 1, invert: true, colormap: 'grayscale' },
+          rotationDeg: 0,
+          flipH: false,
+          flipV: false,
+          crop: { x: 0, y: 0, width: 20, height: 20 },
+          mwMarkers: [],
+          visibleInFigure: true,
+          xOffsetPt: 0,
+          antibody: { ...createDefaultAntibody('Target'), primaryCatalog: 'CAT700' },
+          channelAntibodies: { '700': { ...createDefaultAntibody('Target'), primaryCatalog: 'CAT700' } },
+        },
+      ],
+      lanes: [
+        { id: 'l1', label: 'A', isSpacer: false, color: '#000', bold: false, italic: false },
+        { id: 'l2', label: 'B', isSpacer: false, color: '#000', bold: false, italic: false },
+      ],
+      groups: [],
+      annotationRows: [
+        createAnnotationRow('text', 2, 'bottom', {
+          id: 'ar_bound',
+          rowLabel: 'Fold',
+          cells: ['9.91', '8.81'],
+          quantBinding: {
+            targetKey: makeQuantTargetKey('strip_800', '800'),
+            metric: 'foldChange',
+            decimals: 2,
+          },
+        }),
+      ],
+      figureSettings: createDefaultFigureSettings(),
+      metadata: createDefaultMetadata(),
+      quantification: {
+        ...createDefaultQuantificationSettings(),
+        normalizationMode: 'loading_control',
+        loadingControlTargetKey: makeQuantTargetKey('missing_ctrl', '700'),
+      },
+    };
+
+    // Export audit workbook -> reimport unchanged -> CAT800 & CAT700 stay distinct, bound row stays '—'
+    const xlsxBytes = exportAuditExcelBytes(project);
+    const parsed = importExcelMetadataBytes(xlsxBytes);
+    const applied = applyImportedExcelToProject(project, parsed);
+    expect(applied.strips[0].channelAntibodies?.['800'].primaryCatalog).toBe('CAT800');
+    expect(applied.strips[1].channelAntibodies?.['700'].primaryCatalog).toBe('CAT700');
+    expect(applied.annotationRows[0].quantBinding?.targetKey).toBe(
+      makeQuantTargetKey('strip_800', '800')
+    );
+
+    const layout = computeFigureLayout(
+      project.blots,
+      applied.strips,
+      applied.lanes,
+      applied.groups,
+      project.figureSettings,
+      applied.annotationRows,
+      applied.quantification
+    );
+    const boundTexts = layout.placedAnnotations
+      .filter((p) => p.kind === 'text' && p.rowId === 'ar_bound' && p.id !== 'ar_bound_hdr')
+      .map((p) => (p.kind === 'text' ? p.text : ''));
+    expect(boundTexts).toEqual(['—', '—']);
+    expect(boundTexts).not.toContain('9.91');
+    expect(boundTexts).not.toContain('8.81');
+
+    // Ambiguous legacy workbook (no Strip_ID, no Channel, duplicate name 'Target') MUST reject
+    const legWb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(
+      legWb,
+      XLSX.utils.aoa_to_sheet([
+        ['Protein_Target', 'Primary_Catalog'],
+        ['Target', 'WRONG'],
+      ]),
+      'Strips_Antibodies'
+    );
+    const legParsed = importExcelMetadataBytes(
+      new Uint8Array(XLSX.write(legWb, { bookType: 'xlsx', type: 'array' }) as ArrayBuffer)
+    );
+    expect(() => applyImportedExcelToProject(project, legParsed)).toThrow(/ambiguous/i);
   });
 });

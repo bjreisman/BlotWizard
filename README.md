@@ -96,7 +96,7 @@ This software was inspired by the astrophotography app AstroWizard, which simpli
 BlotWizard was built for my personal workflow and is free to use under the MIT License. The source code is available on [GitHub](https://github.com/bjreisman/BlotWizard) and is provided "AS IS", without warranty of any kind. Users are solely responsible for verifying the accuracy, scientific integrity, and journal compliance of all exported figures and source data. If you find a bug or have suggestions, please [open an issue on GitHub](https://github.com/bjreisman/BlotWizard/issues).
 
 - **Creator:** Benjamin Reisman, MD PhD
-- **Built with:** Gemini Neon
+- **Built with:** Google Antigravity (Gemini 4 Neon)
 
 ## License
 

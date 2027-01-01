@@ -19,6 +19,7 @@ import {
 } from '../../types/project';
 import { exportAuditExcelBytes } from '../excelMetadata';
 import {
+  computeAlignmentCropChangeSignature,
   computeFigureLayout,
   formatDimInUnit,
   ptToUnit,
@@ -27,8 +28,10 @@ import {
 import { autoDetectLanesForStrip } from '../laneDetection';
 import { exportLayeredVectorPdf } from '../pdfExporter';
 import { exportProjectBundle, importProjectBundle } from '../projectBundle';
+import { sha256Hex } from '../sha256';
 import {
   autoFitBandRois,
+  buildQuantificationExportRows,
   computeProjectQuantification,
   fitBandRoisAtY,
   getBackgroundBorderRects,
@@ -36,6 +39,7 @@ import {
   resolveRoiPixelBounds,
 } from '../quantification';
 import { sampleRotatedRawBuffer } from '../rawSampler';
+import { exportSupplementPdf } from '../supplementPdfExporter';
 import { exportLinkedSvg } from '../svgLinkedExporter';
 import { encodeTiffFromRgba } from '../tiffEncoder';
 
@@ -394,7 +398,7 @@ describe('quantification & background correction', () => {
     // local_average is pulled upward by the speckle
     const avg = measureBandRoi(plane, bandRect, crop, 'local_average', 'top_bottom', 3);
     expect(avg.bgPerPx).toBeGreaterThan(300);
-    expect(avg.signal).toBeLessThan(med.signal);
+    expect(avg.signal!).toBeLessThan(med.signal!);
 
     // user_roi on clean patch x=28..35, y=28..35
     const usr = measureBandRoi(plane, bandRect, crop, 'user_roi', 'top_bottom', 3, {
@@ -426,7 +430,7 @@ describe('quantification & background correction', () => {
     const gradPlane = { ...plane, data: gradData };
     const prof = measureBandRoi(gradPlane, bandRect, crop, 'lane_profile', 'top_bottom', 3);
     // Exact band signal should be close to 5000 (far closer than naive none/flat)
-    expect(Math.abs(prof.signal - 5000)).toBeLessThan(2000);
+    expect(Math.abs(prof.signal! - 5000)).toBeLessThan(2000);
     expect(prof.bgPerPx).toBeGreaterThan(100);
   });
 
@@ -690,6 +694,334 @@ describe('quantification & background correction', () => {
     expect(missingRefRes.referenceWarning).toMatch(/no longer available/i);
     expect(missingRefRes.targets[0].rows[1].foldChange).toBeNull();
   });
+
+  it('prevents single-target self-normalization and reorder-dependent implicit loading controls', () => {
+    const W = 40;
+    const H = 20;
+    const d1 = new Float32Array(W * H).fill(1);
+    const d2 = new Float32Array(W * H).fill(1);
+    // Target A: lane 0 = 10/px, lane 1 = 30/px; Target B: constant 20/px
+    for (let y = 5; y < 15; y++) {
+      for (let x = 5; x < 15; x++) {
+        d1[y * W + x] = 11;
+        d2[y * W + x] = 21;
+      }
+      for (let x = 25; x < 35; x++) {
+        d1[y * W + x] = 31;
+        d2[y * W + x] = 21;
+      }
+    }
+    const ch1 = makeRawChannel(W, H, d1, { channelName: '800', sha256: 'lc_a' });
+    const ch2 = makeRawChannel(W, H, d2, { channelName: '700', sha256: 'lc_b' });
+    const blot: BlotAsset = {
+      id: 'b_lc',
+      name: 'b_lc',
+      sourceFileName: 'b_lc.tif',
+      isPreview: false,
+      width: W,
+      height: H,
+      channels: { '800': ch1, '700': ch2 },
+      acquisition: {},
+    };
+    const lanes = makeLanes(['A', 'B']);
+    const laneMarks = [
+      { laneId: lanes[0].id, centerXPx: 10, widthPx: 10 },
+      { laneId: lanes[1].id, centerXPx: 30, widthPx: 10 },
+    ];
+    const sA = makeStrip('sA', 'b_lc', '800', { x: 0, y: 0, width: W, height: H }, { name: 'TargetA', laneMarks });
+    const sB = makeStrip('sB', 'b_lc', '700', { x: 0, y: 0, width: W, height: H }, { name: 'TargetB', laneMarks });
+
+    // #06a: Single target with loadingControlTargetKey=null must NOT normalize to itself (1.0)
+    const singleRes = computeProjectQuantification({
+      schemaVersion: 1,
+      blots: [blot],
+      strips: [sA],
+      lanes,
+      groups: [],
+      figureSettings: createDefaultFigureSettings(),
+      metadata: createDefaultMetadata(),
+      quantification: {
+        ...createDefaultQuantificationSettings(),
+        normalizationMode: 'loading_control',
+        loadingControlTargetKey: null,
+      },
+    });
+    expect(singleRes.loadingControlMissing).toBe(true);
+    expect(singleRes.loadingControlTarget).toBeNull();
+    expect(singleRes.targets[0].rows[0].foldChange).toBeNull();
+    expect(singleRes.targets[0].rows[1].foldChange).toBeNull();
+
+    // #06b: Reordering two non-housekeeping strips must leave results invariant (unconfirmed)
+    const order1 = computeProjectQuantification({
+      schemaVersion: 1,
+      blots: [blot],
+      strips: [sA, sB],
+      lanes,
+      groups: [],
+      figureSettings: createDefaultFigureSettings(),
+      metadata: createDefaultMetadata(),
+      quantification: {
+        ...createDefaultQuantificationSettings(),
+        normalizationMode: 'loading_control',
+        loadingControlTargetKey: null,
+      },
+    });
+    const order2 = computeProjectQuantification({
+      schemaVersion: 1,
+      blots: [blot],
+      strips: [sB, sA],
+      lanes,
+      groups: [],
+      figureSettings: createDefaultFigureSettings(),
+      metadata: createDefaultMetadata(),
+      quantification: {
+        ...createDefaultQuantificationSettings(),
+        normalizationMode: 'loading_control',
+        loadingControlTargetKey: null,
+      },
+    });
+    expect(order1.loadingControlMissing).toBe(true);
+    expect(order2.loadingControlMissing).toBe(true);
+    expect(order1.targets.find((t) => t.target.stripId === 'sA')!.rows[1].foldChange).toBeNull();
+    expect(order2.targets.find((t) => t.target.stripId === 'sA')!.rows[1].foldChange).toBeNull();
+  });
+
+  it('requires reconfirmation when one lane of a multi-lane reference set disappears, flags missing bg/area/off-crop ROIs, and honors explicit invertSignal=false', () => {
+    const W = 80;
+    const H = 40;
+    const data = new Float32Array(W * H).fill(1);
+    for (let y = 10; y < 22; y++) {
+      for (let x = 6; x < 34; x++) data[y * W + x] = 11;
+      for (let x = 46; x < 74; x++) data[y * W + x] = 31;
+    }
+    const ch = makeRawChannel(W, H, data, { channelName: '800', sha256: 'q_edge' });
+    const blot = makeBlot('bEdge', ch);
+    const lanes = makeLanes(['A', 'B']);
+    const laneMarks = [
+      { laneId: lanes[0].id, centerXPx: 20, widthPx: 28 },
+      { laneId: lanes[1].id, centerXPx: 60, widthPx: 28 },
+    ];
+    const strip = makeStrip('sE', 'bEdge', '800', { x: 0, y: 0, width: W, height: H }, { laneMarks });
+
+    // #07b: Removing one of two selected reference lanes must warn & blank fold change
+    const reducedRefRes = computeProjectQuantification({
+      schemaVersion: 1,
+      blots: [blot],
+      strips: [strip],
+      lanes,
+      groups: [],
+      figureSettings: createDefaultFigureSettings(),
+      metadata: createDefaultMetadata(),
+      quantification: {
+        ...createDefaultQuantificationSettings(),
+        normalizationMode: 'none',
+        referenceMode: 'control_lane',
+        referenceLaneIds: [lanes[0].id, 'lane_removed'],
+        perTarget: {
+          [makeQuantTargetKey('sE', '800')]: { enabled: true, bandYPx: 10, bandHeightPx: 12, laneOverrides: {} },
+        },
+      },
+    });
+    expect(reducedRefRes.referenceWarning).toMatch(/reconfirm/i);
+    expect(reducedRefRes.targets[0].rows[0].foldChange).toBeNull();
+    expect(reducedRefRes.targets[0].rows[1].foldChange).toBeNull();
+
+    // #09a: user_roi with no background box must return null background/signal (never 0)
+    const plane = { width: W, height: H, data, isBrightBg: false, saturationCeiling: 65535 };
+    const noBg = measureBandRoi(plane, { x: 6, y: 10, width: 28, height: 12 }, strip.crop, 'user_roi', 'top_bottom', 2);
+    expect(noBg.bgTotal).toBeNull();
+    expect(noBg.signal).toBeNull();
+    expect(noBg.measurementWarning).toMatch(/background box/i);
+
+    // #09b: Band starting outside image (areaPx=0) returns null signal and exports blank ''
+    const outOfImg = measureBandRoi(plane, { x: 6, y: 100, width: 28, height: 12 }, strip.crop, 'local_median', 'top_bottom', 2);
+    expect(outOfImg.areaPx).toBe(0);
+    expect(outOfImg.signal).toBeNull();
+    expect(outOfImg.measurementWarning).toMatch(/no valid pixels/i);
+
+    const outOfImgProject: ProjectData = {
+      schemaVersion: 1,
+      blots: [blot],
+      strips: [strip],
+      lanes,
+      groups: [],
+      figureSettings: createDefaultFigureSettings(),
+      metadata: createDefaultMetadata(),
+      quantification: {
+        ...createDefaultQuantificationSettings(),
+        normalizationMode: 'none',
+        perTarget: {
+          [makeQuantTargetKey('sE', '800')]: { enabled: true, bandYPx: 100, bandHeightPx: 12, laneOverrides: {} },
+        },
+      },
+    };
+    const outRes = computeProjectQuantification(outOfImgProject);
+    expect(outRes.targets[0].roiWarning).toMatch(/no valid pixels/i);
+    const exportRows = buildQuantificationExportRows(outRes);
+    expect(exportRows[0][9]).toBe(''); // Net_Signal blank
+
+    // #17: Band inside image but completely outside strip crop flags outsideStripCrop & roiWarning
+    const croppedAwayProject: ProjectData = {
+      ...outOfImgProject,
+      strips: [{ ...strip, crop: { x: 0, y: 0, width: W, height: 8 } }],
+      quantification: {
+        ...createDefaultQuantificationSettings(),
+        normalizationMode: 'none',
+        perTarget: {
+          [makeQuantTargetKey('sE', '800')]: { enabled: true, bandYPx: 10, bandHeightPx: 12, laneOverrides: {} },
+        },
+      },
+    };
+    const cropWarnRes = computeProjectQuantification(croppedAwayProject);
+    expect(cropWarnRes.targets[0].hasOutsideCropRoi).toBe(true);
+    expect(cropWarnRes.targets[0].roiWarning).toMatch(/outside the visible strip crop/i);
+
+    // #16: Bright-background plane [230, 240, 255] with explicit invertSignal=false checks upper ceiling 255
+    const bfCh = makeRawChannel(3, 1, new Float32Array([230, 240, 255]), {
+      channelName: 'gray',
+      bitDepth: 8,
+      sampleFormat: 1,
+      sha256: 'bf_inv_false',
+    });
+    const bf0 = sampleRotatedRawBuffer(bfCh, 0, false, false);
+    const bf5 = sampleRotatedRawBuffer(bfCh, 5, false, false);
+    expect(measureBandRoi(bf0, { x: 0, y: 0, width: 3, height: 1 }, { x: 0, y: 0, width: 3, height: 1 }, 'none', 'top_bottom', 1, undefined, false).saturatedPixelCount).toBe(1);
+    expect(measureBandRoi(bf5, { x: 0, y: 0, width: bf5.width, height: bf5.height }, { x: 0, y: 0, width: bf5.width, height: bf5.height }, 'none', 'top_bottom', 1, undefined, false).saturatedPixelCount).toBe(1);
+  });
+
+  it('tracks shifted visibleCropPx on aligned strips in audit/supplement and suppresses stale bound numbers (#04, #13)', async () => {
+    const W = 80;
+    const H = 40;
+    const ch = makeRawChannel(W, H, new Float32Array(W * H).fill(10), { channelName: '800', sha256: 'align_crop' });
+    const blot = makeBlot('bAlign', ch);
+    const lanes = makeLanes(['A', 'B']);
+    const s1 = makeStrip('s1', 'bAlign', '800', { x: 10, y: 10, width: 60, height: 20 }, {
+      name: 'Ref',
+      laneMarks: [
+        { laneId: lanes[0].id, centerXPx: 25, widthPx: 14 },
+        { laneId: lanes[1].id, centerXPx: 55, widthPx: 14 },
+      ],
+    });
+    const s2 = makeStrip('s2', 'bAlign', '800', { x: 10, y: 10, width: 60, height: 20 }, {
+      name: 'Shifted',
+      laneMarks: [
+        { laneId: lanes[0].id, centerXPx: 33, widthPx: 14 },
+        { laneId: lanes[1].id, centerXPx: 63, widthPx: 14 },
+      ],
+    });
+
+    const settings = { ...createDefaultFigureSettings(), stripWidthPt: 120, alignStripsToLanes: true };
+    const project: ProjectData = {
+      schemaVersion: 1,
+      blots: [blot],
+      strips: [s1, s2],
+      lanes,
+      groups: [],
+      annotationRows: [
+        {
+          id: 'bound_row',
+          type: 'text',
+          dock: 'bottom',
+          rowLabel: 'Fold',
+          cells: ['9.91', '8.81'],
+          quantBinding: { targetKey: makeQuantTargetKey('s1', '800'), metric: 'foldChange', decimals: 2 },
+          color: '#000000',
+          bold: false,
+          italic: false,
+          visible: true,
+        },
+      ],
+      figureSettings: settings,
+      metadata: createDefaultMetadata(),
+      quantification: {
+        ...createDefaultQuantificationSettings(),
+        normalizationMode: 'loading_control',
+        loadingControlTargetKey: makeQuantTargetKey('deleted_ctrl', '700'),
+      },
+    };
+
+    const layout = computeFigureLayout(
+      project.blots,
+      project.strips,
+      project.lanes,
+      project.groups,
+      project.figureSettings,
+      project.annotationRows,
+      project.quantification
+    );
+
+    // #13: Second strip shifts by 8 px -> visibleCropPx.x is ~18, revealsOutsideRequestedCrop is true
+    const ps2 = layout.placedStrips[1];
+    expect(ps2.visibleCropPx.x).toBeCloseTo(18, 1);
+    expect(ps2.visibleCropPx.x + ps2.visibleCropPx.width).toBeCloseTo(78, 1);
+    expect(ps2.revealsOutsideRequestedCrop).toBe(true);
+    expect(ps2.excludesRequestedCrop).toBe(true);
+    expect(ps2.cropWindowChanged).toBe(true);
+    expect(ps2.laneAlignment?.clippingRisk).toBe(true);
+    expect(computeAlignmentCropChangeSignature(layout)).toBeTruthy();
+
+    // P0 #1 contraction fixture: ref [25,55], strip [15,25] reduces requested [10,70) to [10,30)
+    const sContract = makeStrip('sCon', 'bAlign', '800', { x: 10, y: 10, width: 60, height: 20 }, {
+      name: 'Contracted',
+      rotationDeg: 2,
+      flipH: true,
+      laneMarks: [
+        { laneId: lanes[0].id, centerXPx: 15, widthPx: 8 },
+        { laneId: lanes[1].id, centerXPx: 25, widthPx: 8 },
+      ],
+    });
+    const conLayout = computeFigureLayout(
+      [blot],
+      [s1, sContract],
+      lanes,
+      [],
+      settings
+    );
+    const psCon = conLayout.placedStrips[1];
+    expect(psCon.visibleCropPx.x + psCon.visibleCropPx.width).toBeLessThan(35);
+    expect(psCon.excludesRequestedCrop).toBe(true);
+    expect(psCon.cropWindowChanged).toBe(true);
+    expect(psCon.laneAlignment?.clippingRisk).toBe(true);
+
+    // Unchanged reference crop alone has cropWindowChanged === false and signature === null
+    const refOnlyLayout = computeFigureLayout([blot], [s1], lanes, [], settings);
+    expect(refOnlyLayout.placedStrips[0].cropWindowChanged).toBe(false);
+    expect(computeAlignmentCropChangeSignature(refOnlyLayout)).toBeNull();
+
+    // #04: Bound row with rejected/null foldChange must NEVER show stale '9.91' / '8.81'
+    const boundTexts = layout.placedAnnotations
+      .filter((p) => p.kind === 'text' && p.rowId === 'bound_row' && p.id !== 'bound_row_hdr')
+      .map((p) => (p.kind === 'text' ? p.text : ''));
+    expect(boundTexts).not.toContain('9.91');
+    expect(boundTexts).not.toContain('8.81');
+    expect(boundTexts).toEqual(['—', '—']);
+
+    // Excel Audit_Trail records the actual shifted visibleCropPx and flags Reveals_Outside_Crop=YES
+    const xlsx = exportAuditExcelBytes(project);
+    const wb = XLSX.read(xlsx, { type: 'array' });
+    const auditRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(wb.Sheets['Audit_Trail']);
+    expect(auditRows[1].Crop_X).toBe(18);
+    expect(auditRows[1].Requested_Crop_Px).toBe('10,10,60,20');
+    expect(auditRows[1].Reveals_Outside_Crop).toBe('YES');
+
+    // Supplement PDF runs cleanly with computed visibleCropPx
+    const png1x1 = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      'base64'
+    );
+    const fontDir = resolve(process.cwd(), 'public/fonts');
+    const fontBytes = {
+      regular: new Uint8Array(readFileSync(resolve(fontDir, 'LiberationSans-Regular.ttf'))),
+      bold: new Uint8Array(readFileSync(resolve(fontDir, 'LiberationSans-Bold.ttf'))),
+      italic: new Uint8Array(readFileSync(resolve(fontDir, 'LiberationSans-Italic.ttf'))),
+      boldItalic: new Uint8Array(readFileSync(resolve(fontDir, 'LiberationSans-BoldItalic.ttf'))),
+    };
+    const supp = await exportSupplementPdf(project, {
+      fontBytes,
+      renderBlotPng: async () => ({ pngBytes: new Uint8Array(png1x1), width: 1, height: 1 }),
+    });
+    expect(supp.byteLength).toBeGreaterThan(500);
+  });
 });
 
 describe('persistence: .bwz.zip and Excel Quantification sheet', () => {
@@ -735,6 +1067,7 @@ describe('persistence: .bwz.zip and Excel Quantification sheet', () => {
       },
     };
 
+    ch.sha256 = await sha256Hex(ch.rawBytes);
     const bundle = await exportProjectBundle(project);
     const restored = await importProjectBundle(bundle);
     expect(restored.strips[0].laneMarks).toHaveLength(2);
@@ -878,6 +1211,7 @@ describe('MW-style click-to-pick band, valley-bounded auto-fit, and multiple ban
     expect(lowerRes.rows[1].foldChange).toBeCloseTo(3.0, 3);
 
     // Round-trip through .bwz.zip
+    ch.sha256 = await sha256Hex(ch.rawBytes);
     const bundle = await exportProjectBundle(project);
     const restored = await importProjectBundle(bundle);
     expect(restored.quantification?.extraBands).toHaveLength(1);

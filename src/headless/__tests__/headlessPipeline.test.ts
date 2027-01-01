@@ -26,6 +26,7 @@ import {
   createEmptyProject,
   exportWorkspaceHeadless,
   importBlotsIntoProject,
+  importExcelIntoProject,
   loadProjectFromBundleFile,
   resolveBlot,
   runQuantificationInProject,
@@ -454,5 +455,126 @@ describe('Headless parsing, analysis helpers, rendering & export', () => {
       },
     });
     expect(Buffer.from(suppPdf.slice(0, 5)).toString('ascii')).toBe('%PDF-');
+  });
+
+  it('enforces explicit channel/blot disambiguation, valid ref indices, Excel lane-ID preservation, and per-channel audit hashes (#03a-b, #07a, #08, #11)', async () => {
+    const tmp = makeTmpDir();
+    const zipBytes = await buildSyntheticLicorZip();
+    const zipPath = path.join(tmp, 'scan.zip');
+    fs.writeFileSync(zipPath, zipBytes);
+
+    const proj = createEmptyProject();
+    await importBlotsIntoProject(proj, [zipPath]);
+    const b0 = proj.blots[0];
+
+    // #03a: missing explicit channel throws
+    expect(() =>
+      upsertStripInProject(proj, { blotRef: b0.id, channel: '600', name: 'BadCh' })
+    ).toThrow(/not found/i);
+
+    // #03b: duplicate blot name throws listing candidate IDs
+    const dup = { ...structuredClone(b0), id: 'blot_dup_2' };
+    proj.blots.push(dup);
+    expect(() => resolveBlot(proj, b0.name)).toThrow(/ambiguous.*blot_dup_2/i);
+    proj.blots.pop();
+
+    // #07a: out-of-range referenceLaneIndices throws
+    configureLanesAndAnnotations(proj, { lanes: [{ label: 'A' }, { label: 'B' }] });
+    const s = upsertStripInProject(proj, {
+      blotRef: b0.id,
+      channel: '800',
+      name: 'Target',
+      displayMode: 'dual',
+      show700: true,
+      show800: false,
+      crop: { x: 20, y: 18, width: 120, height: 30 },
+    });
+    expect(() =>
+      runQuantificationInProject(proj, { referenceLaneIndices: [99] })
+    ).toThrow(/invalid reference lane index/i);
+
+    // #11: dual strip with only 700 shown emits 700's SHA-256 (NOT 800's)
+    const outDir = path.join(tmp, 'hash_out');
+    const exp = await exportWorkspaceHeadless(proj, outDir);
+    const audit = JSON.parse(fs.readFileSync(exp.auditTrailPath, 'utf8'));
+    expect(audit.strips[0].channelSha256).toEqual({ '700': b0.channels['700'].sha256 });
+    expect(audit.strips[0].rawSha256).toBe(b0.channels['700'].sha256);
+
+    // #08: headless Excel round trip preserves lane IDs and manual laneOverrides
+    const laneAId = proj.lanes[0].id;
+    const tKey = `${s.strip.id}::700`;
+    proj.quantification = {
+      ...proj.quantification!,
+      normalizationMode: 'none',
+      perTarget: {
+        [tKey]: {
+          enabled: true,
+          bandYPx: 20,
+          bandHeightPx: 10,
+          laneOverrides: { [laneAId]: { yPx: 20, heightPx: 10, widthPx: 8 } },
+        },
+      },
+    };
+    const exp2 = await exportWorkspaceHeadless(proj, path.join(tmp, 'excel_rt'));
+    importExcelIntoProject(proj, exp2.excelPath);
+    expect(proj.lanes[0].id).toBe(laneAId);
+    expect(proj.quantification.perTarget[tKey].laneOverrides[laneAId]?.widthPx).toBe(8);
+  });
+
+  it('reconciles obsolete outputs on rename, protects unrelated/edited files, and rolls back interrupted saves atomically (P0 #3)', async () => {
+    const tmp = makeTmpDir();
+    const zipBytes = await buildSyntheticLicorZip();
+    const zipPath = path.join(tmp, 'scan.zip');
+    fs.writeFileSync(zipPath, zipBytes);
+
+    const outDir = path.join(tmp, 'atomic_ws');
+    fs.mkdirSync(outDir, { recursive: true });
+    const unrelatedPath = path.join(outDir, 'lab_notes.txt');
+    fs.writeFileSync(unrelatedPath, 'do not touch', 'utf8');
+
+    const proj = createEmptyProject();
+    await importBlotsIntoProject(proj, [zipPath]);
+    proj.metadata.notebookId = 'NB-A';
+    configureLanesAndAnnotations(proj, { lanes: [{ label: 'A' }, { label: 'B' }] });
+    upsertStripInProject(proj, {
+      blotRef: 0,
+      channel: '800',
+      name: 'Target',
+      crop: { x: 20, y: 18, width: 120, height: 30 },
+    });
+
+    // Generation A
+    const expA = await exportWorkspaceHeadless(proj, outDir);
+    expect(fs.existsSync(expA.svgPath)).toBe(true);
+    expect(fs.existsSync(expA.pdfPath)).toBe(true);
+    const genABundleBytes = Buffer.from(fs.readFileSync(expA.bundlePath));
+    const genASvgBytes = Buffer.from(fs.readFileSync(expA.svgPath));
+
+    // Inject failure after writing first TIFF and before project.bwz.zip -> must roll back Generation A intact
+    proj.metadata.notebookId = 'NB-B';
+    await expect(
+      exportWorkspaceHeadless(proj, outDir, {
+        onBeforeInstallFile: (relPath) => {
+          if (relPath === 'project.bwz.zip') {
+            throw new Error('simulated power loss');
+          }
+        },
+      })
+    ).rejects.toThrow(/simulated power loss/i);
+
+    expect(fs.existsSync(expA.svgPath)).toBe(true);
+    expect(Buffer.from(fs.readFileSync(expA.svgPath)).equals(genASvgBytes)).toBe(true);
+    expect(Buffer.from(fs.readFileSync(expA.bundlePath)).equals(genABundleBytes)).toBe(true);
+    expect(fs.existsSync(path.join(outDir, 'exports', 'NB-B_linked.svg'))).toBe(false);
+    expect(fs.readFileSync(unrelatedPath, 'utf8')).toBe('do not touch');
+
+    // Manually edit NB-A.pdf -> reconciliation must NOT delete user-edited file, but MUST remove unmodified NB-A_linked.svg
+    fs.appendFileSync(expA.pdfPath, '\n% manual note');
+    const expB = await exportWorkspaceHeadless(proj, outDir);
+    expect(fs.existsSync(expB.svgPath)).toBe(true);
+    expect(fs.existsSync(expA.svgPath)).toBe(false); // stale SVG reconciled!
+    expect(fs.existsSync(expA.pdfPath)).toBe(true); // user-edited PDF preserved!
+    expect(expB.skippedManualFiles).toContain('exports/NB-A.pdf');
+    expect(fs.readFileSync(unrelatedPath, 'utf8')).toBe('do not touch');
   });
 });

@@ -8,6 +8,7 @@ import type {
   ReferenceColor,
 } from '../types/project';
 import { computeResampledStripDimensions } from './figureLayout';
+import { sampleRotatedRawBuffer } from './rawSampler';
 
 export interface HistogramData {
   bins: number[];
@@ -392,31 +393,104 @@ export function renderChannelToCanvas(
   return canvas;
 }
 
-function rotateCanvas(
-  base: HTMLCanvasElement,
-  rotationDeg: number,
-  flipH: boolean,
-  flipV: boolean,
-  bgColor: string
-): HTMLCanvasElement {
-  if (Math.abs(rotationDeg) < 1e-4 && !flipH && !flipV) {
-    return base;
-  }
-  const dims = getRotatedDimensions(base.width, base.height, rotationDeg);
-  const canvas = document.createElement('canvas');
-  canvas.width = dims.width;
-  canvas.height = dims.height;
-  const ctx = canvas.getContext('2d')!;
-  ctx.fillStyle = bgColor;
-  ctx.fillRect(0, 0, dims.width, dims.height);
+/**
+ * Pure pixel renderer shared identically between browser GUI and headless CLI/MCP:
+ * resamples linear raw float data into the rotated/flipped frame BEFORE applying display levels,
+ * ensuring clipped highlights and edges match bit-for-bit across all renderers.
+ */
+export function renderChannelRotatedRgba(
+  channel: RawChannelBuffer,
+  levels: LevelsSettings,
+  rotationDeg = 0,
+  flipH = false,
+  flipV = false,
+  options?: { showSaturation?: boolean }
+): { width: number; height: number; data: Uint8ClampedArray } {
+  const plane = sampleRotatedRawBuffer(channel, rotationDeg, flipH, flipV);
+  const { width, height, data } = plane;
+  const out = new Uint8ClampedArray(width * height * 4);
+  const lo = levels.min;
+  const invRange = 1 / Math.max(1e-6, levels.max - lo);
+  const gamma = Math.max(0.1, Math.min(5, levels.gamma || 1));
+  const invGamma = 1 / gamma;
+  const showSat = Boolean(options?.showSaturation);
+  const bgVal = levels.invert ? 255 : 0;
 
-  ctx.save();
-  ctx.translate(dims.width / 2, dims.height / 2);
-  ctx.rotate((rotationDeg * Math.PI) / 180);
-  ctx.scale(flipH ? -1 : 1, flipV ? -1 : 1);
-  ctx.drawImage(base, -base.width / 2, -base.height / 2);
-  ctx.restore();
-  return canvas;
+  for (let i = 0; i < data.length; i++) {
+    const v = data[i];
+    const p = i * 4;
+    if (!Number.isFinite(v)) {
+      out[p] = bgVal;
+      out[p + 1] = bgVal;
+      out[p + 2] = bgVal;
+      out[p + 3] = 255;
+      continue;
+    }
+    if (showSat && v >= levels.max) {
+      out[p] = 255;
+      out[p + 1] = 255;
+      out[p + 2] = 0;
+      out[p + 3] = 255;
+      continue;
+    }
+    let t = (v - lo) * invRange;
+    if (t <= 0) t = 0;
+    else if (t >= 1) t = 1;
+    if (gamma !== 1) t = Math.pow(t, invGamma);
+
+    const [r, g, b] = colormapRgb(t, levels.colormap, levels.invert);
+    out[p] = r;
+    out[p + 1] = g;
+    out[p + 2] = b;
+    out[p + 3] = 255;
+  }
+
+  return { width, height, data: out };
+}
+
+/**
+ * Pure dual-channel pixel renderer shared identically between browser GUI and headless CLI/MCP:
+ * resamples both raw linear channels before applying display levels and mixing.
+ */
+export function renderDualChannelRotatedRgba(
+  ch700: RawChannelBuffer,
+  levels700: LevelsSettings,
+  show700: boolean,
+  ch800: RawChannelBuffer,
+  levels800: LevelsSettings,
+  show800: boolean,
+  scheme: DualColorScheme,
+  invertBg: boolean,
+  rotationDeg = 0,
+  flipH = false,
+  flipV = false,
+  options?: { showSaturation?: boolean }
+): { width: number; height: number; data: Uint8ClampedArray } {
+  const p700 = sampleRotatedRawBuffer(ch700, rotationDeg, flipH, flipV);
+  const p800 = sampleRotatedRawBuffer(ch800, rotationDeg, flipH, flipV);
+  const out = mixDualChannelRgba(
+    p700.data,
+    levels700,
+    show700,
+    p800.data,
+    levels800,
+    show800,
+    scheme,
+    invertBg,
+    Boolean(options?.showSaturation)
+  );
+  const bgVal = invertBg ? 255 : 0;
+  const len = Math.min(p700.data.length, p800.data.length);
+  for (let i = 0; i < len; i++) {
+    if (!Number.isFinite(p700.data[i]) && !Number.isFinite(p800.data[i])) {
+      const o = i * 4;
+      out[o] = bgVal;
+      out[o + 1] = bgVal;
+      out[o + 2] = bgVal;
+      out[o + 3] = 255;
+    }
+  }
+  return { width: p700.width, height: p700.height, data: out };
 }
 
 export function renderRotatedBlotCanvas(
@@ -432,9 +506,20 @@ export function renderRotatedBlotCanvas(
   const cached = cacheGet(key);
   if (cached) return cached;
 
-  const base = renderChannelToCanvas(channel, levels, { showSaturation: showSat });
-  const canvas = rotateCanvas(base, rotationDeg, flipH, flipV, levels.invert ? '#ffffff' : '#000000');
-  if (canvas !== base) cacheSet(key, canvas);
+  const isIdentity = Math.abs(rotationDeg) < 1e-4 && !flipH && !flipV;
+  if (isIdentity) {
+    return renderChannelToCanvas(channel, levels, { showSaturation: showSat });
+  }
+
+  const rgba = renderChannelRotatedRgba(channel, levels, rotationDeg, flipH, flipV, {
+    showSaturation: showSat,
+  });
+  const canvas = document.createElement('canvas');
+  canvas.width = rgba.width;
+  canvas.height = rgba.height;
+  const ctx = canvas.getContext('2d')!;
+  ctx.putImageData(new ImageData(new Uint8ClampedArray(rgba.data), rgba.width, rgba.height), 0, 0);
+  cacheSet(key, canvas);
   return canvas;
 }
 
@@ -458,32 +543,25 @@ export function renderStripFullBlotCanvas(
       const cached = cacheGet(key);
       if (cached) return cached;
 
-      const base = document.createElement('canvas');
-      base.width = ch700.width;
-      base.height = ch700.height;
-      const ctx = base.getContext('2d')!;
-      ctx.putImageData(
-        renderDualChannelToImageData(
-          ch700,
-          dc.levels700,
-          dc.show700,
-          ch800,
-          dc.levels800,
-          dc.show800,
-          strip.dualColorScheme,
-          strip.dualInvertBg,
-          { showSaturation: showSat }
-        ),
-        0,
-        0
-      );
-      const canvas = rotateCanvas(
-        base,
+      const rgba = renderDualChannelRotatedRgba(
+        ch700,
+        dc.levels700,
+        dc.show700,
+        ch800,
+        dc.levels800,
+        dc.show800,
+        strip.dualColorScheme,
+        strip.dualInvertBg,
         strip.rotationDeg,
         strip.flipH,
         strip.flipV,
-        strip.dualInvertBg ? '#ffffff' : '#000000'
+        { showSaturation: showSat }
       );
+      const canvas = document.createElement('canvas');
+      canvas.width = rgba.width;
+      canvas.height = rgba.height;
+      const ctx = canvas.getContext('2d')!;
+      ctx.putImageData(new ImageData(new Uint8ClampedArray(rgba.data), rgba.width, rgba.height), 0, 0);
       cacheSet(key, canvas);
       return canvas;
     }

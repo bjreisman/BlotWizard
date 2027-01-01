@@ -276,6 +276,7 @@ export const FigureComposer: React.FC = () => {
     : Math.max(sizeRange.maxWidthPt, layout.widthPt);
 
   const alignedCount = layout.placedStrips.filter((ps) => ps.laneAlignment?.aligned).length;
+  const changedCropStrips = layout.placedStrips.filter((ps) => ps.cropWindowChanged);
   const maxResidualPt = layout.placedStrips.reduce(
     (m, ps) => Math.max(m, ps.laneAlignment?.maxResidualPt ?? 0),
     0
@@ -367,9 +368,19 @@ export const FigureComposer: React.FC = () => {
                       </div>
                       <div className="flex items-center justify-between gap-2 text-[10px]">
                         {al?.aligned ? (
-                          <span className="px-1.5 py-0.5 rounded bg-[var(--success-bg)] text-[var(--success-fg)] border border-[var(--success-border)] font-medium">
-                            {al.isReference ? 'Lane Ref' : `Aligned (${al.maxResidualPt.toFixed(1)} pt)`}
-                          </span>
+                          ps?.cropWindowChanged ? (
+                            <span
+                              className="px-1.5 py-0.5 rounded bg-[var(--warn-bg)] text-[var(--warn-fg)] border border-[var(--warn-fg)]/40 font-medium flex items-center gap-1"
+                              title={`Requested x=${Math.round(s.crop.x)}, y=${Math.round(s.crop.y)}, ${Math.round(s.crop.width)}×${Math.round(s.crop.height)} → Visible x=${Math.round(ps.visibleCropPx.x)}, y=${Math.round(ps.visibleCropPx.y)}, ${Math.round(ps.visibleCropPx.width)}×${Math.round(ps.visibleCropPx.height)}`}
+                            >
+                              <AlertTriangle className="w-2.5 h-2.5" />
+                              Crop changed
+                            </span>
+                          ) : (
+                            <span className="px-1.5 py-0.5 rounded bg-[var(--success-bg)] text-[var(--success-fg)] border border-[var(--success-border)] font-medium">
+                              {al.isReference ? 'Lane Ref' : `Aligned (${al.maxResidualPt.toFixed(1)} pt)`}
+                            </span>
+                          )
                         ) : (
                           <button
                             onClick={() => jumpToMarkLanes(s.id)}
@@ -420,37 +431,73 @@ export const FigureComposer: React.FC = () => {
                       <>
                         <div
                           className={`text-[10px] px-2 py-1 rounded border ${
-                            alignedCount > 0
-                              ? 'bg-[var(--success-bg)] text-[var(--success-fg)] border-[var(--success-border)]'
-                              : 'bg-[var(--bg-surface)] text-[var(--fg-muted)] border-[var(--border)]'
+                            changedCropStrips.length > 0
+                              ? 'bg-[var(--warn-bg)] text-[var(--warn-fg)] border-[var(--warn-fg)]/40'
+                              : alignedCount > 0
+                                ? 'bg-[var(--success-bg)] text-[var(--success-fg)] border-[var(--success-border)]'
+                                : 'bg-[var(--bg-surface)] text-[var(--fg-muted)] border-[var(--border)]'
                           }`}
                         >
-                          {alignedCount > 0
-                            ? `Aligned ${alignedCount}/${layout.placedStrips.length} strip${layout.placedStrips.length === 1 ? '' : 's'} across ${distinctAlignedBlots} gel${distinctAlignedBlots === 1 ? '' : 's'} · max Δ ${maxResidualPt.toFixed(1)} pt`
-                            : 'No strips have marked lanes yet — using even spacing'}
+                          {changedCropStrips.length > 0
+                            ? `${changedCropStrips.length} strip${changedCropStrips.length === 1 ? '' : 's'} changed visible crop — review before export`
+                            : alignedCount > 0
+                              ? `Aligned ${alignedCount}/${layout.placedStrips.length} strip${layout.placedStrips.length === 1 ? '' : 's'} across ${distinctAlignedBlots} gel${distinctAlignedBlots === 1 ? '' : 's'} · max Δ ${maxResidualPt.toFixed(1)} pt`
+                              : 'No strips have marked lanes yet — using even spacing'}
                         </div>
                         <div className="space-y-1">
                           {layout.placedStrips.map((ps) => {
                             const al = ps.laneAlignment;
                             return (
-                              <div key={ps.strip.id} className="flex items-center justify-between gap-1 text-[10px]">
-                                <span className="truncate text-[var(--fg-secondary)]">{ps.strip.name}</span>
-                                {al?.aligned ? (
-                                  <span className="px-1.5 py-0.5 rounded bg-[var(--success-bg)] text-[var(--success-fg)] shrink-0 font-medium">
-                                    {al.isReference ? 'Ref' : 'Aligned'}
-                                  </span>
-                                ) : (
-                                  <button
-                                    onClick={() => jumpToMarkLanes(ps.strip.id)}
-                                    className="px-1.5 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent-text)] hover:opacity-85 shrink-0 font-medium"
-                                  >
-                                    Mark Lanes
-                                  </button>
+                              <div key={ps.strip.id} className="space-y-0.5 text-[10px]">
+                                <div className="flex items-center justify-between gap-1">
+                                  <span className="truncate text-[var(--fg-secondary)]">{ps.strip.name}</span>
+                                  {al?.aligned ? (
+                                    ps.cropWindowChanged ? (
+                                      <span className="px-1.5 py-0.5 rounded bg-[var(--warn-bg)] text-[var(--warn-fg)] shrink-0 font-medium">
+                                        Crop changed
+                                      </span>
+                                    ) : (
+                                      <span className="px-1.5 py-0.5 rounded bg-[var(--success-bg)] text-[var(--success-fg)] shrink-0 font-medium">
+                                        {al.isReference ? 'Ref' : 'Aligned'}
+                                      </span>
+                                    )
+                                  ) : (
+                                    <button
+                                      onClick={() => jumpToMarkLanes(ps.strip.id)}
+                                      className="px-1.5 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent-text)] hover:opacity-85 shrink-0 font-medium"
+                                    >
+                                      Mark Lanes
+                                    </button>
+                                  )}
+                                </div>
+                                {ps.cropWindowChanged && (
+                                  <div className="text-[9.5px] font-mono text-[var(--warn-fg)] pl-1">
+                                    Req [{Math.round(ps.strip.crop.x)},{Math.round(ps.strip.crop.x + ps.strip.crop.width)}) → Vis [{Math.round(ps.visibleCropPx.x)},{Math.round(ps.visibleCropPx.x + ps.visibleCropPx.width)})
+                                    {ps.hasIncompleteImageCoverage ? ' · past edge' : ''}
+                                  </div>
                                 )}
                               </div>
                             );
                           })}
                         </div>
+                        {changedCropStrips.length > 0 && (
+                          <div className="flex gap-1.5 pt-1">
+                            <button
+                              type="button"
+                              onClick={() => setShowClipOverflow(true)}
+                              className="flex-1 py-1 rounded bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-[10px] text-[var(--fg)]"
+                            >
+                              Preview Overflow
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => updateFigureSettings({ alignStripsToLanes: false })}
+                              className="flex-1 py-1 rounded bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-[10px] text-[var(--fg-secondary)]"
+                            >
+                              Disable Alignment
+                            </button>
+                          </div>
+                        )}
                       </>
                     )}
                   </div>

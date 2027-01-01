@@ -4,6 +4,10 @@ import fs from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import path from 'node:path';
 import type { Plugin } from 'vite';
+import {
+  WORKSPACE_TX_MARKER_FILE,
+  commitWorkspaceFilesAtomic,
+} from './src/lib/atomicWorkspaceWriter';
 
 export const LOCAL_TOKEN_HEADER = 'x-bwz-local-token';
 export const LOCAL_TOKEN_META_NAME = 'bwz-local-token';
@@ -392,6 +396,81 @@ export function createLocalWorkspaceMiddleware(options: LocalWorkspaceMiddleware
         return;
       }
 
+      if (req.method === 'POST' && url === '/api/local/check-dir') {
+        const body = await readJsonBody<{ baseDir?: string }>(req);
+        if (!body.baseDir || !path.isAbsolute(body.baseDir)) {
+          sendJson(res, 400, { error: 'Invalid baseDir: absolute path required' });
+          return;
+        }
+        const canonicalBase = canonicalizePath(body.baseDir);
+        if (!isAllowedInSet(canonicalBase, approvedWriteDirs)) {
+          sendJson(res, 403, {
+            error: 'Forbidden: output folder has not been selected by the user in this session',
+          });
+          return;
+        }
+        if (!fs.existsSync(canonicalBase) || !fs.statSync(canonicalBase).isDirectory()) {
+          sendJson(res, 200, { hasExistingOutputs: false, existingFiles: [] });
+          return;
+        }
+
+        const existingFiles: string[] = [];
+        for (const name of [
+          'project.bwz.zip',
+          'project.bwz.json',
+          'audit_trail.json',
+          'metadata_and_audit.xlsx',
+        ]) {
+          const p = path.join(canonicalBase, name);
+          if (fs.existsSync(p)) existingFiles.push(name);
+        }
+        for (const sub of ['strips', 'exports']) {
+          const subPath = path.join(canonicalBase, sub);
+          if (fs.existsSync(subPath) && fs.statSync(subPath).isDirectory()) {
+            const entries = fs.readdirSync(subPath);
+            if (entries.length > 0) existingFiles.push(`${sub}/`);
+          }
+        }
+
+        let existingTitle: string | undefined;
+        let existingNotebookId: string | undefined;
+        const pjPath = path.join(canonicalBase, 'project.bwz.json');
+        if (fs.existsSync(pjPath)) {
+          try {
+            const st = fs.lstatSync(pjPath);
+            if (st.isFile() && !st.isSymbolicLink()) {
+              const parsed = JSON.parse(fs.readFileSync(pjPath, 'utf8')) as {
+                metadata?: { title?: string; notebookId?: string };
+              };
+              if (typeof parsed.metadata?.title === 'string' && parsed.metadata.title.trim()) {
+                existingTitle = parsed.metadata.title.trim();
+              }
+              if (
+                typeof parsed.metadata?.notebookId === 'string' &&
+                parsed.metadata.notebookId.trim()
+              ) {
+                existingNotebookId = parsed.metadata.notebookId.trim();
+              }
+            }
+          } catch {
+            // ignore unreadable or malformed existing JSON
+          }
+        }
+
+        const dirEntries = fs.readdirSync(canonicalBase);
+        const interruptedSaveDetected =
+          dirEntries.includes(WORKSPACE_TX_MARKER_FILE) ||
+          dirEntries.some((name) => name.startsWith('.bwz_backup_'));
+        sendJson(res, 200, {
+          hasExistingOutputs: existingFiles.length > 0,
+          existingFiles,
+          interruptedSaveDetected,
+          ...(existingTitle ? { existingTitle } : {}),
+          ...(existingNotebookId ? { existingNotebookId } : {}),
+        });
+        return;
+      }
+
       if (req.method === 'POST' && url === '/api/local/write-files') {
         const body = await readJsonBody<{
           baseDir?: string;
@@ -412,8 +491,7 @@ export function createLocalWorkspaceMiddleware(options: LocalWorkspaceMiddleware
           return;
         }
 
-        // Validate all relative paths up front before writing any files
-        const validatedEntries: { relPath: string; base64: string; target: string }[] = [];
+        const entries: { relPath: string; bytes: Uint8Array }[] = [];
         for (const f of files) {
           if (!f || typeof f.relPath !== 'string' || typeof f.base64 !== 'string') continue;
           const cleanRel = validateRelativeFilePath(f.relPath);
@@ -426,35 +504,21 @@ export function createLocalWorkspaceMiddleware(options: LocalWorkspaceMiddleware
             sendJson(res, 400, { error: `Path traversal rejected: ${f.relPath}` });
             return;
           }
-          validatedEntries.push({ relPath: cleanRel, base64: f.base64, target });
+          entries.push({ relPath: cleanRel, bytes: Buffer.from(f.base64, 'base64') });
         }
 
-        fs.mkdirSync(canonicalBase, { recursive: true });
-        const realBase = fs.realpathSync(canonicalBase);
-        if (!isAllowedInSet(realBase, approvedWriteDirs)) {
-          sendJson(res, 403, { error: 'Forbidden: resolved output folder is outside approved directories' });
-          return;
+        try {
+          const result = commitWorkspaceFilesAtomic(canonicalBase, entries);
+          sendJson(res, 200, result);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          const status = msg.startsWith('Forbidden:')
+            ? 403
+            : msg.startsWith('Path traversal')
+              ? 400
+              : 500;
+          sendJson(res, status, { error: msg });
         }
-
-        const written: string[] = [];
-        for (const entry of validatedEntries) {
-          const parentDir = path.dirname(entry.target);
-          fs.mkdirSync(parentDir, { recursive: true });
-          const realParent = fs.realpathSync(parentDir);
-          if (!isSameOrInsideDir(realParent, realBase)) {
-            sendJson(res, 403, { error: `Forbidden: symlink escape rejected for ${entry.relPath}` });
-            return;
-          }
-          const safeTarget = path.join(realParent, path.basename(entry.target));
-          if (fs.existsSync(safeTarget) && fs.lstatSync(safeTarget).isSymbolicLink()) {
-            sendJson(res, 403, { error: `Forbidden: refusing to overwrite symlink ${entry.relPath}` });
-            return;
-          }
-          fs.writeFileSync(safeTarget, Buffer.from(entry.base64, 'base64'));
-          written.push(safeTarget);
-        }
-
-        sendJson(res, 200, { baseDir: realBase, written });
         return;
       }
 

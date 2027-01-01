@@ -37,6 +37,7 @@ import {
 import { parseLicorZipBytes } from '../licorParser';
 import { exportLayeredVectorPdf } from '../pdfExporter';
 import { exportProjectBundle, importProjectBundle } from '../projectBundle';
+import { sha256Hex } from '../sha256';
 import { computeProjectQuantification } from '../quantification';
 import { exportLinkedSvg } from '../svgLinkedExporter';
 import { encodeTiffFromRgba } from '../tiffEncoder';
@@ -465,6 +466,9 @@ describe('Nested lane annotations', () => {
     expect(auditWb.SheetNames).toContain('Lane_Table');
 
     // .bwz.zip bundle round-trip
+    for (const ch of Object.values(project.blots[0].channels)) {
+      ch.sha256 = await sha256Hex(ch.rawBytes);
+    }
     const zipBytes = await exportProjectBundle(project);
     const restored = await importProjectBundle(zipBytes);
     expect(restored.annotationRows).toHaveLength(3);

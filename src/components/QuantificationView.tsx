@@ -436,8 +436,10 @@ export const QuantificationView: React.FC = () => {
     : [];
 
   const nonSpacerLanes = lanes.filter((l) => !l.isSpacer);
+  const nonSpacerIds = new Set(nonSpacerLanes.map((l) => l.id));
   const toggleRefLane = (laneId: string) => {
-    const cur = quantResult.config.referenceLaneIds;
+    // Prune stale/removed IDs whenever the user reconfirms reference lane selection
+    const cur = quantResult.config.referenceLaneIds.filter((id) => nonSpacerIds.has(id));
     const exists = cur.includes(laneId);
     const next = exists ? cur.filter((id) => id !== laneId) : [...cur, laneId];
     if (next.length === 0) return; // keep at least 1 reference lane
@@ -755,9 +757,31 @@ export const QuantificationView: React.FC = () => {
                   ))}
                 </select>
                 {quantResult.loadingControlMissing && quantResult.loadingControlWarning && (
-                  <div className="flex items-start gap-1.5 rounded border border-[var(--warn-fg)]/40 bg-[var(--warn-bg)] px-2 py-1.5 text-[10px] leading-snug text-[var(--warn-fg)]">
-                    <AlertTriangle className="w-3 h-3 shrink-0 mt-0.5" />
-                    <span>{quantResult.loadingControlWarning}</span>
+                  <div className="space-y-1.5 rounded border border-[var(--warn-fg)]/40 bg-[var(--warn-bg)] px-2 py-1.5 text-[10px] leading-snug text-[var(--warn-fg)]">
+                    <div className="flex items-start gap-1.5">
+                      <AlertTriangle className="w-3 h-3 shrink-0 mt-0.5" />
+                      <span>{quantResult.loadingControlWarning}</span>
+                    </div>
+                    {quantResult.suggestedLoadingControlTargetKey && (() => {
+                      const sug = quantResult.targets.find(
+                        (t) => t.target.key === quantResult.suggestedLoadingControlTargetKey
+                      );
+                      if (!sug) return null;
+                      return (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateQuantificationSettings(
+                              { loadingControlTargetKey: sug.target.key },
+                              true
+                            )
+                          }
+                          className="px-2 py-0.5 rounded bg-[var(--bg-card)] border border-[var(--warn-fg)]/40 text-[var(--warn-fg)] font-semibold hover:opacity-85"
+                        >
+                          Use {sug.target.label}
+                        </button>
+                      );
+                    })()}
                   </div>
                 )}
               </label>
@@ -1399,10 +1423,19 @@ export const QuantificationView: React.FC = () => {
               )}
             </div>
 
-            {(quantResult.referenceWarning || activeTargetResult?.foldChangeWarning) && (
+            {(quantResult.referenceWarning ||
+              activeTargetResult?.roiWarning ||
+              activeTargetResult?.foldChangeWarning) && (
               <div className="shrink-0 mx-3 mt-2 flex items-start gap-1.5 rounded border border-[var(--warn-fg)]/40 bg-[var(--warn-bg)] px-2.5 py-1.5 text-[11px] text-[var(--warn-fg)]">
                 <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                <span>{quantResult.referenceWarning || activeTargetResult?.foldChangeWarning}</span>
+                <span>
+                  {[
+                    activeTargetResult?.roiWarning,
+                    quantResult.referenceWarning || activeTargetResult?.foldChangeWarning,
+                  ]
+                    .filter(Boolean)
+                    .join(' ')}
+                </span>
               </div>
             )}
 
