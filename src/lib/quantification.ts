@@ -19,6 +19,7 @@ import { resolveStripLaneMarks } from './laneDetection';
 import { composeLaneDisplayLabel, composeLaneGroupLabel } from './laneAnnotations';
 import {
   type SampledRawPlane,
+  countSaturatedPixelsInRect,
   getInvertCeiling,
   getOrientedSignalValue,
   sampleRotatedRawBuffer,
@@ -84,6 +85,7 @@ export interface TargetQuantResult {
   rows: LaneQuantRow[];
   groupSummaries: GroupQuantSummary[];
   totalSaturatedPx: number;
+  foldChangeWarning?: string | null;
 }
 
 export interface QuantificationResult {
@@ -91,6 +93,9 @@ export interface QuantificationResult {
   targets: TargetQuantResult[];
   loadingControlTarget: QuantTargetInfo | null;
   referenceBaselineLabel: string;
+  loadingControlMissing?: boolean;
+  loadingControlWarning?: string | null;
+  referenceWarning?: string | null;
 }
 
 const HOUSEKEEPING_REGEX = /\b(tubulin|actin|gapdh|vinculin|hsp90|hsp70|histone\s*h3|h3|lamin|coxiv|cox\s*iv|tbp|pcna|cyclophilin|calnexin|atp5a)\b/i;
@@ -235,6 +240,23 @@ export function getLaneBandRect(
 }
 
 /**
+ * Canonical half-open integer pixel bounds `[x0, x1) x [y0, y1)` for a potentially fractional ROI.
+ * Shared across band measurement, background borders, and lane-profile flanks so band pixels are
+ * never double-counted as background.
+ */
+export function resolveRoiPixelBounds(
+  rect: CropRect,
+  imgW: number,
+  imgH: number
+): { x0: number; y0: number; x1: number; y1: number } {
+  const x0 = Math.max(0, Math.min(imgW, Math.round(rect.x)));
+  const y0 = Math.max(0, Math.min(imgH, Math.round(rect.y)));
+  const x1 = Math.max(x0, Math.min(imgW, Math.round(rect.x + rect.width)));
+  const y1 = Math.max(y0, Math.min(imgH, Math.round(rect.y + rect.height)));
+  return { x0, y0, x1, y1 };
+}
+
+/**
  * Compute the exact surrounding border rectangles used for local median / average background sampling.
  * Shared by both numerical integration and the UI overlay canvas.
  */
@@ -246,10 +268,7 @@ export function getBackgroundBorderRects(
   imgH: number
 ): CropRect[] {
   const bw = Math.max(1, Math.round(borderWidthPx));
-  const bx = bandRect.x;
-  const by = bandRect.y;
-  const br = bandRect.x + bandRect.width;
-  const bb = bandRect.y + bandRect.height;
+  const { x0: bx, y0: by, x1: br, y1: bb } = resolveRoiPixelBounds(bandRect, imgW, imgH);
 
   const rects: CropRect[] = [];
   const pushClamped = (x0: number, y0: number, x1: number, y1: number) => {
@@ -317,10 +336,7 @@ function collectRectValues(
   const maxVal = getInvertCeiling(plane);
   const values: number[] = [];
   for (const r of rects) {
-    const x0 = Math.max(0, Math.floor(r.x));
-    const y0 = Math.max(0, Math.floor(r.y));
-    const x1 = Math.min(plane.width, Math.ceil(r.x + r.width));
-    const y1 = Math.min(plane.height, Math.ceil(r.y + r.height));
+    const { x0, y0, x1, y1 } = resolveRoiPixelBounds(r, plane.width, plane.height);
     for (let y = y0; y < y1; y++) {
       const rowOff = y * plane.width;
       for (let x = x0; x < x1; x++) {
@@ -346,15 +362,11 @@ export function measureBandRoi(
   invertSignal?: boolean
 ): RawBandMeasurement {
   const maxVal = getInvertCeiling(plane);
-  const x0 = Math.max(0, Math.floor(bandRect.x));
-  const y0 = Math.max(0, Math.floor(bandRect.y));
-  const x1 = Math.min(plane.width, Math.ceil(bandRect.x + bandRect.width));
-  const y1 = Math.min(plane.height, Math.ceil(bandRect.y + bandRect.height));
+  const { x0, y0, x1, y1 } = resolveRoiPixelBounds(bandRect, plane.width, plane.height);
 
   let areaPx = 0;
   let rawTotal = 0;
   let rawMax = -Infinity;
-  let saturatedPixelCount = 0;
   const rowValidCounts: number[] = [];
 
   for (let y = y0; y < y1; y++) {
@@ -363,11 +375,6 @@ export function measureBandRoi(
     for (let x = x0; x < x1; x++) {
       const raw = plane.data[rowOff + x];
       if (!Number.isFinite(raw)) continue;
-      if (!invertSignal && !plane.isBrightBg && raw >= plane.saturationCeiling) {
-        saturatedPixelCount++;
-      } else if ((invertSignal ?? plane.isBrightBg) && raw <= 0) {
-        saturatedPixelCount++;
-      }
       const s = getOrientedSignalValue(raw, plane.isBrightBg, invertSignal, maxVal);
       if (!Number.isFinite(s)) continue;
       rawTotal += s;
@@ -377,6 +384,8 @@ export function measureBandRoi(
     }
     rowValidCounts.push(rCount);
   }
+
+  const saturatedPixelCount = countSaturatedPixelsInRect(plane, x0, y0, x1, y1, invertSignal);
 
   if (areaPx === 0) {
     return {
@@ -420,22 +429,22 @@ export function measureBandRoi(
     }
   } else if (method === 'lane_profile') {
     // Middle 75% of lane width across the crop height; linear baseline between upper/lower flank p15 valleys
-    const midW = Math.max(1, bandRect.width * 0.75);
-    const lx0 = bandRect.x + (bandRect.width - midW) / 2;
-    const lx1 = lx0 + midW;
+    const bandW = x1 - x0;
+    const midW = Math.max(1, Math.round(bandW * 0.75));
+    const lx0 = x0 + Math.floor((bandW - midW) / 2);
+    const cropBounds = resolveRoiPixelBounds(crop, plane.width, plane.height);
     const upperRect: CropRect = {
       x: lx0,
-      y: crop.y,
+      y: cropBounds.y0,
       width: midW,
-      height: Math.max(0, bandRect.y - crop.y),
+      height: Math.max(0, y0 - cropBounds.y0),
     };
     const lowerRect: CropRect = {
       x: lx0,
-      y: bandRect.y + bandRect.height,
+      y: y1,
       width: midW,
-      height: Math.max(0, crop.y + crop.height - (bandRect.y + bandRect.height)),
+      height: Math.max(0, cropBounds.y1 - y1),
     };
-    void lx1;
 
     const upperVals = upperRect.height >= 2 ? collectRectValues(plane, [upperRect], invertSignal) : [];
     const lowerVals = lowerRect.height >= 2 ? collectRectValues(plane, [lowerRect], invertSignal) : [];
@@ -856,33 +865,59 @@ export function computeProjectQuantification(project: ProjectData): Quantificati
   const stripMap = new Map(project.strips.map((s) => [s.id, s]));
   const blotMap = new Map(project.blots.map((b) => [b.id, b]));
 
-  const resolvedCtrlKey =
-    baseConfig.normalizationMode === 'loading_control'
-      ? baseConfig.loadingControlTargetKey && targetInfos.some((t) => t.key === baseConfig.loadingControlTargetKey)
-        ? baseConfig.loadingControlTargetKey
-        : suggestLoadingControlTargetKey(targetInfos)
-      : null;
+  const explicitCtrlKey = baseConfig.loadingControlTargetKey;
+  let resolvedCtrlKey: string | null = null;
+  let loadingControlMissing = false;
+  let loadingControlWarning: string | null = null;
+  if (baseConfig.normalizationMode === 'loading_control') {
+    if (explicitCtrlKey !== null && explicitCtrlKey !== undefined) {
+      if (targetInfos.some((t) => t.key === explicitCtrlKey)) {
+        resolvedCtrlKey = explicitCtrlKey;
+      } else {
+        // Never silently switch an explicitly configured loading control to another target
+        resolvedCtrlKey = explicitCtrlKey;
+        loadingControlMissing = true;
+        loadingControlWarning =
+          'Configured loading control is no longer available. Select a new loading control.';
+      }
+    } else {
+      resolvedCtrlKey = suggestLoadingControlTargetKey(targetInfos);
+    }
+  }
 
-  const ctrlInfo = resolvedCtrlKey ? targetInfos.find((t) => t.key === resolvedCtrlKey) ?? null : null;
+  const ctrlInfo =
+    resolvedCtrlKey && !loadingControlMissing
+      ? targetInfos.find((t) => t.key === resolvedCtrlKey) ?? null
+      : null;
 
   const nonSpacerLanes = project.lanes.filter((l) => !l.isSpacer);
   const activeRefLaneIds =
     baseConfig.referenceLaneIds.filter((id) => nonSpacerLanes.some((l) => l.id === id));
-  const effectiveRefLaneIds =
-    activeRefLaneIds.length > 0
-      ? activeRefLaneIds
-      : nonSpacerLanes.length > 0
-        ? [nonSpacerLanes[0].id]
-        : [];
+  let effectiveRefLaneIds: string[] = [];
+  let referenceWarning: string | null = null;
+  if (baseConfig.referenceLaneIds.length > 0) {
+    if (activeRefLaneIds.length > 0) {
+      effectiveRefLaneIds = activeRefLaneIds;
+    } else {
+      effectiveRefLaneIds = [];
+      if (baseConfig.referenceMode === 'control_lane') {
+        referenceWarning =
+          'Selected reference lane(s) are no longer available. Select a reference lane.';
+      }
+    }
+  } else {
+    effectiveRefLaneIds = nonSpacerLanes.length > 0 ? [nonSpacerLanes[0].id] : [];
+  }
+
+  const refNames = effectiveRefLaneIds
+    .map((id) => project.lanes.find((l) => l.id === id)?.label || '?')
+    .join(', ');
 
   let referenceBaselineLabel = 'All lanes mean';
   if (baseConfig.referenceMode === 'max_lane') {
     referenceBaselineLabel = 'Max lane = 1.0';
   } else if (baseConfig.referenceMode === 'control_lane') {
-    const names = effectiveRefLaneIds
-      .map((id) => project.lanes.find((l) => l.id === id)?.label || '?')
-      .join(', ');
-    referenceBaselineLabel = names ? `Ref: ${names} = 1.0` : 'Ref lane = 1.0';
+    referenceBaselineLabel = refNames ? `Ref: ${refNames} = 1.0` : 'Ref: none (select reference lane)';
   }
 
   // First pass: raw measurements for every target
@@ -930,13 +965,17 @@ export function computeProjectQuantification(project: ProjectData): Quantificati
     if (baseConfig.referenceMode === 'max_lane' && posCtrlAll.length > 0) {
       refCtrlSignal = Math.max(...posCtrlAll);
     } else if (baseConfig.referenceMode === 'control_lane') {
-      const refVals = project.lanes
-        .map((l, i) =>
-          effectiveRefLaneIds.includes(l.id) ? ctrlEntry.measurements[i]?.signal ?? NaN : NaN
-        )
-        .filter((v) => Number.isFinite(v) && v > 0);
-      if (refVals.length > 0) refCtrlSignal = calcMeanAndStd(refVals).mean;
-      else if (posCtrlAll.length > 0) refCtrlSignal = calcMeanAndStd(posCtrlAll).mean;
+      if (effectiveRefLaneIds.length > 0) {
+        const refVals = project.lanes
+          .map((l, i) =>
+            effectiveRefLaneIds.includes(l.id) ? ctrlEntry.measurements[i]?.signal ?? NaN : null
+          )
+          .filter((v): v is number => v !== null);
+        if (refVals.length === effectiveRefLaneIds.length && refVals.every((v) => Number.isFinite(v))) {
+          const mean = calcMeanAndStd(refVals).mean;
+          if (mean > 0) refCtrlSignal = mean;
+        }
+      }
     } else if (posCtrlAll.length > 0) {
       refCtrlSignal = calcMeanAndStd(posCtrlAll).mean;
     }
@@ -965,17 +1004,24 @@ export function computeProjectQuantification(project: ProjectData): Quantificati
         continue;
       }
 
-      if (baseConfig.normalizationMode === 'loading_control' && ctrlEntry) {
-        const cSig = ctrlEntry.measurements[i]?.signal ?? null;
-        ctrlSignals.push(cSig);
-        const nf =
-          cSig !== null && cSig > 0 && refCtrlSignal !== null && refCtrlSignal > 0
-            ? cSig / refCtrlSignal
-            : null;
-        normFactors.push(nf);
-        const ratio = cSig !== null && cSig > 0 ? meas.signal / cSig : null;
-        ratios.push(ratio);
-        normSignals.push(nf !== null && nf > 0 ? meas.signal / nf : null);
+      if (baseConfig.normalizationMode === 'loading_control') {
+        if (loadingControlMissing || !ctrlEntry) {
+          ctrlSignals.push(null);
+          normFactors.push(null);
+          ratios.push(null);
+          normSignals.push(null);
+        } else {
+          const cSig = ctrlEntry.measurements[i]?.signal ?? null;
+          ctrlSignals.push(cSig);
+          const nf =
+            cSig !== null && cSig > 0 && refCtrlSignal !== null && refCtrlSignal > 0
+              ? cSig / refCtrlSignal
+              : null;
+          normFactors.push(nf);
+          const ratio = cSig !== null && cSig > 0 ? meas.signal / cSig : null;
+          ratios.push(ratio);
+          normSignals.push(nf !== null && nf > 0 ? meas.signal / nf : null);
+        }
       } else {
         ctrlSignals.push(null);
         normFactors.push(null);
@@ -986,22 +1032,47 @@ export function computeProjectQuantification(project: ProjectData): Quantificati
 
     // Compute fold-change baseline
     const fcSeries =
-      baseConfig.normalizationMode === 'loading_control' && ctrlEntry
-        ? ratios
+      baseConfig.normalizationMode === 'loading_control'
+        ? loadingControlMissing || !ctrlEntry
+          ? project.lanes.map(() => null)
+          : ratios
         : entry.measurements.map((m) => (m ? m.signal : null));
 
     let refFcBaseline: number | null = null;
+    let foldChangeWarning: string | null = null;
     const validAll = fcSeries.filter((v): v is number => v !== null && Number.isFinite(v) && v > 0);
-    if (baseConfig.referenceMode === 'max_lane' && validAll.length > 0) {
-      refFcBaseline = Math.max(...validAll);
+    if (baseConfig.normalizationMode === 'loading_control' && loadingControlMissing) {
+      foldChangeWarning = loadingControlWarning;
+    } else if (baseConfig.referenceMode === 'max_lane') {
+      if (validAll.length > 0) {
+        refFcBaseline = Math.max(...validAll);
+      } else {
+        foldChangeWarning = 'No positive signal available to compute max-lane fold change.';
+      }
     } else if (baseConfig.referenceMode === 'control_lane') {
-      const refVals = project.lanes
-        .map((l, i) => (effectiveRefLaneIds.includes(l.id) ? fcSeries[i] : null))
-        .filter((v): v is number => v !== null && Number.isFinite(v) && v > 0);
-      if (refVals.length > 0) refFcBaseline = calcMeanAndStd(refVals).mean;
-      else if (validAll.length > 0) refFcBaseline = calcMeanAndStd(validAll).mean;
-    } else if (validAll.length > 0) {
-      refFcBaseline = calcMeanAndStd(validAll).mean;
+      if (effectiveRefLaneIds.length === 0) {
+        foldChangeWarning = referenceWarning ?? 'No reference lane selected.';
+      } else {
+        const refVals = project.lanes
+          .map((l, i) => (effectiveRefLaneIds.includes(l.id) ? { id: l.id, val: fcSeries[i] } : null))
+          .filter((x): x is { id: string; val: number | null } => x !== null);
+        if (refVals.some((x) => x.val === null || !Number.isFinite(x.val))) {
+          foldChangeWarning = `Selected reference lane(s) (${refNames}) have missing or invalid baseline; fold change omitted.`;
+        } else {
+          const mean = calcMeanAndStd(refVals.map((x) => x.val as number)).mean;
+          if (mean > 0) {
+            refFcBaseline = mean;
+          } else {
+            foldChangeWarning = `Selected reference lane(s) (${refNames}) have non-positive baseline (${mean.toFixed(2)}); fold change omitted.`;
+          }
+        }
+      }
+    } else {
+      if (validAll.length > 0) {
+        refFcBaseline = calcMeanAndStd(validAll).mean;
+      } else {
+        foldChangeWarning = 'No positive signal available to compute mean-all fold change.';
+      }
     }
 
     let totalSaturatedPx = 0;
@@ -1043,6 +1114,7 @@ export function computeProjectQuantification(project: ProjectData): Quantificati
         Boolean(project.annotationRows?.some((r) => r.visible && r.type === 'group'))
       ),
       totalSaturatedPx,
+      foldChangeWarning,
     });
   }
 
@@ -1055,6 +1127,9 @@ export function computeProjectQuantification(project: ProjectData): Quantificati
     targets,
     loadingControlTarget: ctrlInfo,
     referenceBaselineLabel,
+    loadingControlMissing,
+    loadingControlWarning,
+    referenceWarning,
   };
 }
 

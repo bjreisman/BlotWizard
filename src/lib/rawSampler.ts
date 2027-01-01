@@ -6,6 +6,14 @@ export interface SampledRawPlane {
   data: Float32Array;
   isBrightBg: boolean;
   saturationCeiling: number;
+  source?: {
+    width: number;
+    height: number;
+    data: Float32Array;
+    rotationDeg: number;
+    flipH: boolean;
+    flipV: boolean;
+  };
 }
 
 const rawPlaneCache = new Map<string, SampledRawPlane>();
@@ -222,6 +230,14 @@ export function sampleRotatedRawBuffer(
       data: channel.data,
       isBrightBg,
       saturationCeiling,
+      source: {
+        width: channel.width,
+        height: channel.height,
+        data: channel.data,
+        rotationDeg: 0,
+        flipH: false,
+        flipV: false,
+      },
     };
   }
 
@@ -289,9 +305,107 @@ export function sampleRotatedRawBuffer(
     data: dst,
     isBrightBg,
     saturationCeiling,
+    source: {
+      width: srcW,
+      height: srcH,
+      data: src,
+      rotationDeg,
+      flipH,
+      flipV,
+    },
   };
   cacheSet(key, plane);
   return plane;
+}
+
+/**
+ * Count saturated pixels inside the half-open rotated integer ROI `[x0, x1) x [y0, y1)`.
+ * When `plane.source` is attached with a non-identity transform, saturation is evaluated on the
+ * original unmodified sensor pixels whose forward-mapped centers fall inside the ROI so bilinear
+ * interpolation during leveling never hides clipped pixels.
+ */
+export function countSaturatedPixelsInRect(
+  plane: SampledRawPlane,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  invertSignal?: boolean
+): number {
+  const checkLow = Boolean(invertSignal ?? plane.isBrightBg);
+  const checkHigh = !invertSignal && !plane.isBrightBg;
+  if (!checkLow && !checkHigh) return 0;
+
+  const isSat = (v: number): boolean => {
+    if (!Number.isFinite(v)) return false;
+    if (checkHigh && v >= plane.saturationCeiling) return true;
+    if (checkLow && v <= 0) return true;
+    return false;
+  };
+
+  const src = plane.source;
+  const isIdentity =
+    !src ||
+    (Math.abs(src.rotationDeg) < 1e-4 && !src.flipH && !src.flipV);
+
+  if (isIdentity) {
+    let count = 0;
+    const bx0 = Math.max(0, x0);
+    const by0 = Math.max(0, y0);
+    const bx1 = Math.min(plane.width, x1);
+    const by1 = Math.min(plane.height, y1);
+    for (let y = by0; y < by1; y++) {
+      const rowOff = y * plane.width;
+      for (let x = bx0; x < bx1; x++) {
+        if (isSat(plane.data[rowOff + x])) count++;
+      }
+    }
+    return count;
+  }
+
+  // Inverse-project the 4 ROI corners into raw source coordinates to bound the scan tightly
+  const corners = [
+    rotatedToRawPoint(x0, y0, src.width, src.height, src.rotationDeg, src.flipH, src.flipV),
+    rotatedToRawPoint(x1, y0, src.width, src.height, src.rotationDeg, src.flipH, src.flipV),
+    rotatedToRawPoint(x1, y1, src.width, src.height, src.rotationDeg, src.flipH, src.flipV),
+    rotatedToRawPoint(x0, y1, src.width, src.height, src.rotationDeg, src.flipH, src.flipV),
+  ];
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const c of corners) {
+    if (c.x < minX) minX = c.x;
+    if (c.x > maxX) maxX = c.x;
+    if (c.y < minY) minY = c.y;
+    if (c.y > maxY) maxY = c.y;
+  }
+
+  const sx0 = Math.max(0, Math.floor(minX) - 1);
+  const sx1 = Math.min(src.width, Math.ceil(maxX) + 1);
+  const sy0 = Math.max(0, Math.floor(minY) - 1);
+  const sy1 = Math.min(src.height, Math.ceil(maxY) + 1);
+
+  let count = 0;
+  for (let sy = sy0; sy < sy1; sy++) {
+    const rowOff = sy * src.width;
+    for (let sx = sx0; sx < sx1; sx++) {
+      if (!isSat(src.data[rowOff + sx])) continue;
+      const mapped = rawToRotatedPoint(
+        sx + 0.5,
+        sy + 0.5,
+        src.width,
+        src.height,
+        src.rotationDeg,
+        src.flipH,
+        src.flipV
+      );
+      if (mapped.x >= x0 && mapped.x < x1 && mapped.y >= y0 && mapped.y < y1) {
+        count++;
+      }
+    }
+  }
+  return count;
 }
 
 /**

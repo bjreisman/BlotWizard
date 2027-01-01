@@ -414,6 +414,11 @@ export interface ProjectData {
 }
 
 export const LADDER_PRESETS: Record<string, { name: string; kDas: number[]; note: string }> = {
+  biorad_all_blue: {
+    name: 'Bio-Rad Precision Plus All Blue',
+    kDas: [250, 150, 100, 75, 50, 37, 25, 20, 15, 10],
+    note: '250, 150, 100, 75*, 50*, 37, 25*, 20, 15, 10 kDa (*reference bands)',
+  },
   biorad_dual: {
     name: 'Bio-Rad Precision Plus Dual Color',
     kDas: [250, 150, 100, 75, 50, 37, 25, 20, 15, 10],
@@ -442,7 +447,14 @@ export const LADDER_PRESETS: Record<string, { name: string; kDas: number[]; note
  */
 export const LAB_WORKFLOW_SUGGESTIONS = {
   transferConditions: ['iBlot3 (BroadRange)', 'iBlot3', 'BroadRange', 'Wet transfer 100V 1h'],
-  gelType: ['BroadRange', '4–12% Bis-Tris', '4–20% Tris-Glycine', '4–15% Mini-PROTEAN TGX'],
+  gelType: [
+    '4–20% Bio-Rad TGX',
+    '4–15% Bio-Rad TGX',
+    'Any kD Bio-Rad TGX',
+    '10% Bio-Rad TGX',
+    '12% Bio-Rad TGX',
+    '4–12% Bis-Tris',
+  ],
   membrane: ['iBlot3 Nitrocellulose', 'iBlot3 PVDF', 'Nitrocellulose 0.2 μm', 'PVDF 0.45 μm'],
   blockingBuffer: ['Intercept TBS', 'Intercept PBS', '5% BSA in TBST', '5% Milk in TBST'],
   lysisBuffer: ['RIPA + protease/phosphatase inhibitors', 'NP-40 lysis buffer', 'Laemmli 2×'],
@@ -455,6 +467,7 @@ export const LAB_WORKFLOW_SUGGESTIONS = {
     ch700: { ab: 'Invitrogen AlexaFluor 680+', dilution: '1:20000' },
   },
   standardProtocolMetadata: {
+    gelType: '4–20% Bio-Rad TGX',
     transferConditions: 'iBlot3 (BroadRange)',
     blockingBuffer: 'Intercept TBS',
   },

@@ -52,7 +52,17 @@ function readTagValues(
 ): number[] {
   const unitSize = TYPE_SIZES[type] ?? 1;
   const totalBytes = unitSize * count;
+  if (totalBytes > 4) {
+    if (valueOffsetBytes + 4 > view.byteLength) {
+      throw new Error('Invalid TIFF: tag offset out of bounds');
+    }
+  } else if (valueOffsetBytes + totalBytes > view.byteLength) {
+    throw new Error('Invalid TIFF: inline tag value truncated');
+  }
   const start = totalBytes <= 4 ? valueOffsetBytes : view.getUint32(valueOffsetBytes, littleEndian);
+  if (totalBytes > 4 && start + totalBytes > view.byteLength) {
+    throw new Error('Invalid TIFF: tag value data truncated');
+  }
   const out: number[] = [];
 
   if (type === 2) {
@@ -62,7 +72,9 @@ function readTagValues(
 
   for (let i = 0; i < count; i++) {
     const pos = start + i * unitSize;
-    if (pos + unitSize > view.byteLength) break;
+    if (pos + unitSize > view.byteLength) {
+      throw new Error('Invalid TIFF: tag value data truncated');
+    }
     switch (type) {
       case 1:
       case 7:
@@ -112,21 +124,33 @@ function decompressPackBits(src: Uint8Array, expectedBytes: number): Uint8Array 
   const out = new Uint8Array(expectedBytes);
   let sp = 0;
   let dp = 0;
-  while (sp < src.length && dp < expectedBytes) {
+  while (dp < expectedBytes) {
+    if (sp >= src.length) {
+      throw new Error('Invalid TIFF: truncated PackBits stream');
+    }
     let n = src[sp++];
     if (n > 127) n -= 256;
     if (n >= 0) {
       const count = n + 1;
-      for (let i = 0; i < count && sp < src.length && dp < expectedBytes; i++) {
+      if (sp + count > src.length) {
+        throw new Error('Invalid TIFF: truncated PackBits stream');
+      }
+      for (let i = 0; i < count && dp < expectedBytes; i++) {
         out[dp++] = src[sp++];
       }
     } else if (n !== -128) {
       const count = 1 - n;
+      if (sp >= src.length) {
+        throw new Error('Invalid TIFF: truncated PackBits stream');
+      }
       const val = src[sp++];
       for (let i = 0; i < count && dp < expectedBytes; i++) {
         out[dp++] = val;
       }
     }
+  }
+  if (dp !== expectedBytes) {
+    throw new Error('Invalid TIFF: truncated PackBits stream');
   }
   return out;
 }
@@ -186,7 +210,7 @@ function decompressLzw(src: Uint8Array): Uint8Array {
       entry.set(prevEntry);
       entry[prevEntry.length] = prevEntry[0];
     } else {
-      break;
+      throw new Error('Invalid TIFF: corrupt or truncated LZW stream');
     }
 
     chunks.push(entry);
@@ -283,7 +307,9 @@ function decodeSampleRowToFloat32(
   const pixelStride = bytesPerSample * samplesPerPixel;
 
   const readSingleSample = (bytePos: number): number => {
-    if (bytePos + bytesPerSample > view.byteLength) return 0;
+    if (bytePos + bytesPerSample > view.byteLength) {
+      throw new Error('Invalid TIFF: truncated pixel sample data');
+    }
     if (bitDepth === 16 && sampleFormat === 3) {
       return float16ToFloat32(view.getUint16(bytePos, littleEndian));
     }
@@ -400,10 +426,12 @@ export function decodeTiff(bytes: Uint8Array): DecodedTiff {
   }
 
   const numEntries = view.getUint16(ifdOffset, littleEndian);
+  if (ifdOffset + 2 + numEntries * 12 > bytes.byteLength) {
+    throw new Error('Invalid TIFF: truncated IFD');
+  }
   const tags = new Map<number, TiffTag>();
   for (let i = 0; i < numEntries; i++) {
     const entryOffset = ifdOffset + 2 + i * 12;
-    if (entryOffset + 12 > bytes.byteLength) break;
     const tagId = view.getUint16(entryOffset, littleEndian);
     const type = view.getUint16(entryOffset + 2, littleEndian);
     const count = view.getUint32(entryOffset + 4, littleEndian);
@@ -424,11 +452,22 @@ export function decodeTiff(bytes: Uint8Array): DecodedTiff {
   const compression = getOne(259, 1);
   const photometric = getOne(262, 1);
   const samplesPerPixel = getOne(277, bitsPerSampleArr.length || 1);
+  const planarConfig = getOne(284, 1);
   const sampleFormat = getOne(339, 1);
   const predictor = getOne(317, 1);
   const xResolution = tags.get(282)?.values[0];
   const yResolution = tags.get(283)?.values[0];
   const resolutionUnit = tags.get(296)?.values[0];
+
+  if (bitDepth < 8 || bitDepth % 8 !== 0) {
+    throw new Error(`Unsupported TIFF bit depth: ${bitDepth}`);
+  }
+  if (samplesPerPixel < 1) {
+    throw new Error(`Invalid TIFF samplesPerPixel: ${samplesPerPixel}`);
+  }
+  if (planarConfig !== 1 && samplesPerPixel > 1) {
+    throw new Error(`Unsupported TIFF planar configuration: ${planarConfig}`);
+  }
 
   const out = new Float32Array(width * height);
   const bytesPerPixel = (bitDepth >> 3) * samplesPerPixel;
@@ -437,16 +476,36 @@ export function decodeTiff(bytes: Uint8Array): DecodedTiff {
   if (isTiled) {
     const tileW = getOne(322, width);
     const tileH = getOne(323, height);
+    if (tileW <= 0 || tileH <= 0) {
+      throw new Error(`Invalid TIFF tile dimensions: ${tileW}x${tileH}`);
+    }
     const tileOffsets = tags.get(324)!.values;
     const tileCounts = tags.get(325)!.values;
     const tilesAcross = Math.ceil(width / tileW);
+    const tilesDown = Math.ceil(height / tileH);
+    const expectedTiles = tilesAcross * tilesDown;
+    if (tileOffsets.length !== expectedTiles || tileCounts.length !== expectedTiles) {
+      throw new Error(
+        `Invalid TIFF: expected ${expectedTiles} tile offsets/counts, got ${tileOffsets.length}/${tileCounts.length}`
+      );
+    }
     const expectedTileBytes = tileW * tileH * bytesPerPixel;
 
-    for (let idx = 0; idx < tileOffsets.length; idx++) {
+    for (let idx = 0; idx < expectedTiles; idx++) {
       const off = tileOffsets[idx];
       const len = tileCounts[idx];
+      if (!Number.isFinite(off) || !Number.isFinite(len) || off < 0 || len < 0 || off + len > bytes.byteLength) {
+        throw new Error(
+          `Invalid TIFF: tile ${idx} out of bounds (offset=${off}, length=${len}, fileSize=${bytes.byteLength})`
+        );
+      }
       const rawSlice = bytes.subarray(off, off + len);
       const decompressed = decompressChunk(rawSlice, compression, expectedTileBytes);
+      if (decompressed.byteLength < expectedTileBytes) {
+        throw new Error(
+          `Invalid TIFF: tile ${idx} decompressed to ${decompressed.byteLength} bytes, expected ${expectedTileBytes}`
+        );
+      }
       const mutable = predictor === 2 ? new Uint8Array(decompressed) : decompressed;
       if (predictor === 2) {
         undoHorizontalPredictor(mutable, tileW, tileH, samplesPerPixel, bitDepth, littleEndian);
@@ -475,15 +534,34 @@ export function decodeTiff(bytes: Uint8Array): DecodedTiff {
     if (!stripOffsets || !stripCounts) {
       throw new Error('Invalid TIFF: missing strip/tile offsets');
     }
+    if (rowsPerStrip <= 0) {
+      throw new Error(`Invalid TIFF rowsPerStrip: ${rowsPerStrip}`);
+    }
+    const expectedStrips = Math.ceil(height / rowsPerStrip);
+    if (stripOffsets.length !== expectedStrips || stripCounts.length !== expectedStrips) {
+      throw new Error(
+        `Invalid TIFF: expected ${expectedStrips} strip offsets/counts, got ${stripOffsets.length}/${stripCounts.length}`
+      );
+    }
 
-    for (let idx = 0; idx < stripOffsets.length; idx++) {
+    for (let idx = 0; idx < expectedStrips; idx++) {
       const off = stripOffsets[idx];
       const len = stripCounts[idx];
+      if (!Number.isFinite(off) || !Number.isFinite(len) || off < 0 || len < 0 || off + len > bytes.byteLength) {
+        throw new Error(
+          `Invalid TIFF: strip ${idx} out of bounds (offset=${off}, length=${len}, fileSize=${bytes.byteLength})`
+        );
+      }
       const dstY = idx * rowsPerStrip;
       const stripH = Math.min(rowsPerStrip, height - dstY);
       const expectedStripBytes = width * stripH * bytesPerPixel;
       const rawSlice = bytes.subarray(off, off + len);
       const decompressed = decompressChunk(rawSlice, compression, expectedStripBytes);
+      if (decompressed.byteLength < expectedStripBytes) {
+        throw new Error(
+          `Invalid TIFF: strip ${idx} decompressed to ${decompressed.byteLength} bytes, expected ${expectedStripBytes}`
+        );
+      }
       const mutable = predictor === 2 ? new Uint8Array(decompressed) : decompressed;
       if (predictor === 2) {
         undoHorizontalPredictor(mutable, width, stripH, samplesPerPixel, bitDepth, littleEndian);

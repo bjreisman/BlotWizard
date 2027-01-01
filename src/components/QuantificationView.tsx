@@ -732,7 +732,11 @@ export const QuantificationView: React.FC = () => {
               <label className="space-y-1 block">
                 <span className="text-[10px] text-[var(--fg-muted)]">Loading Control Target</span>
                 <select
-                  value={quantResult.config.loadingControlTargetKey ?? ''}
+                  value={
+                    quantResult.loadingControlMissing
+                      ? ''
+                      : quantResult.config.loadingControlTargetKey ?? ''
+                  }
                   onChange={(e) =>
                     updateQuantificationSettings(
                       { loadingControlTargetKey: e.target.value || null },
@@ -741,12 +745,21 @@ export const QuantificationView: React.FC = () => {
                   }
                   className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded px-2 py-1 text-[11px] text-[var(--fg)]"
                 >
+                  {quantResult.loadingControlMissing && (
+                    <option value="">Select loading control…</option>
+                  )}
                   {quantResult.targets.map((t) => (
                     <option key={t.target.key} value={t.target.key}>
                       {t.target.label}
                     </option>
                   ))}
                 </select>
+                {quantResult.loadingControlMissing && quantResult.loadingControlWarning && (
+                  <div className="flex items-start gap-1.5 rounded border border-[var(--warn-fg)]/40 bg-[var(--warn-bg)] px-2 py-1.5 text-[10px] leading-snug text-[var(--warn-fg)]">
+                    <AlertTriangle className="w-3 h-3 shrink-0 mt-0.5" />
+                    <span>{quantResult.loadingControlWarning}</span>
+                  </div>
+                )}
               </label>
             )}
 
@@ -1386,6 +1399,13 @@ export const QuantificationView: React.FC = () => {
               )}
             </div>
 
+            {(quantResult.referenceWarning || activeTargetResult?.foldChangeWarning) && (
+              <div className="shrink-0 mx-3 mt-2 flex items-start gap-1.5 rounded border border-[var(--warn-fg)]/40 bg-[var(--warn-bg)] px-2.5 py-1.5 text-[11px] text-[var(--warn-fg)]">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                <span>{quantResult.referenceWarning || activeTargetResult?.foldChangeWarning}</span>
+              </div>
+            )}
+
             {bottomTab === 'table' ? (
               <div className="flex-1 overflow-auto p-3">
                 <table className="w-full text-left text-[11px] border-collapse tabular-nums">
@@ -1547,6 +1567,18 @@ const QuantBarChart: React.FC<{
             : r.measurement?.signal ?? 0;
       items.push({ label: r.laneLabel || `L${r.laneIndex + 1}`, value });
     }
+  }
+
+  if (metric === 'fold' && result.foldChangeWarning) {
+    return (
+      <div className="w-full max-w-2xl rounded-lg border border-[var(--warn-fg)]/40 bg-[var(--warn-bg)] px-4 py-6 text-center text-xs text-[var(--warn-fg)] space-y-1">
+        <div className="font-semibold flex items-center justify-center gap-1.5">
+          <AlertTriangle className="w-4 h-4" />
+          Fold Change Unavailable
+        </div>
+        <div>{result.foldChangeWarning}</div>
+      </div>
+    );
   }
 
   const maxVal = Math.max(

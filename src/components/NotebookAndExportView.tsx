@@ -113,6 +113,9 @@ export const NotebookAndExportView: React.FC = () => {
 
   const handleFillEmptyStandardMetadata = () => {
     const patch: Partial<typeof metadata> = {};
+    if (!metadata.gelType.trim()) {
+      patch.gelType = LAB_WORKFLOW_SUGGESTIONS.standardProtocolMetadata.gelType;
+    }
     if (!metadata.transferConditions.trim()) {
       patch.transferConditions = LAB_WORKFLOW_SUGGESTIONS.standardProtocolMetadata.transferConditions;
     }
@@ -358,10 +361,10 @@ export const NotebookAndExportView: React.FC = () => {
                 </button>
                 <button
                   type="button"
-                  onClick={() => updateMetadata({ gelType: 'BroadRange' })}
+                  onClick={() => updateMetadata({ gelType: '4–20% Bio-Rad TGX' })}
                   className="px-2 py-0.5 rounded bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] text-[var(--fg)]"
                 >
-                  Gel: BroadRange
+                  Gel: 4–20% Bio-Rad TGX
                 </button>
                 <button
                   type="button"
@@ -384,7 +387,7 @@ export const NotebookAndExportView: React.FC = () => {
                 {field('Treatment / Timepoint', 'treatment', 'e.g. Drug A 1 μM, 30 min')}
                 {field('Lysis Buffer', 'lysisBuffer', 'e.g. RIPA + inhibitors', 'bwz-meta-lysis')}
                 {field('Protein Loaded (μg)', 'proteinLoadUg', 'e.g. 20')}
-                {field('Gel Type', 'gelType', 'e.g. BroadRange, 4–12% Bis-Tris', 'bwz-meta-gel')}
+                {field('Gel Type', 'gelType', 'e.g. 4–20% Bio-Rad TGX', 'bwz-meta-gel')}
                 {field('Membrane', 'membrane', 'e.g. iBlot3 Nitrocellulose', 'bwz-meta-membrane')}
                 {field('Blocking Buffer', 'blockingBuffer', 'e.g. Intercept TBS', 'bwz-meta-blocking')}
                 {field('Transfer Conditions', 'transferConditions', 'e.g. iBlot3 (BroadRange)', 'bwz-meta-transfer')}

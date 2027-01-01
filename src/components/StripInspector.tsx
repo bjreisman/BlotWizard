@@ -85,7 +85,7 @@ export const StripInspector: React.FC = () => {
   const ch = blot.channels[strip.channel] ?? Object.values(blot.channels)[0];
   const otherChannels = allChannels.filter((k) => k !== strip.channel);
   const refCh = strip.referenceChannel ? blot.channels[strip.referenceChannel] : undefined;
-  const preset = LADDER_PRESETS[activeMwPreset] ?? LADDER_PRESETS.biorad_dual;
+  const preset = LADDER_PRESETS[activeMwPreset] ?? LADDER_PRESETS.biorad_all_blue;
 
   const isDualMode = strip.displayMode === 'dual' && Boolean(strip.dualChannels);
   const dc = strip.dualChannels;

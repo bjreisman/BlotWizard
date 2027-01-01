@@ -46,7 +46,7 @@ const EXP_FIELD_MAP: { key: keyof ExperimentMetadata; label: string; hint: strin
   { key: 'timepoint', label: 'timepoint', hint: 'e.g. 30 min, 24 h' },
   { key: 'lysisBuffer', label: 'lysis_buffer', hint: 'e.g. RIPA + protease/phosphatase inhibitors' },
   { key: 'proteinLoadUg', label: 'protein_load_ug', hint: 'Protein loaded per lane (ug)' },
-  { key: 'gelType', label: 'gel_type', hint: 'e.g. 4-12% Bis-Tris' },
+  { key: 'gelType', label: 'gel_type', hint: 'e.g. 4-20% Bio-Rad TGX' },
   { key: 'membrane', label: 'membrane', hint: 'e.g. Nitrocellulose 0.2 um' },
   { key: 'blockingBuffer', label: 'blocking_buffer', hint: 'e.g. Intercept TBS' },
   { key: 'transferConditions', label: 'transfer_conditions', hint: 'e.g. iBlot3 (BroadRange)' },

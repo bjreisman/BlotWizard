@@ -59,6 +59,7 @@ import {
 } from '../lib/quantification';
 import {
   checkLocalFsAvailable,
+  clearCachedWorkspaceDirHandle,
   localFileToFile,
   pickLocalFilesWithPaths,
   pickWorkspaceFolder,
@@ -303,6 +304,32 @@ function rebindLaneMarksIfSameCount(
   });
 }
 
+function pruneQuantOverrides(
+  quant: QuantificationSettings,
+  validIds: Set<string>
+): QuantificationSettings {
+  const nextPer: Record<string, StripQuantSettings> = {};
+  for (const [key, val] of Object.entries(quant.perTarget)) {
+    const nextOverrides: Record<string, BandRoiOverride> = {};
+    for (const [laneId, ov] of Object.entries(val.laneOverrides ?? {})) {
+      if (validIds.has(laneId)) nextOverrides[laneId] = ov;
+    }
+    nextPer[key] = { ...val, laneOverrides: nextOverrides };
+  }
+  const survivingRefIds = quant.referenceLaneIds.filter((id) => validIds.has(id));
+  // Keep stale reference IDs if ALL selected references were removed so computeProjectQuantification
+  // surfaces a warning instead of silently shifting the baseline to lane 1.
+  const nextRefIds =
+    quant.referenceLaneIds.length > 0 && survivingRefIds.length === 0
+      ? quant.referenceLaneIds
+      : survivingRefIds;
+  return {
+    ...quant,
+    perTarget: nextPer,
+    referenceLaneIds: nextRefIds,
+  };
+}
+
 function makeDefaultLanes(count = 3): LaneItem[] {
   return Array.from({ length: count }, (_, i) => ({
     id: makeId('lane'),
@@ -365,7 +392,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
   selectedBlotId: null,
   selectedStripId: null,
   editorTool: 'crop',
-  activeMwPreset: 'biorad_dual',
+  activeMwPreset: 'biorad_all_blue',
   activeMwKda: 37,
   showLaneGuides: true,
   showSaturation: false,
@@ -392,8 +419,8 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
           const picked = await readLocalProjectBundle(openPath.trim());
           await get().loadBundle(localFileToFile(picked));
           set({
-            workspaceDirPath: picked.parentDir,
             sourceParentDir: picked.parentDir,
+            workspaceDirPath: null,
             isImporting: false,
           });
         } catch (err) {
@@ -528,7 +555,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
         set({
           ...(hint?.parentDir
             ? { workspaceDirPath: hint.parentDir, sourceParentDir: hint.parentDir }
-            : {}),
+            : { workspaceDirPath: null, sourceParentDir: null }),
           isImporting: false,
         });
         return;
@@ -579,10 +606,12 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
         firstFull.acquisition.timestamp
       );
 
-      // Default workspace save folder alongside the original data folder when known
-      const nextWorkspaceDir =
-        state.workspaceDirPath ??
-        suggestWorkspaceDir(detectedParentDir, suggestions.notebookId || suggestions.title);
+      // In local desktop mode, do not fabricate an unapproved write path — let Save All open the picker
+      // positioned at detectedParentDir so the server authorizes the user-chosen folder.
+      const nextWorkspaceDir = state.localFsAvailable
+        ? state.workspaceDirPath
+        : state.workspaceDirPath ??
+          suggestWorkspaceDir(detectedParentDir, suggestions.notebookId || suggestions.title);
 
       set({
         blots: nextBlots,
@@ -658,17 +687,23 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
           });
         }
 
-        const nextLanes = parsed.lanes && parsed.lanes.length > 0 ? parsed.lanes : s.lanes;
+        const nextLanes =
+          parsed.lanes && parsed.lanes.length > 0
+            ? parsed.lanes.map((l, i) => ({
+                ...l,
+                id: s.lanes[i]?.id ?? l.id,
+              }))
+            : s.lanes;
+        const nextValidIds = new Set(nextLanes.map((l) => l.id));
         if (parsed.lanes && parsed.lanes.length > 0) {
           if (parsed.lanes.length === s.lanes.length) {
-            nextStrips = rebindLaneMarksIfSameCount(nextStrips, s.lanes, parsed.lanes);
+            nextStrips = rebindLaneMarksIfSameCount(nextStrips, s.lanes, nextLanes);
           } else {
-            const validIds = new Set(parsed.lanes.map((l) => l.id));
             nextStrips = nextStrips.map((st) => {
               if (!st.laneMarks || st.laneMarks.length === 0) return st;
-              return parsed.lanes!.length < s.lanes.length
-                ? { ...st, laneMarks: st.laneMarks.filter((m) => validIds.has(m.laneId)) }
-                : { ...st, laneMarks: createEvenLaneMarks(st.crop, parsed.lanes!) };
+              return nextLanes.length < s.lanes.length
+                ? { ...st, laneMarks: st.laneMarks.filter((m) => nextValidIds.has(m.laneId)) }
+                : { ...st, laneMarks: createEvenLaneMarks(st.crop, nextLanes) };
             });
           }
         }
@@ -687,6 +722,10 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
           groups: nextGroups,
           annotationRows: nextAnnotationRows,
           strips: nextStrips,
+          quantification:
+            parsed.lanes && parsed.lanes.length > 0
+              ? pruneQuantOverrides(s.quantification, nextValidIds)
+              : s.quantification,
         };
       });
 
@@ -1561,10 +1600,6 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
           ...cur.quantification,
           extraBands: (cur.quantification.extraBands ?? []).filter((eb) => eb.id !== bandId),
           perTarget: nextPer,
-          loadingControlTargetKey:
-            cur.quantification.loadingControlTargetKey === targetKey
-              ? null
-              : cur.quantification.loadingControlTargetKey,
         },
       };
     });
@@ -1621,10 +1656,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
         strips: nextStrips,
         groups: nextGroups,
         annotationRows: syncAnnotationRowsToLaneCount(s.annotationRows, n),
-        quantification: {
-          ...s.quantification,
-          referenceLaneIds: s.quantification.referenceLaneIds.filter((id) => validIds.has(id)),
-        },
+        quantification: pruneQuantOverrides(s.quantification, validIds),
       };
     });
   },
@@ -1636,20 +1668,58 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
       .filter((s, idx, arr) => s.length > 0 || (idx > 0 && idx < arr.length - 1));
     if (parts.length === 0) return;
     get().pushUndoSnapshot();
-    const lanes: LaneItem[] = parts.map((label) => ({
-      id: makeId('lane'),
-      label: label === '-' || label.toLowerCase() === 'spacer' || label.toLowerCase() === 'ladder' ? '' : label,
-      isSpacer: label === '-' || label.toLowerCase() === 'spacer' || label.toLowerCase() === 'ladder',
-      color: '#000000',
-      bold: false,
-      italic: false,
-    }));
-    set((s) => ({
-      lanes,
-      strips: rebindLaneMarksIfSameCount(s.strips, s.lanes, lanes),
-      annotationRows: syncAnnotationRowsToLaneCount(s.annotationRows, lanes.length),
-    }));
-    get().showToast(`Loaded ${lanes.length} lane labels`);
+    set((s) => {
+      const lanes: LaneItem[] = parts.map((label, i) => {
+        const isSpacer =
+          label === '-' || label.toLowerCase() === 'spacer' || label.toLowerCase() === 'ladder';
+        const existing = s.lanes[i];
+        return {
+          id: existing?.id ?? makeId('lane'),
+          label: isSpacer ? '' : label,
+          isSpacer,
+          color: existing?.color ?? '#000000',
+          bold: existing?.bold ?? false,
+          italic: existing?.italic ?? false,
+        };
+      });
+      const validIds = new Set(lanes.map((l) => l.id));
+      const nonSpacerIds = new Set(lanes.filter((l) => !l.isSpacer).map((l) => l.id));
+      const nextStrips =
+        lanes.length === s.lanes.length
+          ? rebindLaneMarksIfSameCount(s.strips, s.lanes, lanes)
+          : s.strips.map((st) => {
+              if (!st.laneMarks || st.laneMarks.length === 0) return st;
+              return lanes.length < s.lanes.length
+                ? { ...st, laneMarks: st.laneMarks.filter((m) => validIds.has(m.laneId)) }
+                : { ...st, laneMarks: createEvenLaneMarks(st.crop, lanes) };
+            });
+      const nextGroups = s.groups
+        .map((g) => ({
+          ...g,
+          startLaneIdx: Math.max(0, Math.min(lanes.length - 1, g.startLaneIdx)),
+          endLaneIdx: Math.max(0, Math.min(lanes.length - 1, g.endLaneIdx)),
+        }))
+        .filter((g) => g.startLaneIdx <= g.endLaneIdx);
+
+      const pruned = pruneQuantOverrides(s.quantification, validIds);
+      const refSurviving = pruned.referenceLaneIds.filter((id) => nonSpacerIds.has(id));
+      const nextQuant: QuantificationSettings = {
+        ...pruned,
+        referenceLaneIds:
+          pruned.referenceLaneIds.length > 0 && refSurviving.length === 0
+            ? pruned.referenceLaneIds
+            : refSurviving,
+      };
+
+      return {
+        lanes,
+        strips: nextStrips,
+        groups: nextGroups,
+        annotationRows: syncAnnotationRowsToLaneCount(s.annotationRows, lanes.length),
+        quantification: nextQuant,
+      };
+    });
+    get().showToast(`Loaded ${parts.length} lane labels`);
   },
 
   updateLane: (laneId, patch) => {
@@ -1688,8 +1758,10 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
     get().pushUndoSnapshot();
     set((s) => {
       const removedIdx = s.lanes.findIndex((l) => l.id === laneId);
+      const nextLanes = s.lanes.filter((l) => l.id !== laneId);
+      const validIds = new Set(nextLanes.map((l) => l.id));
       return {
-        lanes: s.lanes.filter((l) => l.id !== laneId),
+        lanes: nextLanes,
         annotationRows:
           removedIdx >= 0
             ? removeLaneFromAnnotationRows(s.annotationRows, removedIdx)
@@ -1699,10 +1771,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
             ? { ...st, laneMarks: st.laneMarks.filter((m) => m.laneId !== laneId) }
             : st
         ),
-        quantification: {
-          ...s.quantification,
-          referenceLaneIds: s.quantification.referenceLaneIds.filter((id) => id !== laneId),
-        },
+        quantification: pruneQuantOverrides(s.quantification, validIds),
       };
     });
   },
@@ -1924,6 +1993,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
     const bytes = new Uint8Array(await file.arrayBuffer());
     const data = await importProjectBundle(bytes);
     const strips = data.strips.map(normalizeImportedStrip);
+    clearCachedWorkspaceDirHandle();
     set({
       blots: data.blots,
       strips,
@@ -1935,6 +2005,11 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
       figureSettings: data.figureSettings,
       metadata: data.metadata,
       quantification: data.quantification ?? createDefaultQuantificationSettings(),
+      metadataSuggestions: null,
+      sourceParentDir: null,
+      workspaceDirPath: null,
+      lastSavedFiles: [],
+      linkedTiffPaths: {},
       selectedBlotId: data.blots[0]?.id ?? null,
       selectedStripId: strips[0]?.id ?? null,
       activeTab: strips.length > 0 ? 'blots' : 'import',

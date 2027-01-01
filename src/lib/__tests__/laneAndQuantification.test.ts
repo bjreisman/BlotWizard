@@ -31,7 +31,9 @@ import {
   autoFitBandRois,
   computeProjectQuantification,
   fitBandRoisAtY,
+  getBackgroundBorderRects,
   measureBandRoi,
+  resolveRoiPixelBounds,
 } from '../quantification';
 import { sampleRotatedRawBuffer } from '../rawSampler';
 import { exportLinkedSvg } from '../svgLinkedExporter';
@@ -522,6 +524,171 @@ describe('quantification & background correction', () => {
     });
     const tMean = resMean.targets.find((t) => t.target.stripId === 'sT')!;
     expect(tMean.rows[0].foldChange).toBeCloseTo(1 / 1.625, 4);
+  });
+
+  it('keeps band and background pixels strictly disjoint for fractional ROIs and avoids double-counting corners', () => {
+    const W = 30;
+    const H = 30;
+    const data = new Float32Array(W * H).fill(10);
+    // Band occupies integer pixels y=[11, 17), x=[8, 14) -> area = 36, added = 10/px -> signal = 360
+    for (let y = 11; y < 17; y++) {
+      for (let x = 8; x < 14; x++) {
+        data[y * W + x] = 20;
+      }
+    }
+    const plane = { width: W, height: H, data, isBrightBg: false, saturationCeiling: 65535 };
+    const fracRect = { x: 7.6, y: 10.6, width: 6.2, height: 6.1 };
+    const crop = { x: 0, y: 0, width: W, height: H };
+    const bandBounds = resolveRoiPixelBounds(fracRect, W, H);
+    const bandSet = new Set<string>();
+    for (let y = bandBounds.y0; y < bandBounds.y1; y++) {
+      for (let x = bandBounds.x0; x < bandBounds.x1; x++) {
+        bandSet.add(`${x},${y}`);
+      }
+    }
+
+    for (const sides of ['top_bottom', 'left_right', 'all'] as const) {
+      const borderRects = getBackgroundBorderRects(fracRect, sides, 2, W, H);
+      const seenBg = new Set<string>();
+      for (const r of borderRects) {
+        const b = resolveRoiPixelBounds(r, W, H);
+        for (let y = b.y0; y < b.y1; y++) {
+          for (let x = b.x0; x < b.x1; x++) {
+            const key = `${x},${y}`;
+            expect(bandSet.has(key)).toBe(false);
+            expect(seenBg.has(key)).toBe(false);
+            seenBg.add(key);
+          }
+        }
+      }
+      const meas = measureBandRoi(plane, fracRect, crop, 'local_median', sides, 2);
+      expect(meas.areaPx).toBe(36);
+      expect(meas.bgPerPx).toBeCloseTo(10, 4);
+      expect(meas.signal).toBeCloseTo(360, 4);
+    }
+
+    const avgMeas = measureBandRoi(plane, fracRect, crop, 'local_average', 'all', 2);
+    expect(avgMeas.bgPerPx).toBeCloseTo(10, 4);
+    expect(avgMeas.signal).toBeCloseTo(360, 4);
+
+    const profMeas = measureBandRoi(plane, fracRect, crop, 'lane_profile', 'top_bottom', 2);
+    expect(profMeas.bgPerPx).toBeCloseTo(10, 4);
+    expect(profMeas.signal).toBeCloseTo(360, 4);
+  });
+
+  it('preserves raw sensor saturation count through a 5-degree leveling rotation', () => {
+    const W = 40;
+    const H = 40;
+    const fluoData = new Float32Array(W * H).fill(100);
+    // Single isolated saturated pixel in 16-bit fluorescence scan
+    fluoData[20 * W + 20] = 65535;
+    const fluoCh = makeRawChannel(W, H, fluoData, {
+      channelName: '800',
+      bitDepth: 16,
+      sampleFormat: 1,
+      sha256: 'sat_fluo_rot5',
+    });
+    const plane0 = sampleRotatedRawBuffer(fluoCh, 0, false, false);
+    const plane5 = sampleRotatedRawBuffer(fluoCh, 5, false, false);
+    const crop = { x: 0, y: 0, width: plane5.width, height: plane5.height };
+    const roi = { x: 10, y: 10, width: 24, height: 24 };
+
+    expect(measureBandRoi(plane0, roi, crop, 'none', 'top_bottom', 2).saturatedPixelCount).toBe(1);
+    expect(measureBandRoi(plane5, roi, crop, 'none', 'top_bottom', 2).saturatedPixelCount).toBe(1);
+
+    // Brightfield 8-bit saturated (0-value) isolated pixel
+    const bfData = new Float32Array(W * H).fill(220);
+    bfData[20 * W + 20] = 0;
+    const bfCh = makeRawChannel(W, H, bfData, {
+      channelName: 'gray',
+      bitDepth: 8,
+      sampleFormat: 1,
+      sha256: 'sat_bf_rot5',
+    });
+    const bfPlane5 = sampleRotatedRawBuffer(bfCh, 5, false, false);
+    expect(measureBandRoi(bfPlane5, roi, crop, 'none', 'top_bottom', 2).saturatedPixelCount).toBe(1);
+  });
+
+  it('omits fold change with warning when selected reference lane has zero signal or loading control disappears', () => {
+    const W = 60;
+    const H = 30;
+    const targetData = new Float32Array(W * H).fill(10);
+    // Lane 0 (Vehicle) has zero net signal; Lane 1 (Treatment) has 100/px added
+    for (let y = 10; y < 20; y++) {
+      for (let x = 35; x < 45; x++) targetData[y * W + x] = 110;
+    }
+    const ch = makeRawChannel(W, H, targetData, { channelName: '800', sha256: 'zero_ref' });
+    const blot = makeBlot('bZero', ch);
+    const lanes = makeLanes(['Vehicle', 'Treatment']);
+    const strip = makeStrip(
+      'sTarget',
+      'bZero',
+      '800',
+      { x: 0, y: 0, width: W, height: H },
+      {
+        name: 'Target',
+        laneMarks: [
+          { laneId: lanes[0].id, centerXPx: 15, widthPx: 10 },
+          { laneId: lanes[1].id, centerXPx: 40, widthPx: 10 },
+        ],
+      }
+    );
+
+    const zeroRefProject: ProjectData = {
+      schemaVersion: 1,
+      blots: [blot],
+      strips: [strip],
+      lanes,
+      groups: [],
+      figureSettings: createDefaultFigureSettings(),
+      metadata: createDefaultMetadata(),
+      quantification: {
+        ...createDefaultQuantificationSettings(),
+        normalizationMode: 'none',
+        referenceMode: 'control_lane',
+        referenceLaneIds: [lanes[0].id],
+        perTarget: {
+          [makeQuantTargetKey('sTarget', '800')]: {
+            enabled: true,
+            bandYPx: 10,
+            bandHeightPx: 10,
+            laneOverrides: {},
+          },
+        },
+      },
+    };
+
+    const zeroRes = computeProjectQuantification(zeroRefProject);
+    const tZero = zeroRes.targets[0];
+    expect(tZero.rows[0].foldChange).toBeNull();
+    expect(tZero.rows[1].foldChange).toBeNull();
+    expect(tZero.foldChangeWarning).toMatch(/non-positive baseline/i);
+
+    // Configured loading control disappears -> must NOT fall back to Target
+    const missingCtrlRes = computeProjectQuantification({
+      ...zeroRefProject,
+      quantification: {
+        ...zeroRefProject.quantification!,
+        normalizationMode: 'loading_control',
+        loadingControlTargetKey: makeQuantTargetKey('deleted_strip', '700'),
+      },
+    });
+    expect(missingCtrlRes.loadingControlMissing).toBe(true);
+    expect(missingCtrlRes.loadingControlTarget).toBeNull();
+    expect(missingCtrlRes.loadingControlWarning).toMatch(/no longer available/i);
+    expect(missingCtrlRes.targets[0].rows[1].normalizedSignal).toBeNull();
+    expect(missingCtrlRes.targets[0].rows[1].foldChange).toBeNull();
+
+    // Missing reference lane ID -> must NOT fall back to lane 0
+    const missingRefRes = computeProjectQuantification({
+      ...zeroRefProject,
+      quantification: {
+        ...zeroRefProject.quantification!,
+        referenceLaneIds: ['lane_deleted'],
+      },
+    });
+    expect(missingRefRes.referenceWarning).toMatch(/no longer available/i);
+    expect(missingRefRes.targets[0].rows[1].foldChange).toBeNull();
   });
 });
 

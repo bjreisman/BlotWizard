@@ -94,33 +94,97 @@ export async function parseLicorZipBytes(
   sourceFileName: string
 ): Promise<BlotAsset[]> {
   const zip = await JSZip.loadAsync(zipBytes);
-  const folders = new Map<string, { acq?: string; tifs: Map<string, string> }>();
+  const groups = new Map<
+    string,
+    { folder: string; stem: string; acq?: string; tifs: Map<string, string> }
+  >();
 
   for (const path of Object.keys(zip.files)) {
     const entry = zip.files[path];
     if (entry.dir) continue;
+    // Ignore macOS archive metadata artifacts
+    if (path.startsWith('__MACOSX/') || path.includes('/__MACOSX/')) continue;
     const baseName = path.split('/').pop() ?? path;
+    if (baseName.startsWith('._')) continue;
+
     const folder = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : 'root';
 
-    const acqMatch = baseName.match(/_acq\.txt$/i);
-    const tifMatch = baseName.match(/_(700|800|600|520|488|chemi|white)\.tiff?$/i);
-    if (!acqMatch && !tifMatch) continue;
+    const acqSuffixMatch = baseName.match(/_acq\.txt$/i);
+    const tifSuffixMatch = baseName.match(/_(700|800|600|520|488|chemi|white)\.tiff?$/i);
+    if (!acqSuffixMatch && !tifSuffixMatch) continue;
 
-    if (!folders.has(folder)) {
-      folders.set(folder, { tifs: new Map() });
+    const acqMatch = baseName.match(/^(.+)_acq\.txt$/i);
+    const tifMatch = baseName.match(/^(.+)_(700|800|600|520|488|chemi|white)\.tiff?$/i);
+    if ((acqSuffixMatch && !acqMatch) || (tifSuffixMatch && !tifMatch)) {
+      throw new Error(`Invalid LI-COR filename (missing acquisition stem): ${path}`);
     }
-    const rec = folders.get(folder)!;
+
+    const stem = (acqMatch ? acqMatch[1] : tifMatch![1]).trim();
+    if (!stem) {
+      throw new Error(`Invalid LI-COR filename (empty acquisition stem): ${path}`);
+    }
+
+    const groupKey = `${folder}\0${stem.toLowerCase()}`;
+    if (!groups.has(groupKey)) {
+      groups.set(groupKey, { folder, stem, tifs: new Map() });
+    }
+    const rec = groups.get(groupKey)!;
+
     if (acqMatch) {
+      if (rec.acq) {
+        throw new Error(
+          `Ambiguous LI-COR archive: duplicate metadata file for "${stem}" in "${folder}" (${rec.acq} and ${path})`
+        );
+      }
       rec.acq = path;
     } else if (tifMatch) {
-      rec.tifs.set(tifMatch[1], path);
+      const chKey = tifMatch[2].toLowerCase();
+      if (rec.tifs.has(chKey)) {
+        throw new Error(
+          `Ambiguous LI-COR archive: duplicate ${chKey} channel TIFF for "${stem}" in "${folder}" (${rec.tifs.get(chKey)} and ${path})`
+        );
+      }
+      rec.tifs.set(chKey, path);
+    }
+  }
+
+  // Detect orphan _acq.txt files in folders that also contain TIFFs lacking matching metadata
+  const folderStats = new Map<string, { orphanAcqs: string[]; unmetadataTifs: string[] }>();
+  for (const rec of groups.values()) {
+    let st = folderStats.get(rec.folder);
+    if (!st) {
+      st = { orphanAcqs: [], unmetadataTifs: [] };
+      folderStats.set(rec.folder, st);
+    }
+    if (rec.acq && rec.tifs.size === 0) {
+      st.orphanAcqs.push(rec.acq);
+    } else if (!rec.acq && rec.tifs.size > 0) {
+      st.unmetadataTifs.push(...rec.tifs.values());
+    }
+  }
+  for (const [folder, st] of folderStats.entries()) {
+    if (st.orphanAcqs.length > 0 && st.unmetadataTifs.length > 0) {
+      throw new Error(
+        `Ambiguous LI-COR archive in "${folder}": metadata file (${st.orphanAcqs.join(', ')}) does not match TIFF stem(s) (${st.unmetadataTifs.join(', ')})`
+      );
+    }
+  }
+
+  // Count how many TIFF-bearing stems exist per folder for naming disambiguation
+  const stemsPerFolder = new Map<string, number>();
+  for (const rec of groups.values()) {
+    if (rec.tifs.size > 0) {
+      stemsPerFolder.set(rec.folder, (stemsPerFolder.get(rec.folder) ?? 0) + 1);
     }
   }
 
   const assets: BlotAsset[] = [];
-  const sortedFolders = Array.from(folders.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+  const sortedGroups = Array.from(groups.values()).sort((a, b) => {
+    const fc = a.folder.localeCompare(b.folder);
+    return fc !== 0 ? fc : a.stem.localeCompare(b.stem);
+  });
 
-  for (const [folder, rec] of sortedFolders) {
+  for (const rec of sortedGroups) {
     if (rec.tifs.size === 0) continue;
 
     let acqMeta: AcquisitionMetadata = {};
@@ -139,12 +203,23 @@ export async function parseLicorZipBytes(
     let width = 0;
     let height = 0;
 
-    for (const [chName, entryPath] of rec.tifs.entries()) {
+    const sortedChannels = Array.from(rec.tifs.entries()).sort((a, b) =>
+      a[0].localeCompare(b[0])
+    );
+
+    for (const [chName, entryPath] of sortedChannels) {
       const rawBytes = await zip.file(entryPath)!.async('uint8array');
       const decoded = decodeTiff(rawBytes);
       const sha256 = await sha256Hex(rawBytes);
-      width = decoded.width;
-      height = decoded.height;
+
+      if (width === 0 && height === 0) {
+        width = decoded.width;
+        height = decoded.height;
+      } else if (decoded.width !== width || decoded.height !== height) {
+        throw new Error(
+          `Mismatched channel dimensions in LI-COR scan "${rec.stem}" (${rec.folder}): channel "${chName}" is ${decoded.width}x${decoded.height}, expected ${width}x${height}`
+        );
+      }
 
       channels[chName] = {
         channelName: chName,
@@ -168,13 +243,23 @@ export async function parseLicorZipBytes(
       };
     }
 
-    const folderBase = folder.split('/').pop() || folder;
-    const displayName = acqMeta.remarks ? `${acqMeta.remarks} (${folderBase})` : folderBase;
+    const folderBase = rec.folder.split('/').pop() || rec.folder;
+    const multiInFolder = (stemsPerFolder.get(rec.folder) ?? 0) > 1;
+    const displayName = multiInFolder
+      ? acqMeta.remarks
+        ? `${acqMeta.remarks} (${rec.stem})`
+        : rec.stem
+      : acqMeta.remarks
+        ? `${acqMeta.remarks} (${folderBase})`
+        : folderBase;
+    const assetSourceName = multiInFolder
+      ? `${sourceFileName}/${folderBase}/${rec.stem}`
+      : `${sourceFileName}/${folderBase}`;
 
     assets.push({
       id: makeId('blot'),
       name: displayName,
-      sourceFileName: `${sourceFileName}/${folderBase}`,
+      sourceFileName: assetSourceName,
       isPreview,
       width,
       height,

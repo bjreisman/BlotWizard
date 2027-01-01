@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   type ProjectData,
   LAB_WORKFLOW_SUGGESTIONS,
+  LADDER_PRESETS,
   createDefaultAntibody,
   createDefaultFigureSettings,
   createDefaultMetadata,
@@ -42,7 +43,10 @@ describe('Dual-channel mixer, linked SVG, blank defaults & filename suggestions'
   it('provides standard lab workflow auto-suggestions without pre-filling defaults', () => {
     expect(LAB_WORKFLOW_SUGGESTIONS.transferConditions).toContain('iBlot3');
     expect(LAB_WORKFLOW_SUGGESTIONS.transferConditions).toContain('BroadRange');
-    expect(LAB_WORKFLOW_SUGGESTIONS.gelType).toContain('BroadRange');
+    expect(LAB_WORKFLOW_SUGGESTIONS.gelType).toContain('4–20% Bio-Rad TGX');
+    expect(LAB_WORKFLOW_SUGGESTIONS.gelType).toContain('4–15% Bio-Rad TGX');
+    expect(LAB_WORKFLOW_SUGGESTIONS.standardProtocolMetadata.gelType).toBe('4–20% Bio-Rad TGX');
+    expect(LADDER_PRESETS.biorad_all_blue.kDas).toEqual([250, 150, 100, 75, 50, 37, 25, 20, 15, 10]);
     expect(LAB_WORKFLOW_SUGGESTIONS.blockingBuffer).toContain('Intercept TBS');
     expect(LAB_WORKFLOW_SUGGESTIONS.secondaryAb).toContain('LiCor 800 CW');
     expect(LAB_WORKFLOW_SUGGESTIONS.secondaryAb).toContain('Invitrogen AlexaFluor 680+');

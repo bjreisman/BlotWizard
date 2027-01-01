@@ -31,6 +31,25 @@ interface DirHandleLike {
 let cachedDirHandle: DirHandleLike | null = null;
 let cachedLocalStatus: { available: boolean; platform: string } | null = null;
 
+export function clearCachedWorkspaceDirHandle(): void {
+  cachedDirHandle = null;
+}
+
+function getLocalSessionToken(): string | null {
+  if (typeof document === 'undefined') return null;
+  const meta = document.querySelector('meta[name="bwz-local-token"]');
+  const token = meta?.getAttribute('content')?.trim();
+  return token || null;
+}
+
+function buildLocalHeaders(isJsonPost = false): Record<string, string> {
+  const headers: Record<string, string> = {};
+  const token = getLocalSessionToken();
+  if (token) headers['X-BWZ-Local-Token'] = token;
+  if (isJsonPost) headers['Content-Type'] = 'application/json';
+  return headers;
+}
+
 function uint8ToBase64(bytes: Uint8Array): string {
   const chunk = 0x8000;
   let binary = '';
@@ -52,8 +71,15 @@ function base64ToUint8(b64: string): Uint8Array {
 
 export async function checkLocalFsAvailable(): Promise<{ available: boolean; platform: string }> {
   if (cachedLocalStatus) return cachedLocalStatus;
+  if (!getLocalSessionToken()) {
+    cachedLocalStatus = { available: false, platform: 'web' };
+    return cachedLocalStatus;
+  }
   try {
-    const res = await fetch('/api/local/status', { method: 'GET' });
+    const res = await fetch('/api/local/status', {
+      method: 'GET',
+      headers: buildLocalHeaders(false),
+    });
     if (!res.ok) {
       cachedLocalStatus = { available: false, platform: 'web' };
       return cachedLocalStatus;
@@ -81,7 +107,7 @@ export async function pickLocalFilesWithPaths(options?: {
 }): Promise<LocalPickedFile[] | null> {
   const res = await fetch('/api/local/pick-files', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: buildLocalHeaders(true),
     body: JSON.stringify({ mode: options?.mode ?? 'raw' }),
   });
   if (!res.ok) {
@@ -104,7 +130,7 @@ export async function pickLocalFilesWithPaths(options?: {
 export async function readLocalProjectBundle(targetPath: string): Promise<LocalPickedFile> {
   const res = await fetch('/api/local/read-file', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: buildLocalHeaders(true),
     body: JSON.stringify({ path: targetPath }),
   });
   if (!res.ok) {
@@ -130,7 +156,7 @@ export async function pickWorkspaceFolder(defaultPath?: string): Promise<string 
   if (status.available) {
     const res = await fetch('/api/local/pick-folder', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: buildLocalHeaders(true),
       body: JSON.stringify({ defaultPath }),
     });
     if (!res.ok) {
@@ -168,7 +194,7 @@ export async function writeFilesToWorkspace(
     };
     const res = await fetch('/api/local/write-files', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: buildLocalHeaders(true),
       body: JSON.stringify(payload),
     });
     if (!res.ok) {
@@ -204,7 +230,7 @@ export async function writeFilesToWorkspace(
 export async function revealPathInFinder(targetPath: string): Promise<void> {
   const res = await fetch('/api/local/reveal', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: buildLocalHeaders(true),
     body: JSON.stringify({ path: targetPath }),
   });
   if (!res.ok) {
