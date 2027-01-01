@@ -15,6 +15,7 @@ import type {
   ReferenceColor,
   StripLaneMark,
 } from '../types/project';
+import { parseBioRadScnBytes } from '../lib/bioradScnParser';
 import { computeFigureLayout, computeResampledStripDimensions } from '../lib/figureLayout';
 import type { FontBytesBundle } from '../lib/fontLoader';
 import {
@@ -25,13 +26,21 @@ import {
 } from '../lib/imageRenderer';
 import { resolveStripLaneMarks } from '../lib/laneDetection';
 import { parseLicorZipBytes, parseStandaloneTiffBytes } from '../lib/licorParser';
+import {
+  type TiffBatchInput,
+  parseTiffBatchToBlotAssets,
+} from '../lib/multiChannelTiffParser';
 import { exportLayeredVectorPdf } from '../lib/pdfExporter';
 import {
   computeProjectQuantification,
   getBackgroundBorderRects,
   getLaneBandRect,
 } from '../lib/quantification';
-import { projectCropCornersToView, sampleRotatedRawBuffer } from '../lib/rawSampler';
+import {
+  detectIsBrightBg,
+  projectCropCornersToView,
+  sampleRotatedRawBuffer,
+} from '../lib/rawSampler';
 import { sha256Hex } from '../lib/sha256';
 import { computeChannelStats } from '../lib/tiffDecoder';
 import {
@@ -93,13 +102,19 @@ export function loadBundledFontBytesNode(fontsDir?: string): FontBytesBundle {
 }
 
 /**
- * Decode a LI-COR `.zip`, standalone `.tif`/`.tiff`, or `.png` file from disk into `BlotAsset[]`.
+ * Decode a LI-COR `.zip`, Bio-Rad `.scn`/`.mscn`, standalone/multi-page `.tif`/`.tiff`,
+ * or `.png` file from disk into `BlotAsset[]`.
  */
 export async function parseBlotFileNode(filePath: string): Promise<BlotAsset[]> {
   const fullPath = path.resolve(filePath);
   const baseName = path.basename(fullPath);
   const lower = baseName.toLowerCase();
   const rawBytes = toUint8Copy(fs.readFileSync(fullPath));
+
+  if (lower.endsWith('.scn') || lower.endsWith('.mscn')) {
+    const assets = await parseBioRadScnBytes(rawBytes, baseName);
+    return assets.map((a) => ({ ...a, sourceFullPath: fullPath }));
+  }
 
   if (lower.endsWith('.zip')) {
     const assets = await parseLicorZipBytes(rawBytes, baseName);
@@ -157,7 +172,67 @@ export async function parseBlotFileNode(filePath: string): Promise<BlotAsset[]> 
     ];
   }
 
-  throw new Error(`Unsupported blot file format: ${baseName} (supported: .zip, .tif, .tiff, .png)`);
+  throw new Error(
+    `Unsupported blot file format: ${baseName} (supported: .zip, .scn, .mscn, .tif, .tiff, .png)`
+  );
+}
+
+const SUPPORTED_NODE_EXT_RE = /\.(zip|scn|mscn|tiff?|png)$/i;
+
+/**
+ * Decode multiple blot files (and/or directories containing blot files) from disk.
+ * Standalone TIFF files sharing a directory + stem + dimensions with distinct recognized
+ * channel names (e.g. Thermo iBright Analysis TIFF exports) are grouped into a single BlotAsset.
+ */
+export async function parseBlotFilesNode(filePaths: string[]): Promise<BlotAsset[]> {
+  const expanded: string[] = [];
+  for (const fp of filePaths) {
+    const resolved = path.resolve(fp);
+    const stat = fs.statSync(resolved);
+    if (stat.isDirectory()) {
+      const entries = fs.readdirSync(resolved).sort();
+      for (const name of entries) {
+        if (name.startsWith('._') || name.startsWith('.')) continue;
+        const full = path.join(resolved, name);
+        if (fs.statSync(full).isFile() && SUPPORTED_NODE_EXT_RE.test(name)) {
+          expanded.push(full);
+        }
+      }
+    } else {
+      expanded.push(resolved);
+    }
+  }
+
+  const results: { order: number; assets: BlotAsset[] }[] = [];
+  const tiffItems: { order: number; input: TiffBatchInput }[] = [];
+
+  for (let i = 0; i < expanded.length; i++) {
+    const fullPath = expanded[i];
+    const baseName = path.basename(fullPath);
+    const lower = baseName.toLowerCase();
+    if (lower.endsWith('.tif') || lower.endsWith('.tiff')) {
+      const rawBytes = toUint8Copy(fs.readFileSync(fullPath));
+      tiffItems.push({
+        order: i,
+        input: {
+          rawBytes,
+          fileName: baseName,
+          folder: path.dirname(fullPath),
+          fullPath,
+        },
+      });
+    } else {
+      results.push({ order: i, assets: await parseBlotFileNode(fullPath) });
+    }
+  }
+
+  if (tiffItems.length > 0) {
+    const grouped = await parseTiffBatchToBlotAssets(tiffItems.map((t) => t.input));
+    results.push({ order: tiffItems[0].order, assets: grouped });
+  }
+
+  results.sort((a, b) => a.order - b.order);
+  return results.flatMap((r) => r.assets);
 }
 
 function refTintRgb(color: ReferenceColor): [number, number, number] {
@@ -239,14 +314,15 @@ export function renderStripFullBlotRgba(
     blot.channels[strip.referenceChannel]
   ) {
     const refCh = blot.channels[strip.referenceChannel];
+    const refInvert = detectIsBrightBg(refCh);
     const refLevels: LevelsSettings = strip.referenceLevels ?? {
       ...computeAutoLevels(refCh),
-      invert: false,
+      invert: refInvert,
       colormap: 'grayscale',
     };
     const refImg = renderChannelRotatedRgba(
       refCh,
-      { ...refLevels, invert: false, colormap: 'grayscale' },
+      { ...refLevels, invert: refInvert, colormap: 'grayscale' },
       strip.rotationDeg,
       strip.flipH,
       strip.flipV

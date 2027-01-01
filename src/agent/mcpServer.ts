@@ -62,7 +62,7 @@ const TOOL_DEFINITIONS: McpToolDefinition[] = [
   {
     name: 'blot_open_or_create',
     description:
-      'Open an existing BlotWizard .bwz.zip bundle OR create a new in-memory session and import raw LI-COR .zip, .tif, or .png files (plus optional Excel metadata).',
+      'Open an existing BlotWizard .bwz.zip bundle OR create a new in-memory session and import raw LI-COR .zip, Bio-Rad .scn/.mscn, multi-channel .tif folders/files, or .png files (plus optional Excel metadata).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -71,7 +71,7 @@ const TOOL_DEFINITIONS: McpToolDefinition[] = [
         inputPaths: {
           type: 'array',
           items: { type: 'string' },
-          description: 'Raw blot files (.zip, .tif, .tiff, .png) to import.',
+          description: 'Raw blot files (.zip, .scn, .mscn, .tif, .tiff, .png) or folders to import.',
         },
         excelPath: { type: 'string', description: 'Optional .xlsx metadata/lanes template to import.' },
         includePreviews: { type: 'boolean', description: 'Include low-res LI-COR preview scans (default false).' },

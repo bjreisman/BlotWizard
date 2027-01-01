@@ -225,7 +225,7 @@ export const TopBar: React.FC = () => {
           ref={fileInputRef}
           type="file"
           multiple
-          accept=".zip,.tif,.tiff,.png,.jpg,.jpeg,.webp,.xlsx,.csv"
+          accept=".zip,.scn,.mscn,.tif,.tiff,.png,.jpg,.jpeg,.webp,.xlsx,.csv"
           className="hidden"
           onChange={(e) => {
             if (e.target.files) void importFiles(e.target.files);
@@ -234,7 +234,7 @@ export const TopBar: React.FC = () => {
         />
         <button
           onClick={() => void handleImportClick()}
-          title="Import LI-COR .zip, TIFF/PNG scans, Excel (.xlsx), or saved .bwz.zip bundle"
+          title="Import LI-COR .zip, Bio-Rad .scn/.mscn, TIFF/PNG scans, Excel (.xlsx), or saved .bwz.zip bundle"
           className="px-2.5 py-1.5 rounded text-xs font-medium text-[var(--fg)] bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] flex items-center gap-1.5"
         >
           <Upload className="w-3.5 h-3.5 text-[var(--accent-text)]" />

@@ -6,7 +6,13 @@ import {
   type RawChannelBuffer,
   makeId,
 } from '../types/project';
+import { parseBioRadScnBytes } from './bioradScnParser';
 import { float16ToFloat32 } from './float16';
+import {
+  type TiffBatchInput,
+  parseTiffBatchToBlotAssets,
+  parseTiffBytesToBlotAsset,
+} from './multiChannelTiffParser';
 import { sha256Hex } from './sha256';
 import { computeChannelStats, decodeTiff } from './tiffDecoder';
 
@@ -98,6 +104,70 @@ export async function parseLicorZipBytes(
     string,
     { folder: string; stem: string; acq?: string; tifs: Map<string, string> }
   >();
+
+  // If this ZIP has NO LI-COR metadata files, also support generic multi-channel TIFF / Bio-Rad SCN archives
+  let hasAnyAcqFile = false;
+  let hasAnyLicorChannelTiff = false;
+  let hasAnyNonLicorTiff = false;
+  const genericScnPaths: string[] = [];
+  const genericTiffPaths: { path: string; folder: string; baseName: string }[] = [];
+
+  for (const path of Object.keys(zip.files)) {
+    const entry = zip.files[path];
+    if (entry.dir) continue;
+    if (path.startsWith('__MACOSX/') || path.includes('/__MACOSX/')) continue;
+    const baseName = path.split('/').pop() ?? path;
+    if (baseName.startsWith('._')) continue;
+    const folder = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : 'root';
+    if (/_acq\.txt$/i.test(baseName)) hasAnyAcqFile = true;
+    else if (/_(700|800|600|520|488|chemi|white)\.tiff?$/i.test(baseName)) {
+      hasAnyLicorChannelTiff = true;
+      genericTiffPaths.push({ path, folder, baseName });
+    } else if (/\.(scn|mscn)$/i.test(baseName)) {
+      genericScnPaths.push(path);
+    } else if (/\.tiff?$/i.test(baseName)) {
+      hasAnyNonLicorTiff = true;
+      genericTiffPaths.push({ path, folder, baseName });
+    }
+  }
+
+  if (
+    !hasAnyAcqFile &&
+    (genericScnPaths.length > 0 || hasAnyNonLicorTiff || !hasAnyLicorChannelTiff) &&
+    (genericScnPaths.length > 0 || genericTiffPaths.length > 0)
+  ) {
+    const out: BlotAsset[] = [];
+    for (const scnPath of genericScnPaths.sort()) {
+      const baseName = scnPath.split('/').pop() ?? scnPath;
+      const scnBytes = await zip.file(scnPath)!.async('uint8array');
+      const scnAssets = await parseBioRadScnBytes(scnBytes, baseName);
+      out.push(
+        ...scnAssets.map((a) => ({
+          ...a,
+          sourceFileName: `${sourceFileName}/${scnPath}`,
+        }))
+      );
+    }
+    if (genericTiffPaths.length > 0) {
+      const sortedTiffs = [...genericTiffPaths].sort((a, b) => a.path.localeCompare(b.path));
+      const inputs: TiffBatchInput[] = [];
+      for (const t of sortedTiffs) {
+        inputs.push({
+          rawBytes: await zip.file(t.path)!.async('uint8array'),
+          fileName: t.baseName,
+          folder: t.folder,
+        });
+      }
+      const tiffAssets = await parseTiffBatchToBlotAssets(inputs);
+      out.push(
+        ...tiffAssets.map((a) => ({
+          ...a,
+          sourceFileName: `${sourceFileName}/${a.sourceFileName}`,
+        }))
+      );
+    }
+    return out;
+  }
 
   for (const path of Object.keys(zip.files)) {
     const entry = zip.files[path];
@@ -272,63 +342,13 @@ export async function parseLicorZipBytes(
 }
 
 /**
- * Decode a standalone TIFF file into a single-channel BlotAsset.
+ * Decode a standalone TIFF file (single-page or multi-page) into a BlotAsset.
  */
 export async function parseStandaloneTiffBytes(
   rawBytes: Uint8Array,
   fileName: string
 ): Promise<BlotAsset> {
-  const decoded = decodeTiff(rawBytes);
-  const sha256 = await sha256Hex(rawBytes);
-
-  // Detect channel hint from filename if present
-  let chName = 'gray';
-  if (/700/i.test(fileName)) chName = '700';
-  else if (/800/i.test(fileName)) chName = '800';
-
-  // Detect whether TIFF is already black-on-white (bright median)
-  const isBrightBg = decoded.p50 > (decoded.min + decoded.max) * 0.5;
-  const stats = decoded;
-
-  const channel: RawChannelBuffer = {
-    channelName: chName,
-    width: decoded.width,
-    height: decoded.height,
-    data: decoded.data,
-    min: stats.min,
-    max: stats.max,
-    p01: stats.p01,
-    p15: stats.p15,
-    p50: stats.p50,
-    p99: stats.p99,
-    p996: stats.p996,
-    p999: stats.p999,
-    bitDepth: decoded.bitDepth,
-    sampleFormat: decoded.sampleFormat,
-    sha256,
-    originalFileName: fileName,
-    rawBytes,
-    defaultLevels: {
-      min: isBrightBg ? stats.p01 : stats.p15,
-      max: isBrightBg ? stats.p999 : stats.p996,
-      gamma: 1.0,
-      invert: !isBrightBg,
-    },
-  };
-
-  return {
-    id: makeId('blot'),
-    name: fileName.replace(/\.tiff?$/i, ''),
-    sourceFileName: fileName,
-    isPreview: false,
-    width: decoded.width,
-    height: decoded.height,
-    channels: { [chName]: channel },
-    acquisition: {
-      resolution: decoded.xResolution ? `${Math.round(decoded.xResolution)} dpi` : undefined,
-      remarks: fileName,
-    },
-  };
+  return parseTiffBytesToBlotAsset(rawBytes, fileName);
 }
 
 /**
@@ -392,10 +412,14 @@ export async function parseRasterImageFile(file: File): Promise<BlotAsset> {
 }
 
 /**
- * Unified importer for File objects (supports LI-COR .zip, .tif/.tiff, .png/.jpg/.webp).
+ * Unified importer for File objects (supports LI-COR .zip, Bio-Rad .scn/.mscn, .tif/.tiff, .png/.jpg/.webp).
  */
 export async function importBlotFile(file: File): Promise<BlotAsset[]> {
   const name = file.name.toLowerCase();
+  if (name.endsWith('.scn') || name.endsWith('.mscn')) {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    return parseBioRadScnBytes(bytes, file.name);
+  }
   if (name.endsWith('.zip')) {
     const bytes = new Uint8Array(await file.arrayBuffer());
     return parseLicorZipBytes(bytes, file.name);
@@ -408,4 +432,50 @@ export async function importBlotFile(file: File): Promise<BlotAsset[]> {
     return [await parseRasterImageFile(file)];
   }
   throw new Error(`Unsupported file format: ${file.name}`);
+}
+
+/**
+ * Batch importer for multiple File objects.
+ * Standalone TIFFs sharing a stem + folder + dimensions with distinct recognized channel names
+ * (e.g. Thermo iBright Analysis TIFF exports) are grouped into a single multi-channel BlotAsset.
+ */
+export async function importBlotFiles(
+  files: File[],
+  sourceHints?: Record<string, { fullPath: string; parentDir: string }>
+): Promise<BlotAsset[]> {
+  const results: { order: number; assets: BlotAsset[] }[] = [];
+  const tiffItems: { order: number; input: TiffBatchInput }[] = [];
+
+  for (let i = 0; i < files.length; i++) {
+    const file = files[i];
+    const lower = file.name.toLowerCase();
+    const hint = sourceHints?.[file.name];
+    if (lower.endsWith('.tif') || lower.endsWith('.tiff')) {
+      const rawBytes = new Uint8Array(await file.arrayBuffer());
+      tiffItems.push({
+        order: i,
+        input: {
+          rawBytes,
+          fileName: file.name,
+          folder: hint?.parentDir ?? '',
+          fullPath: hint?.fullPath,
+        },
+      });
+    } else {
+      const assets = await importBlotFile(file);
+      if (hint) {
+        for (const a of assets) a.sourceFullPath = hint.fullPath;
+      }
+      results.push({ order: i, assets });
+    }
+  }
+
+  if (tiffItems.length > 0) {
+    const grouped = await parseTiffBatchToBlotAssets(tiffItems.map((t) => t.input));
+    // Place grouped TIFFs starting at the first TIFF's position
+    results.push({ order: tiffItems[0].order, assets: grouped });
+  }
+
+  results.sort((a, b) => a.order - b.order);
+  return results.flatMap((r) => r.assets);
 }

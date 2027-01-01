@@ -12,6 +12,7 @@ import {
   type StripLaneMark,
   type StripQuantSettings,
   createDefaultQuantificationSettings,
+  formatChannelDisplayName,
   getStripAntibodyForChannel,
   makeQuantBandTargetKey,
   makeQuantTargetKey,
@@ -165,16 +166,18 @@ export function listQuantTargets(
       const dc = s.dualChannels;
       if (dc.show700 && blot.channels[dc.ch700Key]) {
         const abTarget = getStripAntibodyForChannel(s, dc.ch700Key).target?.trim();
-        const label = abTarget ? `${abTarget} (${dc.ch700Key} nm)` : `${s.name} (${dc.ch700Key} nm)`;
+        const chLabel = formatChannelDisplayName(dc.ch700Key);
+        const label = abTarget ? `${abTarget} (${chLabel})` : `${s.name} (${chLabel})`;
         pushBaseAndExtras(s, dc.ch700Key, label, true);
       }
       if (dc.show800 && blot.channels[dc.ch800Key]) {
         const abTarget = getStripAntibodyForChannel(s, dc.ch800Key).target?.trim();
-        const label = abTarget ? `${abTarget} (${dc.ch800Key} nm)` : `${s.name} (${dc.ch800Key} nm)`;
+        const chLabel = formatChannelDisplayName(dc.ch800Key);
+        const label = abTarget ? `${abTarget} (${chLabel})` : `${s.name} (${chLabel})`;
         pushBaseAndExtras(s, dc.ch800Key, label, true);
       }
     } else if (blot.channels[s.channel]) {
-      const chSuffix = s.channel === 'gray' ? '' : ` (${s.channel} nm)`;
+      const chSuffix = s.channel === 'gray' ? '' : ` (${formatChannelDisplayName(s.channel)})`;
       pushBaseAndExtras(s, s.channel, `${s.name}${chSuffix}`, false);
     }
   }

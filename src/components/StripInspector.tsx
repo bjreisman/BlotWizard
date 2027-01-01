@@ -20,6 +20,7 @@ import {
   LAB_WORKFLOW_SUGGESTIONS,
   LADDER_PRESETS,
   type ReferenceColor,
+  formatChannelDisplayName,
 } from '../types/project';
 import { computeAutoLevels } from '../lib/imageRenderer';
 import { resolveStripLaneMarks } from '../lib/laneDetection';
@@ -161,7 +162,7 @@ export const StripInspector: React.FC = () => {
                 }`}
               >
                 <span className={`w-2.5 h-2.5 rounded-full ${is700On ? 'bg-rose-500' : 'bg-slate-400/50'}`} />
-                <span>{dc.ch700Key} nm</span>
+                <span>{formatChannelDisplayName(dc.ch700Key)}</span>
               </button>
               <button
                 onClick={() => toggleStripDualChannel(strip.id, dc.ch800Key)}
@@ -172,7 +173,7 @@ export const StripInspector: React.FC = () => {
                 }`}
               >
                 <span className={`w-2.5 h-2.5 rounded-full ${is800On ? 'bg-emerald-500' : 'bg-slate-400/50'}`} />
-                <span>{dc.ch800Key} nm</span>
+                <span>{formatChannelDisplayName(dc.ch800Key)}</span>
               </button>
             </div>
             <div className="text-[10px] text-[var(--fg-muted)] text-center">
@@ -241,7 +242,7 @@ export const StripInspector: React.FC = () => {
             className="w-full py-1 px-2 rounded bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] text-[10.5px] text-[var(--fg)] flex items-center justify-center gap-1.5"
           >
             <Copy className="w-3 h-3 text-[var(--accent-text)]" />
-            <span>Duplicate crop & markers to {otherChannels[0]} nm</span>
+            <span>Duplicate crop & markers to {formatChannelDisplayName(otherChannels[0])}</span>
           </button>
         )}
       </section>
@@ -404,7 +405,7 @@ export const StripInspector: React.FC = () => {
         {!isDualMode && otherChannels.length > 0 && refCh && (
           <div className="bg-[var(--bg-card)] border border-[var(--border)] rounded p-2 space-y-1.5">
             <label className="flex items-center justify-between text-[10.5px] cursor-pointer">
-              <span className="text-[var(--fg-secondary)]">Peek {strip.referenceChannel} nm ladder overlay</span>
+              <span className="text-[var(--fg-secondary)]">Peek {strip.referenceChannel ? formatChannelDisplayName(strip.referenceChannel) : ''} ladder overlay</span>
               <input
                 type="checkbox"
                 checked={strip.showReferenceOverlay}
@@ -735,10 +736,10 @@ export const StripInspector: React.FC = () => {
             {isDualMode && dc && (
               <div className="grid grid-cols-2 gap-1 bg-[var(--bg-panel-bar)] border border-[var(--border)] rounded p-0.5 text-[10.5px]">
                 <button onClick={() => setAbChannelTab('primary')} className={`py-1 rounded font-medium ${abChannelTab === 'primary' ? 'bg-[var(--ch700-bg)] text-[var(--ch700-fg)]' : 'text-[var(--fg-muted)]'}`}>
-                  {dc.ch700Key} nm Ab
+                  {formatChannelDisplayName(dc.ch700Key)} Ab
                 </button>
                 <button onClick={() => setAbChannelTab('secondary')} className={`py-1 rounded font-medium ${abChannelTab === 'secondary' ? 'bg-[var(--ch800-bg)] text-[var(--ch800-fg)]' : 'text-[var(--fg-muted)]'}`}>
-                  {dc.ch800Key} nm Ab
+                  {formatChannelDisplayName(dc.ch800Key)} Ab
                 </button>
               </div>
             )}
@@ -746,7 +747,7 @@ export const StripInspector: React.FC = () => {
             <div className="grid grid-cols-2 gap-1.5 text-[10.5px]">
               {isDualMode && (
                 <label className="col-span-2 space-y-0.5">
-                  <span className="text-[10px] text-[var(--fg-muted)]">Target ({abChannelTab === 'secondary' ? dc?.ch800Key : dc?.ch700Key} nm)</span>
+                  <span className="text-[10px] text-[var(--fg-muted)]">Target ({abChannelTab === 'secondary' ? (dc ? formatChannelDisplayName(dc.ch800Key) : '') : (dc ? formatChannelDisplayName(dc.ch700Key) : '')})</span>
                   <input type="text" value={activeAb.target} onChange={(e) => updateActiveAb('target', e.target.value)} placeholder="Protein target" className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded px-1.5 py-1 text-[var(--fg)] placeholder:text-[var(--fg-muted)] placeholder:opacity-60" />
                 </label>
               )}

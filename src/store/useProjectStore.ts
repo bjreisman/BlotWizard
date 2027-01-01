@@ -27,10 +27,12 @@ import {
   createDefaultFigureSettings,
   createDefaultMetadata,
   createDefaultQuantificationSettings,
+  formatChannelDisplayName,
   makeId,
   makeQuantBandTargetKey,
   parseFilenameSuggestions,
   parseQuantTargetKey,
+  pickPreferredLadderChannel,
   resolveDualChannelPair,
   seedStripChannelAntibodies,
   syncStripLegacyAntibodies,
@@ -59,7 +61,7 @@ import {
   resolveStripLaneMarks,
   stripsShareHorizontalGel,
 } from '../lib/laneDetection';
-import { importBlotFile } from '../lib/licorParser';
+import { importBlotFiles } from '../lib/licorParser';
 import { exportProjectBundle, importProjectBundle } from '../lib/projectBundle';
 import {
   autoFitBandRois,
@@ -210,6 +212,7 @@ interface ProjectStore {
   openSavedSessionViaNativeOrFallback: () => Promise<boolean>;
   importFiles: (files: FileList | File[], sourceHints?: Record<string, { fullPath: string; parentDir: string }>) => Promise<void>;
   importExcelFile: (file: File) => Promise<void>;
+  mergeBlotsAsChannels: (blotIds: string[]) => string | null;
   removeBlot: (blotId: string) => void;
 
   chooseWorkspaceFolder: () => Promise<void>;
@@ -613,7 +616,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
         return;
       }
 
-      const added: BlotAsset[] = [];
+      const blotFiles: File[] = [];
       let detectedParentDir: string | null = get().sourceParentDir;
       let suggestionSourceFile = '';
 
@@ -627,13 +630,11 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
           detectedParentDir = hint.parentDir;
         }
         if (!suggestionSourceFile) suggestionSourceFile = file.name;
-
-        const res = await importBlotFile(file);
-        for (const asset of res) {
-          if (hint) asset.sourceFullPath = hint.fullPath;
-          added.push(asset);
-        }
+        blotFiles.push(file);
       }
+
+      const added: BlotAsset[] =
+        blotFiles.length > 0 ? await importBlotFiles(blotFiles, sourceHints) : [];
 
       if (added.length === 0) {
         set({ isImporting: false });
@@ -714,6 +715,104 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
     } catch (err) {
       set({ importError: err instanceof Error ? err.message : String(err) });
     }
+  },
+
+  mergeBlotsAsChannels: (blotIds) => {
+    const state = get();
+    const uniqueIds = Array.from(new Set(blotIds));
+    const targets = uniqueIds
+      .map((id) => state.blots.find((b) => b.id === id))
+      .filter((b): b is BlotAsset => Boolean(b));
+    if (targets.length < 2) {
+      set({ importError: 'Select at least 2 blots with matching dimensions to combine as channels.' });
+      return null;
+    }
+    const { width, height } = targets[0];
+    const mismatch = targets.find((b) => b.width !== width || b.height !== height);
+    if (mismatch) {
+      set({
+        importError: `Cannot combine blots with different dimensions: "${targets[0].name}" is ${width}×${height}, "${mismatch.name}" is ${mismatch.width}×${mismatch.height}.`,
+      });
+      return null;
+    }
+
+    get().pushUndoSnapshot();
+    const usedKeys = new Set<string>();
+    const mergedChannels: BlotAsset['channels'] = {};
+    const channelKeyRemap = new Map<string, string>(); // `${blotId}::${oldCh}` -> newCh
+
+    for (const blot of targets) {
+      for (const [oldCh, buf] of Object.entries(blot.channels)) {
+        let key = oldCh;
+        if (key === 'gray' || usedKeys.has(key)) {
+          const cleanName = blot.name
+            .toLowerCase()
+            .replace(/[^a-z0-9_-]+/g, '_')
+            .replace(/^_+|_+$/g, '');
+          const candidate = key === 'gray' && cleanName ? cleanName : `${key}_${cleanName || 'ch'}`;
+          key = usedKeys.has(candidate) ? `ch${usedKeys.size + 1}` : candidate;
+          let suffix = 2;
+          const base = key;
+          while (usedKeys.has(key)) key = `${base}_${suffix++}`;
+        }
+        usedKeys.add(key);
+        channelKeyRemap.set(`${blot.id}::${oldCh}`, key);
+        mergedChannels[key] = { ...buf, channelName: key };
+      }
+    }
+
+    const newBlotId = makeId('blot');
+    const mergedName =
+      targets.length === 2
+        ? `${targets[0].name} + ${targets[1].name}`
+        : `${targets[0].name} (${Object.keys(mergedChannels).length} ch)`;
+    const mergedBlot: BlotAsset = {
+      id: newBlotId,
+      name: mergedName,
+      sourceFileName: targets.map((b) => b.sourceFileName).join(' + '),
+      sourceFullPath: targets[0].sourceFullPath,
+      isPreview: targets.every((b) => b.isPreview),
+      width,
+      height,
+      channels: mergedChannels,
+      acquisition: { ...targets[0].acquisition },
+    };
+
+    const mergedIdSet = new Set(targets.map((b) => b.id));
+    set((s) => {
+      const nextBlots = [...s.blots.filter((b) => !mergedIdSet.has(b.id)), mergedBlot];
+      const nextStrips = s.strips.map((st) => {
+        if (!mergedIdSet.has(st.blotId)) return st;
+        const mappedPrimary = channelKeyRemap.get(`${st.blotId}::${st.channel}`) ?? st.channel;
+        const mappedRef = st.referenceChannel
+          ? channelKeyRemap.get(`${st.blotId}::${st.referenceChannel}`) ?? st.referenceChannel
+          : undefined;
+        let nextDual = st.dualChannels;
+        if (nextDual) {
+          nextDual = {
+            ...nextDual,
+            ch700Key: channelKeyRemap.get(`${st.blotId}::${nextDual.ch700Key}`) ?? nextDual.ch700Key,
+            ch800Key: channelKeyRemap.get(`${st.blotId}::${nextDual.ch800Key}`) ?? nextDual.ch800Key,
+          };
+        }
+        return {
+          ...st,
+          blotId: newBlotId,
+          channel: mappedPrimary,
+          referenceChannel: mappedRef,
+          dualChannels: nextDual,
+        };
+      });
+      return {
+        blots: nextBlots,
+        strips: nextStrips,
+        selectedBlotId: newBlotId,
+      };
+    });
+    get().showToast(
+      `Combined ${targets.length} blots into "${mergedName}" (${Object.keys(mergedChannels).map(formatChannelDisplayName).join(' / ')})`
+    );
+    return newBlotId;
   },
 
   removeBlot: (blotId) => {
@@ -969,11 +1068,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
 
     const ch = blot.channels[chKey];
     const auto = computeAutoLevels(ch);
-    const otherChannels = Object.keys(blot.channels).filter((k) => k !== chKey);
-    const refChannel =
-      chKey === '800' && otherChannels.includes('700')
-        ? '700'
-        : otherChannels[0];
+    const refChannel = pickPreferredLadderChannel(blot, chKey);
 
     const defaultCrop: CropRect = options?.cropOverride ?? {
       x: Math.round(ch.width * 0.05),
@@ -1011,7 +1106,9 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
       options?.name ??
       (displayMode === 'dual' && dualChannels
         ? `Strip ${get().strips.length + 1}`
-        : `${chKey === 'gray' ? `Strip ${get().strips.length + 1}` : `${chKey} nm`}`);
+        : chKey === 'gray'
+          ? `Strip ${get().strips.length + 1}`
+          : formatChannelDisplayName(chKey));
 
     const strip: BlotStrip = {
       id: stripId,
@@ -1066,15 +1163,11 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
     const ch = blot.channels[chKey];
     const dims = getRotatedDimensions(ch.width, ch.height, src.rotationDeg);
     const levels = chKey === src.channel ? structuredClone(src.levels) : computeAutoLevels(ch);
-    const otherChannels = Object.keys(blot.channels).filter((k) => k !== chKey);
-    const refChannel =
-      chKey === '800' && otherChannels.includes('700')
-        ? '700'
-        : otherChannels[0];
+    const refChannel = pickPreferredLadderChannel(blot, chKey);
 
     const newY = Math.max(0, Math.min(dims.height - src.crop.height, src.crop.y + offsetY));
     const newId = makeId('strip');
-    const newName = chKey !== src.channel ? `${chKey} nm` : `${src.name} copy`;
+    const newName = chKey !== src.channel ? formatChannelDisplayName(chKey) : `${src.name} copy`;
 
     const copy: BlotStrip = {
       ...structuredClone(src),
@@ -1104,7 +1197,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
     });
     get().showToast(
       chKey !== src.channel
-        ? `Duplicated crop & markers to ${chKey} nm`
+        ? `Duplicated crop & markers to ${formatChannelDisplayName(chKey)}`
         : `Duplicated strip "${src.name}"`
     );
     return newId;

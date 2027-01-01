@@ -96,6 +96,8 @@ export interface RawChannelBuffer {
   originalFileName: string;
   rawBytes: Uint8Array;
   defaultLevels?: DefaultLevels;
+  rawEncoding?: { format: 'uint8' | 'uint16_le' | 'uint16_be' };
+  tiffPageIndex?: number;
 }
 
 export interface AcquisitionMetadata {
@@ -580,7 +582,7 @@ export function parseFilenameSuggestions(
     suggestions.title = remarks.trim();
   } else {
     const cleaned = fileName
-      .replace(/\.(zip|tiff?|png|jpe?g|webp)$/i, '')
+      .replace(/\.(zip|mscn|scn|tiff?|png|jpe?g|webp)$/i, '')
       .replace(/^\d{8}[_-]?/, '')
       .replace(/[_-]?blots?$/i, '')
       .replace(/^[_-]+|[_-]+$/g, '')
@@ -595,9 +597,103 @@ export function makeId(prefix = 'id'): string {
   return `${prefix}_${Math.random().toString(36).slice(2, 9)}${Date.now().toString(36).slice(-4)}`;
 }
 
+const COLORIMETRIC_OR_LADDER_CHANNELS = new Set([
+  'colorimetric',
+  'white',
+  'visible',
+  'brightfield',
+  'marker',
+  'ladder',
+]);
+
+const NAMED_CHANNEL_LABELS: Record<string, string> = {
+  gray: 'Gray',
+  chemi: 'Chemi',
+  chemiluminescence: 'Chemi',
+  colorimetric: 'Colorimetric',
+  white: 'White',
+  visible: 'Visible',
+  brightfield: 'Brightfield',
+  marker: 'Marker',
+  ladder: 'Ladder',
+  'stain-free': 'Stain-Free',
+  stainfree: 'Stain-Free',
+  cy2: 'Cy2',
+  cy3: 'Cy3',
+  cy5: 'Cy5',
+  cy7: 'Cy7',
+  dapi: 'DAPI',
+  fitc: 'FITC',
+  tritc: 'TRITC',
+  gfp: 'GFP',
+  rfp: 'RFP',
+  red: 'Red',
+  green: 'Green',
+  blue: 'Blue',
+  txr: 'TxR',
+  'far-red': 'Far-Red',
+  'near-ir': 'Near-IR',
+};
+
+/**
+ * Format a channel key for display in UI labels, tables, and exports.
+ * Pure numeric keys (e.g. '700', '800', '488') render as '<key> nm'.
+ */
+export function formatChannelDisplayName(channelKey: string): string {
+  const trimmed = channelKey.trim();
+  if (/^\d+$/.test(trimmed)) return `${trimmed} nm`;
+  const lower = trimmed.toLowerCase();
+  if (NAMED_CHANNEL_LABELS[lower]) return NAMED_CHANNEL_LABELS[lower];
+  return trimmed
+    .replace(/[_-]+/g, ' ')
+    .replace(/\b[a-z]/g, (c) => c.toUpperCase());
+}
+
+/**
+ * Returns true for visible/brightfield/colorimetric/marker channels typically used as MW ladders.
+ */
+export function isColorimetricOrLadderChannel(channelKey: string): boolean {
+  return COLORIMETRIC_OR_LADDER_CHANNELS.has(channelKey.trim().toLowerCase());
+}
+
+/**
+ * Pick the preferred molecular-weight ladder / reference channel on a blot.
+ * Prefers LI-COR '700', then colorimetric/marker/visible channels, then the first other channel.
+ */
+export function pickPreferredLadderChannel(
+  blot: BlotAsset,
+  excludeKey?: string
+): string | undefined {
+  const keys = Object.keys(blot.channels).filter((k) => k !== excludeKey);
+  if (keys.length === 0) return undefined;
+  if (keys.includes('700')) return '700';
+  const ladder = keys.find((k) => isColorimetricOrLadderChannel(k));
+  if (ladder) return ladder;
+  return keys[0];
+}
+
+/**
+ * Pick the preferred primary target/signal channel on a blot.
+ * Prefers LI-COR '800', then 'chemi', then any non-ladder / non-'700' channel, then first available.
+ */
+export function pickPreferredSignalChannel(blot: BlotAsset): string {
+  const keys = Object.keys(blot.channels);
+  if (keys.length === 0) return 'gray';
+  if (keys.includes('800')) return '800';
+  const chemi = keys.find((k) => {
+    const l = k.toLowerCase();
+    return l === 'chemi' || l.startsWith('chemi');
+  });
+  if (chemi) return chemi;
+  const nonLadder = keys.find((k) => k !== '700' && !isColorimetricOrLadderChannel(k));
+  if (nonLadder) return nonLadder;
+  return keys[0];
+}
+
 /**
  * Pick two distinct channel keys for dual-channel display.
  * Guarantees ch700Key !== ch800Key even for non-standard pairs like ['800', 'white'].
+ * Places colorimetric/ladder reference channels in slot 1 (ch700Key) and signal in slot 2 (ch800Key).
  */
 export function resolveDualChannelPair(
   blot: BlotAsset
@@ -606,6 +702,11 @@ export function resolveDualChannelPair(
   if (keys.length < 2) return null;
   if (keys.includes('700') && keys.includes('800')) {
     return { ch700Key: '700', ch800Key: '800' };
+  }
+  const ladderKey = keys.find((k) => isColorimetricOrLadderChannel(k));
+  const signalKey = keys.find((k) => !isColorimetricOrLadderChannel(k));
+  if (ladderKey && signalKey) {
+    return { ch700Key: ladderKey, ch800Key: signalKey };
   }
   if (keys.includes('800')) {
     const other = keys.find((k) => k !== '800')!;
@@ -754,10 +855,15 @@ export function formatStripChannelLabel(strip: BlotStrip): string {
     const active: string[] = [];
     if (strip.dualChannels.show700) active.push(strip.dualChannels.ch700Key);
     if (strip.dualChannels.show800) active.push(strip.dualChannels.ch800Key);
-    if (active.length === 2) return `${active[0]}+${active[1]} nm (${strip.dualColorScheme})`;
-    if (active.length === 1) return `${active[0]} nm`;
+    if (active.length === 2) {
+      if (active.every((k) => /^\d+$/.test(k.trim()))) {
+        return `${active[0]}+${active[1]} nm (${strip.dualColorScheme})`;
+      }
+      return `${formatChannelDisplayName(active[0])}+${formatChannelDisplayName(active[1])} (${strip.dualColorScheme})`;
+    }
+    if (active.length === 1) return formatChannelDisplayName(active[0]);
   }
-  return strip.channel === 'gray' ? 'Gray' : `${strip.channel} nm`;
+  return formatChannelDisplayName(strip.channel);
 }
 
 export function isStripLinear(strip: BlotStrip): boolean {

@@ -212,7 +212,7 @@ export function createLocalWorkspaceMiddleware(options: LocalWorkspaceMiddleware
             'return POSIX path of chosenFile',
           ]
         : [
-            'set chosenFiles to choose file with prompt "Select LI-COR .zip, TIFF, PNG, or Excel files" of type {"zip", "tif", "tiff", "png", "jpg", "jpeg", "xlsx", "csv"} with multiple selections allowed',
+            'set chosenFiles to choose file with prompt "Select LI-COR .zip, Bio-Rad .scn/.mscn, TIFF, PNG, or Excel files" of type {"zip", "scn", "mscn", "tif", "tiff", "png", "jpg", "jpeg", "xlsx", "csv"} with multiple selections allowed',
             'set outPaths to {}',
             'repeat with f in chosenFiles',
             '  set end of outPaths to POSIX path of f',
