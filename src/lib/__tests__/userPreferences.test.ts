@@ -1,5 +1,8 @@
 // @vitest-environment jsdom
+import React, { act } from 'react';
+import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { App } from '../../App';
 import {
   USER_PREFERENCES_EXPORT_FORMAT,
   USER_PREFERENCES_STORAGE_KEY,
@@ -10,6 +13,7 @@ import {
   getDropdownOptions,
   getEffectiveStandardProtocol,
   getPreferredSecondaryForChannel,
+  isBuiltInLadderPresetId,
   listAllLadderPresets,
   loadUserPreferences,
   parseImportedUserPreferences,
@@ -22,6 +26,8 @@ import {
 } from '../userPreferences';
 import { createDefaultFigureSettings } from '../../types/project';
 import { useProjectStore } from '../../store/useProjectStore';
+
+(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 describe('userPreferences persistence, defaults, custom ladders, and dropdown ordering', () => {
   beforeEach(() => {
@@ -247,5 +253,170 @@ describe('userPreferences persistence, defaults, custom ladders, and dropdown or
     expect(reloaded.workflow.defaultTransferConditions).toBe('Trans-Blot Turbo (Mixed MW)');
     expect(reloaded.workflow.defaultSecondary800).toBe('IRDye 800CW Goat anti-Rabbit');
     expect(reloaded.workflow.customLadders[0].name).toBe('MagicMark XP');
+  });
+
+  it('rejects inherited Object.prototype property names as ladder presets and safely falls back', () => {
+    for (const badKey of ['toString', 'constructor', 'valueOf', 'hasOwnProperty', '__proto__']) {
+      expect(isBuiltInLadderPresetId(badKey)).toBe(false);
+
+      // Direct resolveLadderPreset must return a valid ladder with a kDa array
+      const resolved = resolveLadderPreset(badKey, []);
+      expect(resolved.id).toBe('biorad_all_blue');
+      expect(Array.isArray(resolved.kDas)).toBe(true);
+      expect(resolved.kDas.length).toBeGreaterThan(0);
+
+      // Importing a JSON file with an inherited key as defaultMwPreset falls back safely
+      const res = useProjectStore.getState().importUserPreferencesJson(
+        JSON.stringify({ workflow: { defaultMwPreset: badKey } })
+      );
+      expect(res.ok).toBe(true);
+      expect(useProjectStore.getState().activeMwPreset).toBe('biorad_all_blue');
+      expect(loadUserPreferences().workflow.defaultMwPreset).toBe('biorad_all_blue');
+
+      // Store setters also normalize invalid ladder preset IDs
+      useProjectStore.getState().setActiveMwPreset(badKey);
+      expect(useProjectStore.getState().activeMwPreset).toBe('biorad_all_blue');
+      useProjectStore.getState().updateWorkflowDefaults({ defaultMwPreset: badKey });
+      expect(useProjectStore.getState().activeMwPreset).toBe('biorad_all_blue');
+    }
+
+    // Custom ladders cannot hijack Object.prototype property names either
+    const sanitized = sanitizeUserPreferences({
+      workflow: {
+        customLadders: [
+          { id: 'toString', name: 'Bad Ladder', kDas: [100, 50] },
+          { id: '__proto__', name: 'Bad Proto', kDas: [100, 50] },
+          { id: 'custom_ok', name: 'Good Ladder', kDas: [100, 50] },
+        ],
+      },
+    });
+    expect(sanitized.workflow.customLadders.map((l) => l.id)).toEqual(['custom_ok']);
+  });
+
+  it('preserves omitted sections and omitted workflow fields during partial preference imports', () => {
+    // Seed both figureStyle and workflow preferences
+    useProjectStore.getState().updateFigureStyleDefaults({
+      fontFamily: 'helvetica',
+      targetDpi: 600,
+      showStripBorders: false,
+    });
+    const customLadder = useProjectStore
+      .getState()
+      .addCustomLadder('SeeBlue Plus2', [198, 98, 62], true);
+    expect(customLadder).not.toBeNull();
+    useProjectStore.getState().updateWorkflowDefaults({
+      defaultTransferConditions: 'Trans-Blot Turbo (Mixed MW)',
+      defaultSecondary800: 'IRDye 800CW Goat anti-Rabbit',
+    });
+    useProjectStore.getState().rememberDropdownOption('gelType', '8% Tris-Glycine');
+
+    // 1. Import a figure-style-only JSON file -> workflow defaults must stay intact
+    const figOnlyRes = useProjectStore.getState().importUserPreferencesJson(
+      JSON.stringify({
+        figureStyle: { fontFamily: 'arial', proteinLabelSizePt: 9, showStripBorders: true },
+      })
+    );
+    expect(figOnlyRes.ok).toBe(true);
+    const afterFigOnly = loadUserPreferences();
+    expect(afterFigOnly.figureStyle.fontFamily).toBe('arial');
+    expect(afterFigOnly.figureStyle.proteinLabelSizePt).toBe(9);
+    expect(afterFigOnly.figureStyle.showStripBorders).toBe(true);
+    expect(afterFigOnly.workflow.defaultTransferConditions).toBe('Trans-Blot Turbo (Mixed MW)');
+    expect(afterFigOnly.workflow.defaultSecondary800).toBe('IRDye 800CW Goat anti-Rabbit');
+    expect(afterFigOnly.workflow.defaultMwPreset).toBe(customLadder!.id);
+    expect(afterFigOnly.workflow.customLadders).toHaveLength(1);
+    expect(afterFigOnly.workflow.customOptions.gelType).toEqual(['8% Tris-Glycine']);
+
+    // 2. Import a partial workflow-only JSON file -> figureStyle and omitted workflow fields stay intact
+    const wfPartialRes = useProjectStore.getState().importUserPreferencesJson(
+      JSON.stringify({
+        workflow: { defaultBlockingBuffer: '5% BSA in TBST' },
+      })
+    );
+    expect(wfPartialRes.ok).toBe(true);
+    const afterWfPartial = loadUserPreferences();
+    expect(afterWfPartial.figureStyle.fontFamily).toBe('arial');
+    expect(afterWfPartial.figureStyle.proteinLabelSizePt).toBe(9);
+    expect(afterWfPartial.workflow.defaultBlockingBuffer).toBe('5% BSA in TBST');
+    expect(afterWfPartial.workflow.defaultTransferConditions).toBe('Trans-Blot Turbo (Mixed MW)');
+    expect(afterWfPartial.workflow.defaultSecondary800).toBe('IRDye 800CW Goat anti-Rabbit');
+    expect(afterWfPartial.workflow.defaultMwPreset).toBe(customLadder!.id);
+    expect(afterWfPartial.workflow.customLadders).toHaveLength(1);
+    expect(afterWfPartial.workflow.customOptions.gelType).toEqual(['8% Tris-Glycine']);
+  });
+
+  it('suspends workspace undo shortcut (Ctrl+Z) while the Defaults dialog is open', async () => {
+    // Ensure desktop viewport so App mounts the workspace shell instead of mobile landing
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1440 });
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 900 });
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      value: () => ({
+        matches: false,
+        media: '',
+        onchange: null,
+        addListener: () => {},
+        removeListener: () => {},
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        dispatchEvent: () => false,
+      }),
+    });
+
+    // Record a 300 DPI undo snapshot, then switch the figure to 600 DPI
+    useProjectStore.setState({
+      figureSettings: { ...createDefaultFigureSettings(), targetDpi: 300 },
+      past: [],
+      future: [],
+      preferencesModalOpen: false,
+    });
+    useProjectStore.getState().pushUndoSnapshot();
+    useProjectStore.getState().updateFigureSettings({ targetDpi: 600 });
+    expect(useProjectStore.getState().figureSettings.targetDpi).toBe(600);
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    try {
+      await act(async () => {
+        root.render(React.createElement(App));
+      });
+
+      // Open Defaults modal and focus its Close button
+      await act(async () => {
+        useProjectStore.getState().setPreferencesModalOpen(true);
+      });
+      const closeBtn = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Close Preferences dialog"]'
+      );
+      expect(closeBtn).not.toBeNull();
+      closeBtn!.focus();
+
+      // Dispatch Ctrl+Z while Defaults dialog is open -> figure must NOT revert
+      await act(async () => {
+        closeBtn!.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true })
+        );
+      });
+      expect(useProjectStore.getState().figureSettings.targetDpi).toBe(600);
+
+      // Close Defaults dialog -> Ctrl+Z should now undo back to 300 DPI
+      await act(async () => {
+        useProjectStore.getState().setPreferencesModalOpen(false);
+      });
+      await act(async () => {
+        window.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true })
+        );
+      });
+      expect(useProjectStore.getState().figureSettings.targetDpi).toBe(300);
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      container.remove();
+      useProjectStore.setState({ preferencesModalOpen: false, past: [], future: [] });
+    }
   });
 });

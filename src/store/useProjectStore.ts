@@ -97,6 +97,7 @@ import {
   loadUserPreferences,
   parseImportedUserPreferences,
   recordCustomDropdownOption,
+  resolveLadderPreset,
   saveUserPreferences,
 } from '../lib/userPreferences';
 
@@ -608,15 +609,17 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
   },
   setEditorTool: (editorTool) => set({ editorTool }),
   setActiveMwPreset: (activeMwPreset) => {
+    const cur = get().userPreferences;
+    const validId = resolveLadderPreset(activeMwPreset, cur.workflow.customLadders).id;
     const nextPrefs: UserPreferences = {
-      ...get().userPreferences,
+      ...cur,
       workflow: {
-        ...get().userPreferences.workflow,
-        defaultMwPreset: activeMwPreset,
+        ...cur.workflow,
+        defaultMwPreset: validId,
       },
     };
     saveUserPreferences(nextPrefs);
-    set({ activeMwPreset, userPreferences: nextPrefs });
+    set({ activeMwPreset: validId, userPreferences: nextPrefs });
   },
   setActiveMwKda: (activeMwKda) => set({ activeMwKda }),
   setShowLaneGuides: (showLaneGuides) => set({ showLaneGuides }),
@@ -682,17 +685,23 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
   },
 
   updateWorkflowDefaults: (patch) => {
+    const cur = get().userPreferences;
+    const resolvedPreset =
+      patch.defaultMwPreset !== undefined
+        ? resolveLadderPreset(patch.defaultMwPreset, cur.workflow.customLadders).id
+        : undefined;
     const nextWorkflow: LabWorkflowDefaults = {
-      ...get().userPreferences.workflow,
+      ...cur.workflow,
       ...patch,
+      ...(resolvedPreset !== undefined ? { defaultMwPreset: resolvedPreset } : {}),
     };
     const nextPrefs: UserPreferences = {
-      ...get().userPreferences,
+      ...cur,
       workflow: nextWorkflow,
     };
     saveUserPreferences(nextPrefs);
-    if (patch.defaultMwPreset) {
-      set({ userPreferences: nextPrefs, activeMwPreset: patch.defaultMwPreset });
+    if (resolvedPreset !== undefined) {
+      set({ userPreferences: nextPrefs, activeMwPreset: resolvedPreset });
     } else {
       set({ userPreferences: nextPrefs });
     }
@@ -787,7 +796,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
   },
 
   importUserPreferencesJson: (rawText) => {
-    const res = parseImportedUserPreferences(rawText);
+    const res = parseImportedUserPreferences(rawText, get().userPreferences);
     if (!res.ok) {
       return { ok: false, error: res.error };
     }
@@ -796,7 +805,14 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
       userPreferences: res.preferences,
       activeMwPreset: res.preferences.workflow.defaultMwPreset,
     });
-    get().showToast('Imported saved preferences');
+    const { figureStyle, workflow } = res.importedSections;
+    const msg =
+      figureStyle && workflow
+        ? 'Imported saved preferences'
+        : figureStyle
+          ? 'Imported figure style preferences (workflow defaults preserved)'
+          : 'Imported workflow preferences (figure style preserved)';
+    get().showToast(msg);
     return { ok: true };
   },
 

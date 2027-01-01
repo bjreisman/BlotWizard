@@ -37,6 +37,18 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (showMobileLanding) return;
     const onKeyDown = (e: KeyboardEvent) => {
+      const state = useProjectStore.getState();
+      if (
+        state.preferencesModalOpen ||
+        state.aboutModalOpen ||
+        state.exportModalOpen ||
+        state.pendingOverwriteConfirm ||
+        state.pendingAlignmentReview ||
+        state.pendingLabelCollisionReview
+      ) {
+        return;
+      }
+
       const target = e.target as HTMLElement | null;
       const isInput =
         target &&
@@ -50,7 +62,6 @@ export const App: React.FC = () => {
       }
 
       if (isInput) return;
-      const state = useProjectStore.getState();
       if (state.activeTab === 'blots' && state.selectedStripId && state.editorTool === 'crop') {
         const strip = state.strips.find((s) => s.id === state.selectedStripId);
         if (!strip) return;
