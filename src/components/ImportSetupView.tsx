@@ -99,7 +99,7 @@ export const ImportSetupView: React.FC = () => {
       }}
     >
       <div className="max-w-4xl mx-auto space-y-5">
-        <div className="flex items-end justify-between gap-4">
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
           <div>
             <h1 className="text-lg font-semibold text-[var(--fg)]">Step 1: Import Scans & Set Output Folder</h1>
             <p className="text-xs text-[var(--fg-muted)] mt-0.5">

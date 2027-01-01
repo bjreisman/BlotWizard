@@ -1,5 +1,5 @@
-import React, { useEffect } from 'react';
-import { AlertCircle, X } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { AlertCircle, Monitor, X } from 'lucide-react';
 import { AboutModal } from './components/AboutModal';
 import { AlignmentReviewModal } from './components/AlignmentReviewModal';
 import { LabelCollisionReviewModal } from './components/LabelCollisionReviewModal';
@@ -8,14 +8,24 @@ import { BlotSidebar } from './components/BlotSidebar';
 import { ExportModal } from './components/ExportModal';
 import { FigureComposer } from './components/FigureComposer';
 import { ImportSetupView } from './components/ImportSetupView';
+import { MobileLandingView } from './components/MobileLandingView';
 import { NotebookAndExportView } from './components/NotebookAndExportView';
 import { OverwriteConfirmModal } from './components/OverwriteConfirmModal';
 import { QuantificationView } from './components/QuantificationView';
 import { StripInspector } from './components/StripInspector';
 import { TopBar } from './components/TopBar';
+import { useMobileGate } from './lib/mobileViewport';
 import { useProjectStore } from './store/useProjectStore';
 
 export const App: React.FC = () => {
+  const {
+    isCompactViewport,
+    showMobileLanding,
+    continueToWorkspace,
+    returnToMobileOverview,
+  } = useMobileGate();
+  const [compactNoticeDismissed, setCompactNoticeDismissed] = useState(false);
+
   const activeTab = useProjectStore((s) => s.activeTab);
   const importError = useProjectStore((s) => s.importError);
   const clearError = useProjectStore((s) => s.clearError);
@@ -30,6 +40,7 @@ export const App: React.FC = () => {
   }, [initLocalEnv]);
 
   useEffect(() => {
+    if (showMobileLanding) return;
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       const isInput =
@@ -66,10 +77,47 @@ export const App: React.FC = () => {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [undo, redo]);
+  }, [undo, redo, showMobileLanding]);
+
+  if (showMobileLanding) {
+    return (
+      <MobileLandingView
+        onContinueToWorkspace={() => {
+          setCompactNoticeDismissed(false);
+          continueToWorkspace();
+        }}
+      />
+    );
+  }
 
   return (
     <div className="h-screen w-screen flex flex-col bg-[var(--bg-app)] text-[var(--fg)] overflow-hidden transition-colors duration-150">
+      {isCompactViewport && !compactNoticeDismissed && (
+        <div className="shrink-0 bg-[var(--bg-panel-bar)] border-b border-[var(--border)] px-3 py-1.5 flex items-center justify-between gap-2 text-[11px] text-[var(--fg-secondary)]">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <Monitor className="w-3.5 h-3.5 text-[var(--accent-text)] shrink-0" />
+            <span className="truncate">Desktop layout active — best on a wider screen.</span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={returnToMobileOverview}
+              className="text-[var(--accent-text)] hover:underline font-medium cursor-pointer"
+            >
+              Overview
+            </button>
+            <button
+              type="button"
+              onClick={() => setCompactNoticeDismissed(true)}
+              aria-label="Dismiss compact screen notice"
+              className="p-0.5 rounded text-[var(--fg-muted)] hover:text-[var(--fg)] hover:bg-[var(--bg-hover)] cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
       <TopBar />
 
       {importError && (
