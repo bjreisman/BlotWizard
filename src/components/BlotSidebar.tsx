@@ -10,7 +10,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { formatStripChannelLabel } from '../types/project';
-import { useProjectStore } from '../store/useProjectStore';
+import { resolveActiveSourceBlotId, useProjectStore } from '../store/useProjectStore';
 
 export const BlotSidebar: React.FC = () => {
   const blots = useProjectStore((s) => s.blots);
@@ -31,11 +31,15 @@ export const BlotSidebar: React.FC = () => {
 
   const previewCount = blots.filter((b) => b.isPreview).length;
   const visibleBlots = showPreviews ? blots : blots.filter((b) => !b.isPreview);
-  const targetBlot =
-    blots.find((b) => b.id === selectedBlotId) ??
-    blots.find((b) => !b.isPreview) ??
-    blots[0] ??
-    null;
+  const activeSourceBlotId = resolveActiveSourceBlotId({
+    blots,
+    strips,
+    selectedStripId,
+    selectedBlotId,
+    showPreviews,
+    preferSelectedStrip: false,
+  });
+  const targetBlot = visibleBlots.find((b) => b.id === activeSourceBlotId) ?? null;
   const targetChannels = targetBlot ? Object.keys(targetBlot.channels).sort() : [];
   const defaultChannel = targetChannels.includes('800') ? '800' : targetChannels[0] ?? 'gray';
 
@@ -101,7 +105,7 @@ export const BlotSidebar: React.FC = () => {
             </div>
           ) : (
             visibleBlots.map((blot) => {
-              const selected = blot.id === selectedBlotId;
+              const selected = blot.id === targetBlot?.id;
               const channels = Object.keys(blot.channels).sort();
               const isDual = channels.length >= 2;
               return (
@@ -202,6 +206,10 @@ export const BlotSidebar: React.FC = () => {
         {targetBlot ? (
           <div className="text-[10px] text-[var(--fg-muted)] truncate text-center" title={targetBlot.name}>
             From: <span className="font-medium text-[var(--fg-secondary)]">{targetBlot.name}</span>
+          </div>
+        ) : previewCount > 0 ? (
+          <div className="text-[10px] text-[var(--warn-fg)] text-center leading-snug">
+            All loaded scans are previews — click &ldquo;Show {previewCount} prev&rdquo; to select one
           </div>
         ) : (
           <div className="text-[10px] text-[var(--fg-muted)] text-center">

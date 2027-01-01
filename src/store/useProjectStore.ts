@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import {
+  type DisplayUnit,
   type AnnotationDock,
   type AnnotationRowType,
   type AntibodyRecord,
@@ -42,8 +43,11 @@ import {
   importExcelMetadataBytes,
 } from '../lib/excelMetadata';
 import {
+  type LabelCollisionInfo,
   computeAlignmentCropChangeSignature,
   computeFigureLayout,
+  computeLabelCollisionSignature,
+  suggestReadableLaneTypography,
 } from '../lib/figureLayout';
 import { computeAutoLevels, getRotatedDimensions } from '../lib/imageRenderer';
 import {
@@ -107,7 +111,49 @@ export interface PendingAlignmentReview {
   signature: string;
   actionLabel: string;
   items: PendingAlignmentReviewItem[];
+  checkLabelCollisions?: boolean;
   onConfirm: () => Promise<void> | void;
+}
+
+export interface PendingLabelCollisionReview {
+  signature: string;
+  actionLabel: string;
+  collisions: LabelCollisionInfo[];
+  stripWidthPt: number;
+  unit: DisplayUnit;
+  onConfirm: () => Promise<void> | void;
+}
+
+/**
+ * Canonical source-blot resolver shared by the store and sidebar UI.
+ * Hidden previews (`isPreview && !showPreviews`) can never become the active source for new strips.
+ */
+export function resolveActiveSourceBlotId(params: {
+  blots: BlotAsset[];
+  strips: BlotStrip[];
+  selectedStripId: string | null;
+  selectedBlotId: string | null;
+  showPreviews: boolean;
+  preferSelectedStrip?: boolean;
+}): string | null {
+  const eligible = params.showPreviews
+    ? params.blots
+    : params.blots.filter((b) => !b.isPreview);
+  const isEligible = (id: string | null | undefined): id is string =>
+    Boolean(id && eligible.some((b) => b.id === id));
+  const stripBlotId = params.selectedStripId
+    ? (params.strips.find((s) => s.id === params.selectedStripId)?.blotId ?? null)
+    : null;
+
+  if (params.preferSelectedStrip) {
+    if (isEligible(stripBlotId)) return stripBlotId;
+    if (isEligible(params.selectedBlotId)) return params.selectedBlotId;
+    return eligible[0]?.id ?? null;
+  }
+
+  if (isEligible(params.selectedBlotId)) return params.selectedBlotId;
+  if (isEligible(stripBlotId)) return stripBlotId;
+  return eligible[0]?.id ?? null;
 }
 
 function readInitialTheme(): AppTheme {
@@ -163,6 +209,8 @@ interface ProjectStore {
   pendingOverwriteConfirm: PendingOverwriteConfirm | null;
   reviewedAlignmentCropSignature: string | null;
   pendingAlignmentReview: PendingAlignmentReview | null;
+  reviewedLabelCollisionSignature: string | null;
+  pendingLabelCollisionReview: PendingLabelCollisionReview | null;
 
   activeTab: WorkspaceTab;
   theme: AppTheme;
@@ -222,11 +270,15 @@ interface ProjectStore {
   chooseDifferentFolderAndSave: () => Promise<void>;
   runWithAlignmentReview: (
     actionLabel: string,
-    fn: () => Promise<void> | void
+    fn: () => Promise<void> | void,
+    options?: { checkLabelCollisions?: boolean }
   ) => Promise<void>;
   approveAlignmentReview: () => Promise<void>;
   cancelAlignmentReview: () => void;
   disableAlignmentFromReview: () => void;
+  approveLabelCollisionReview: () => Promise<void>;
+  cancelLabelCollisionReview: () => void;
+  autoFitLabelsFromReview: () => void;
 
   applyMetadataSuggestions: () => void;
   dismissMetadataSuggestions: () => void;
@@ -434,6 +486,8 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
   pendingOverwriteConfirm: null,
   reviewedAlignmentCropSignature: null,
   pendingAlignmentReview: null,
+  reviewedLabelCollisionSignature: null,
+  pendingLabelCollisionReview: null,
 
   activeTab: 'import',
   theme: readInitialTheme(),
@@ -495,10 +549,18 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
   setActiveTab: (activeTab) => set({ activeTab }),
   setSelectedBlotId: (selectedBlotId) => set({ selectedBlotId }),
   setSelectedStripId: (selectedStripId) => {
-    const strip = get().strips.find((s) => s.id === selectedStripId);
+    const s = get();
+    const nextBlotId = resolveActiveSourceBlotId({
+      blots: s.blots,
+      strips: s.strips,
+      selectedStripId,
+      selectedBlotId: s.selectedBlotId,
+      showPreviews: s.showPreviews,
+      preferSelectedStrip: true,
+    });
     set({
       selectedStripId,
-      selectedBlotId: strip ? strip.blotId : get().selectedBlotId,
+      selectedBlotId: nextBlotId,
     });
   },
   setEditorTool: (editorTool) => set({ editorTool }),
@@ -506,7 +568,18 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
   setActiveMwKda: (activeMwKda) => set({ activeMwKda }),
   setShowLaneGuides: (showLaneGuides) => set({ showLaneGuides }),
   setShowSaturation: (showSaturation) => set({ showSaturation }),
-  setShowPreviews: (showPreviews) => set({ showPreviews }),
+  setShowPreviews: (showPreviews) => {
+    const s = get();
+    const nextBlotId = resolveActiveSourceBlotId({
+      blots: s.blots,
+      strips: s.strips,
+      selectedStripId: s.selectedStripId,
+      selectedBlotId: s.selectedBlotId,
+      showPreviews,
+      preferSelectedStrip: false,
+    });
+    set({ showPreviews, selectedBlotId: nextBlotId });
+  },
   setShowClipOverflow: (showClipOverflow) => set({ showClipOverflow }),
   setExportModalOpen: (exportModalOpen) => set({ exportModalOpen }),
   setAboutModalOpen: (aboutModalOpen) => set({ aboutModalOpen }),
@@ -526,24 +599,52 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
   },
 
   undo: () => {
-    const { past, future } = get();
+    const { past, future, blots, selectedStripId, selectedBlotId, showPreviews } = get();
     if (past.length === 0) return;
     const prev = past[past.length - 1];
     const current = takeSnapshot(get());
+    const nextSelectedStripId =
+      selectedStripId && prev.strips.some((st) => st.id === selectedStripId)
+        ? selectedStripId
+        : (prev.strips[0]?.id ?? null);
+    const nextSelectedBlotId = resolveActiveSourceBlotId({
+      blots,
+      strips: prev.strips,
+      selectedStripId: nextSelectedStripId,
+      selectedBlotId,
+      showPreviews,
+      preferSelectedStrip: false,
+    });
     set({
       ...prev,
+      selectedStripId: nextSelectedStripId,
+      selectedBlotId: nextSelectedBlotId,
       past: past.slice(0, -1),
       future: [current, ...future.slice(0, MAX_UNDO - 1)],
     });
   },
 
   redo: () => {
-    const { past, future } = get();
+    const { past, future, blots, selectedStripId, selectedBlotId, showPreviews } = get();
     if (future.length === 0) return;
     const next = future[0];
     const current = takeSnapshot(get());
+    const nextSelectedStripId =
+      selectedStripId && next.strips.some((st) => st.id === selectedStripId)
+        ? selectedStripId
+        : (next.strips[0]?.id ?? null);
+    const nextSelectedBlotId = resolveActiveSourceBlotId({
+      blots,
+      strips: next.strips,
+      selectedStripId: nextSelectedStripId,
+      selectedBlotId,
+      showPreviews,
+      preferSelectedStrip: false,
+    });
     set({
       ...next,
+      selectedStripId: nextSelectedStripId,
+      selectedBlotId: nextSelectedBlotId,
       past: [...past.slice(-(MAX_UNDO - 1)), current],
       future: future.slice(1),
     });
@@ -659,9 +760,18 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
         : state.workspaceDirPath ??
           suggestWorkspaceDir(detectedParentDir, suggestions.notebookId || suggestions.title);
 
+      const nextSelectedBlotId = resolveActiveSourceBlotId({
+        blots: nextBlots,
+        strips: state.strips,
+        selectedStripId: state.selectedStripId,
+        selectedBlotId: state.selectedBlotId,
+        showPreviews: state.showPreviews,
+        preferSelectedStrip: false,
+      });
+
       set({
         blots: nextBlots,
-        selectedBlotId: state.selectedBlotId ?? firstFull.id,
+        selectedBlotId: nextSelectedBlotId,
         sourceParentDir: detectedParentDir,
         workspaceDirPath: nextWorkspaceDir,
         metadataSuggestions: suggestions,
@@ -820,11 +930,22 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
     set((s) => {
       const blots = s.blots.filter((b) => b.id !== blotId);
       const strips = s.strips.filter((st) => st.blotId !== blotId);
+      const nextSelectedStripId = strips.some((st) => st.id === s.selectedStripId)
+        ? s.selectedStripId
+        : (strips[0]?.id ?? null);
+      const nextSelectedBlotId = resolveActiveSourceBlotId({
+        blots,
+        strips,
+        selectedStripId: nextSelectedStripId,
+        selectedBlotId: s.selectedBlotId === blotId ? null : s.selectedBlotId,
+        showPreviews: s.showPreviews,
+        preferSelectedStrip: true,
+      });
       return {
         blots,
         strips,
-        selectedBlotId: s.selectedBlotId === blotId ? (blots[0]?.id ?? null) : s.selectedBlotId,
-        selectedStripId: strips.some((st) => st.id === s.selectedStripId) ? s.selectedStripId : (strips[0]?.id ?? null),
+        selectedBlotId: nextSelectedBlotId,
+        selectedStripId: nextSelectedStripId,
       };
     });
   },
@@ -848,7 +969,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
       return;
     }
 
-    // Gate on alignment crop-change review before touching the disk or prompting overwrite
+    // Gate on alignment crop-change and lane-label collision reviews before touching disk or prompting overwrite
     if (!options?.forceOverwrite) {
       const layout = computeFigureLayout(
         state.blots,
@@ -877,6 +998,21 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
             signature: sig,
             actionLabel: 'saving workspace',
             items,
+            checkLabelCollisions: true,
+            onConfirm: () => get().saveAllToWorkspace(),
+          },
+        });
+        return;
+      }
+      const collisionSig = computeLabelCollisionSignature(layout);
+      if (collisionSig && collisionSig !== state.reviewedLabelCollisionSignature) {
+        set({
+          pendingLabelCollisionReview: {
+            signature: collisionSig,
+            actionLabel: 'saving workspace',
+            collisions: layout.labelCollisions,
+            stripWidthPt: state.figureSettings.stripWidthPt,
+            unit: state.figureSettings.displayUnit ?? 'mm',
             onConfirm: () => get().saveAllToWorkspace(),
           },
         });
@@ -976,8 +1112,10 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
     }
   },
 
-  runWithAlignmentReview: async (actionLabel, fn) => {
+  runWithAlignmentReview: async (actionLabel, fn, options) => {
     const state = get();
+    const shouldCheckCollisions =
+      options?.checkLabelCollisions ?? !/audit pdf|excel/i.test(actionLabel);
     const layout = computeFigureLayout(
       state.blots,
       state.strips,
@@ -1005,10 +1143,27 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
           signature: sig,
           actionLabel,
           items,
+          checkLabelCollisions: shouldCheckCollisions,
           onConfirm: fn,
         },
       });
       return;
+    }
+    if (shouldCheckCollisions) {
+      const collisionSig = computeLabelCollisionSignature(layout);
+      if (collisionSig && collisionSig !== state.reviewedLabelCollisionSignature) {
+        set({
+          pendingLabelCollisionReview: {
+            signature: collisionSig,
+            actionLabel,
+            collisions: layout.labelCollisions,
+            stripWidthPt: state.figureSettings.stripWidthPt,
+            unit: state.figureSettings.displayUnit ?? 'mm',
+            onConfirm: fn,
+          },
+        });
+        return;
+      }
     }
     await fn();
   },
@@ -1020,6 +1175,32 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
       reviewedAlignmentCropSignature: pending.signature,
       pendingAlignmentReview: null,
     });
+    if (pending.checkLabelCollisions) {
+      const state = get();
+      const layout = computeFigureLayout(
+        state.blots,
+        state.strips,
+        state.lanes,
+        state.groups,
+        state.figureSettings,
+        state.annotationRows,
+        state.quantification
+      );
+      const collisionSig = computeLabelCollisionSignature(layout);
+      if (collisionSig && collisionSig !== state.reviewedLabelCollisionSignature) {
+        set({
+          pendingLabelCollisionReview: {
+            signature: collisionSig,
+            actionLabel: pending.actionLabel,
+            collisions: layout.labelCollisions,
+            stripWidthPt: state.figureSettings.stripWidthPt,
+            unit: state.figureSettings.displayUnit ?? 'mm',
+            onConfirm: pending.onConfirm,
+          },
+        });
+        return;
+      }
+    }
     await pending.onConfirm();
   },
 
@@ -1033,6 +1214,53 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
       pendingAlignmentReview: null,
       reviewedAlignmentCropSignature: null,
     }));
+  },
+
+  approveLabelCollisionReview: async () => {
+    const pending = get().pendingLabelCollisionReview;
+    if (!pending) return;
+    set({
+      reviewedLabelCollisionSignature: pending.signature,
+      pendingLabelCollisionReview: null,
+    });
+    await pending.onConfirm();
+  },
+
+  cancelLabelCollisionReview: () => {
+    set({ pendingLabelCollisionReview: null });
+  },
+
+  autoFitLabelsFromReview: () => {
+    const s = get();
+    const fix = suggestReadableLaneTypography(
+      s.blots,
+      s.strips,
+      s.lanes,
+      s.groups,
+      s.figureSettings,
+      s.annotationRows,
+      s.quantification
+    );
+    if (!fix) {
+      set({ pendingLabelCollisionReview: null, reviewedLabelCollisionSignature: null });
+      return;
+    }
+    set({
+      figureSettings: { ...s.figureSettings, ...fix.patch },
+      pendingLabelCollisionReview: null,
+      reviewedLabelCollisionSignature: null,
+    });
+    const desc: string[] = [];
+    if (fix.patch.laneLabelAngleDeg !== undefined) desc.push(`${fix.patch.laneLabelAngleDeg}°`);
+    if (fix.patch.laneLabelSizePt !== undefined) desc.push(`${fix.patch.laneLabelSizePt}pt`);
+    if (fix.widenedStrip && fix.patch.stripWidthPt !== undefined) {
+      desc.push(`widened strip`);
+    }
+    get().showToast(
+      fix.resolvedAll
+        ? `Adjusted lane labels (${desc.join(', ')}) to prevent overlap`
+        : `Adjusted lane labels (${desc.join(', ')}) — some labels may still be tight`
+    );
   },
 
   applyMetadataSuggestions: () => {
@@ -2262,6 +2490,15 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
     const bytes = new Uint8Array(await file.arrayBuffer());
     const data = await importProjectBundle(bytes);
     const strips = data.strips.map(normalizeImportedStrip);
+    const selectedStripId = strips[0]?.id ?? null;
+    const selectedBlotId = resolveActiveSourceBlotId({
+      blots: data.blots,
+      strips,
+      selectedStripId,
+      selectedBlotId: null,
+      showPreviews: get().showPreviews,
+      preferSelectedStrip: true,
+    });
     clearCachedWorkspaceDirHandle();
     set({
       blots: data.blots,
@@ -2282,8 +2519,10 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
       pendingOverwriteConfirm: null,
       reviewedAlignmentCropSignature: null,
       pendingAlignmentReview: null,
-      selectedBlotId: data.blots[0]?.id ?? null,
-      selectedStripId: strips[0]?.id ?? null,
+      reviewedLabelCollisionSignature: null,
+      pendingLabelCollisionReview: null,
+      selectedBlotId,
+      selectedStripId,
       activeTab: strips.length > 0 ? 'blots' : 'import',
       past: [],
       future: [],

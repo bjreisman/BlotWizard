@@ -5,7 +5,7 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createLocalWorkspaceMiddleware, LOCAL_TOKEN_HEADER } from '../../../vite-plugin-local-workspace';
-import { useProjectStore } from '../../store/useProjectStore';
+import { resolveActiveSourceBlotId, useProjectStore } from '../../store/useProjectStore';
 import * as workspaceFs from '../workspaceFs';
 import * as workspaceSaver from '../workspaceSaver';
 import {
@@ -741,5 +741,348 @@ describe('local workspace bridge security middleware', () => {
     expect(useProjectStore.getState().figureSettings.alignStripsToLanes).toBe(false);
     await useProjectStore.getState().runWithAlignmentReview('PDF export', exported);
     expect(exported).toHaveBeenCalledTimes(2);
+  });
+
+  it('gates visual exports and saves when lane labels overlap until auto-fitted or approved (P1)', async () => {
+    const w = 123;
+    const h = 27;
+    const ch = {
+      channelName: '800',
+      width: w,
+      height: h,
+      data: new Float32Array(w * h).fill(20),
+      min: 20,
+      max: 20,
+      p01: 20,
+      p15: 20,
+      p50: 20,
+      p99: 20,
+      p996: 20,
+      p999: 20,
+      bitDepth: 16,
+      sampleFormat: 3,
+      sha256: 'sha_col',
+      originalFileName: 'c.tif',
+      rawBytes: new Uint8Array(),
+    };
+    const blot: BlotAsset = {
+      id: 'b_col',
+      name: 'BCol',
+      sourceFileName: 'c.tif',
+      isPreview: false,
+      width: w,
+      height: h,
+      channels: { '800': ch },
+      acquisition: {},
+    };
+    const strip: BlotStrip = {
+      id: 's_col',
+      name: 'MFN1',
+      blotId: blot.id,
+      channel: '800',
+      displayMode: 'single',
+      dualColorScheme: 'red-green',
+      dualInvertBg: false,
+      showReferenceOverlay: false,
+      referenceOpacity: 0.45,
+      referenceColor: 'red',
+      levels: { min: 0, max: 100, gamma: 1, invert: true, colormap: 'grayscale' },
+      rotationDeg: 0,
+      flipH: false,
+      flipV: false,
+      crop: { x: 0, y: 0, width: w, height: h },
+      mwMarkers: [],
+      visibleInFigure: true,
+      xOffsetPt: 0,
+      antibody: createDefaultAntibody('MFN1'),
+    };
+    const lanes = ['Control', 'VEN', 'FT709', 'VEN + FT709'].map((label, i) => ({
+      id: `lc_${i}`,
+      label,
+      isSpacer: false,
+      color: '#000',
+      bold: false,
+      italic: false,
+    }));
+
+    useProjectStore.setState({
+      blots: [blot],
+      strips: [strip],
+      lanes,
+      figureSettings: {
+        ...createDefaultFigureSettings(),
+        stripWidthPt: (123 / 300) * 72,
+        laneLabelAngleDeg: -45,
+        laneLabelSizePt: 10,
+      },
+      reviewedAlignmentCropSignature: null,
+      pendingAlignmentReview: null,
+      reviewedLabelCollisionSignature: null,
+      pendingLabelCollisionReview: null,
+    });
+
+    const exported = vi.fn();
+    // Visual export (PDF) is gated on label collisions
+    await useProjectStore.getState().runWithAlignmentReview('PDF export', exported);
+    expect(exported).not.toHaveBeenCalled();
+    expect(useProjectStore.getState().pendingLabelCollisionReview?.collisions.length).toBeGreaterThanOrEqual(3);
+
+    // Cancel clears without exporting
+    useProjectStore.getState().cancelLabelCollisionReview();
+    expect(useProjectStore.getState().pendingLabelCollisionReview).toBeNull();
+    expect(exported).not.toHaveBeenCalled();
+
+    // Non-visual exports (Audit PDF, Excel) are NOT blocked by lane-label collisions
+    await useProjectStore.getState().runWithAlignmentReview('Audit PDF export', exported);
+    expect(exported).toHaveBeenCalledTimes(1);
+
+    // Auto-fit resolves collisions so subsequent PDF export proceeds immediately
+    await useProjectStore.getState().runWithAlignmentReview('PDF export', exported);
+    useProjectStore.getState().autoFitLabelsFromReview();
+    expect(useProjectStore.getState().pendingLabelCollisionReview).toBeNull();
+    await useProjectStore.getState().runWithAlignmentReview('PDF export', exported);
+    expect(exported).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('P0 — canonical source-blot selection & hidden-preview guard on bundle reopen', () => {
+  async function makeAsset(id: string, name: string, width: number, height: number, isPreview: boolean): Promise<BlotAsset> {
+    const rgba = new Uint8ClampedArray(width * height * 4);
+    for (let i = 0; i < width * height; i++) {
+      rgba[i * 4] = isPreview ? 40 : 120;
+      rgba[i * 4 + 1] = isPreview ? 40 : 120;
+      rgba[i * 4 + 2] = isPreview ? 40 : 120;
+      rgba[i * 4 + 3] = 255;
+    }
+    const rawBytes = encodeTiffFromRgba(rgba, width, height, 300);
+    const sha = await sha256Hex(rawBytes);
+    const makeCh = (chName: string): RawChannelBuffer => ({
+      channelName: chName,
+      width,
+      height,
+      data: new Float32Array(width * height).fill(isPreview ? 40 : 120),
+      min: isPreview ? 40 : 120,
+      max: isPreview ? 40 : 120,
+      p01: isPreview ? 40 : 120,
+      p15: isPreview ? 40 : 120,
+      p50: isPreview ? 40 : 120,
+      p99: isPreview ? 40 : 120,
+      p996: isPreview ? 40 : 120,
+      p999: isPreview ? 40 : 120,
+      bitDepth: 8,
+      sampleFormat: 1,
+      sha256: sha,
+      originalFileName: `${id}_${chName}.tif`,
+      rawBytes,
+    });
+    return {
+      id,
+      name,
+      sourceFileName: `${id}.zip`,
+      isPreview,
+      width,
+      height,
+      channels: { '700': makeCh('700'), '800': makeCh('800') },
+      acquisition: { resolution: isPreview ? 'preview' : '169um' },
+    };
+  }
+
+  function makeStripOn(id: string, name: string, blotId: string, channel: string, crop: { x: number; y: number; width: number; height: number }): BlotStrip {
+    return {
+      id,
+      name,
+      blotId,
+      channel,
+      displayMode: 'single',
+      dualColorScheme: 'red-green',
+      dualInvertBg: false,
+      showReferenceOverlay: false,
+      referenceOpacity: 0.45,
+      referenceColor: 'red',
+      levels: { min: 0, max: 255, gamma: 1, invert: true, colormap: 'grayscale' },
+      rotationDeg: 0,
+      flipH: false,
+      flipV: false,
+      crop,
+      mwMarkers: [],
+      visibleInFigure: true,
+      xOffsetPt: 0,
+      antibody: createDefaultAntibody(name),
+    };
+  }
+
+  function toBundleFile(bytes: Uint8Array, name = 'project.bwz.zip'): File {
+    const ab = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+    const f = new File([ab], name);
+    if (typeof f.arrayBuffer !== 'function') {
+      Object.defineProperty(f, 'arrayBuffer', { value: async () => ab });
+    }
+    return f;
+  }
+
+  beforeEach(() => {
+    useProjectStore.setState({ showPreviews: false, selectedBlotId: null, selectedStripId: null, strips: [], blots: [] });
+  });
+
+  it('selects full-res strip source when preview appears FIRST in serialized blots', async () => {
+    const prev = await makeAsset('b_prev', '0002610_01', 39, 71, true);
+    const full = await makeAsset('b_full', '0002611_01', 190, 497, false);
+    const mfn1 = makeStripOn('s_mfn1', 'MFN1', full.id, '800', { x: 33, y: 157, width: 123, height: 27 });
+    const tub = makeStripOn('s_tub', 'Tubulin', full.id, '700', { x: 33, y: 226, width: 123, height: 31 });
+
+    const bundle = await exportProjectBundle({
+      schemaVersion: 1,
+      blots: [prev, full],
+      strips: [mfn1, tub],
+      lanes: [{ id: 'l1', label: 'Ctrl', isSpacer: false, color: '#000', bold: false, italic: false }],
+      groups: [],
+      figureSettings: createDefaultFigureSettings(),
+      metadata: { ...createDefaultMetadata(), title: 'PreviewFirst' },
+      quantification: createDefaultQuantificationSettings(),
+    });
+
+    await useProjectStore.getState().loadBundle(toBundleFile(bundle));
+    const s = useProjectStore.getState();
+    expect(s.selectedStripId).toBe(mfn1.id);
+    expect(s.selectedBlotId).toBe(full.id);
+    expect(
+      resolveActiveSourceBlotId({
+        blots: s.blots,
+        strips: s.strips,
+        selectedStripId: s.selectedStripId,
+        selectedBlotId: s.selectedBlotId,
+        showPreviews: s.showPreviews,
+      })
+    ).toBe(full.id);
+
+    // Creating a new strip must use the full-resolution scan, NOT the hidden preview
+    const newId = useProjectStore.getState().createStripFromBlot(s.selectedBlotId!, '800');
+    const created = useProjectStore.getState().strips.find((st) => st.id === newId)!;
+    expect(created.blotId).toBe(full.id);
+    expect(created.crop.width).toBeGreaterThan(35);
+
+    // Existing strip crops and raw SHA-256 hashes remain unchanged
+    expect(s.strips.find((st) => st.id === mfn1.id)!.crop).toEqual(mfn1.crop);
+    expect(s.strips.find((st) => st.id === tub.id)!.crop).toEqual(tub.crop);
+    expect(s.blots.find((b) => b.id === full.id)!.channels['800'].sha256).toBe(full.channels['800'].sha256);
+    expect(s.blots.find((b) => b.id === prev.id)!.channels['800'].sha256).toBe(prev.channels['800'].sha256);
+  });
+
+  it('selects full-res scan when full appears first in serialized blots', async () => {
+    const full = await makeAsset('b_full', 'Full', 190, 497, false);
+    const prev = await makeAsset('b_prev', 'Prev', 39, 71, true);
+    const s1 = makeStripOn('s1', 'Target', full.id, '800', { x: 10, y: 20, width: 120, height: 30 });
+    const bundle = await exportProjectBundle({
+      schemaVersion: 1,
+      blots: [full, prev],
+      strips: [s1],
+      lanes: [{ id: 'l1', label: 'A', isSpacer: false, color: '#000', bold: false, italic: false }],
+      groups: [],
+      figureSettings: createDefaultFigureSettings(),
+      metadata: createDefaultMetadata(),
+      quantification: createDefaultQuantificationSettings(),
+    });
+    await useProjectStore.getState().loadBundle(toBundleFile(bundle));
+    expect(useProjectStore.getState().selectedBlotId).toBe(full.id);
+  });
+
+  it('selects the selected strip scan among multiple full-res scans and previews', async () => {
+    const prev1 = await makeAsset('p1', 'Prev1', 39, 71, true);
+    const full1 = await makeAsset('f1', 'Full1', 160, 200, false);
+    const prev2 = await makeAsset('p2', 'Prev2', 39, 71, true);
+    const full2 = await makeAsset('f2', 'Full2', 190, 300, false);
+    // First (selected) strip belongs to full2, not full1
+    const sOnFull2 = makeStripOn('s2', 'OnFull2', full2.id, '800', { x: 10, y: 20, width: 100, height: 30 });
+    const sOnFull1 = makeStripOn('s1', 'OnFull1', full1.id, '700', { x: 10, y: 20, width: 100, height: 30 });
+
+    const bundle = await exportProjectBundle({
+      schemaVersion: 1,
+      blots: [prev1, full1, prev2, full2],
+      strips: [sOnFull2, sOnFull1],
+      lanes: [{ id: 'l1', label: 'A', isSpacer: false, color: '#000', bold: false, italic: false }],
+      groups: [],
+      figureSettings: createDefaultFigureSettings(),
+      metadata: createDefaultMetadata(),
+      quantification: createDefaultQuantificationSettings(),
+    });
+    await useProjectStore.getState().loadBundle(toBundleFile(bundle));
+    expect(useProjectStore.getState().selectedStripId).toBe(sOnFull2.id);
+    expect(useProjectStore.getState().selectedBlotId).toBe(full2.id);
+
+    // Selecting strip on full1 switches active blot to full1
+    useProjectStore.getState().setSelectedStripId(sOnFull1.id);
+    expect(useProjectStore.getState().selectedBlotId).toBe(full1.id);
+  });
+
+  it('defaults to the first non-preview blot when project has no existing strips', async () => {
+    const prev1 = await makeAsset('p1', 'Prev1', 39, 71, true);
+    const full1 = await makeAsset('f1', 'Full1', 160, 200, false);
+    const bundle = await exportProjectBundle({
+      schemaVersion: 1,
+      blots: [prev1, full1],
+      strips: [],
+      lanes: [{ id: 'l1', label: 'A', isSpacer: false, color: '#000', bold: false, italic: false }],
+      groups: [],
+      figureSettings: createDefaultFigureSettings(),
+      metadata: createDefaultMetadata(),
+      quantification: createDefaultQuantificationSettings(),
+    });
+    await useProjectStore.getState().loadBundle(toBundleFile(bundle));
+    expect(useProjectStore.getState().selectedStripId).toBeNull();
+    expect(useProjectStore.getState().selectedBlotId).toBe(full1.id);
+  });
+
+  it('round-trips save -> reopen -> create strip -> overwrite -> reopen preserving full-res identity', async () => {
+    const prev = await makeAsset('p1', '0002610_01', 39, 71, true);
+    const full = await makeAsset('f1', '0002611_01', 190, 497, false);
+    const s1 = makeStripOn('s1', 'MFN1', full.id, '800', { x: 33, y: 157, width: 123, height: 27 });
+
+    const b1 = await exportProjectBundle({
+      schemaVersion: 1,
+      blots: [prev, full],
+      strips: [s1],
+      lanes: [{ id: 'l1', label: 'A', isSpacer: false, color: '#000', bold: false, italic: false }],
+      groups: [],
+      figureSettings: createDefaultFigureSettings(),
+      metadata: createDefaultMetadata(),
+      quantification: createDefaultQuantificationSettings(),
+    });
+    await useProjectStore.getState().loadBundle(toBundleFile(b1));
+    expect(useProjectStore.getState().selectedBlotId).toBe(full.id);
+
+    const newStripId = useProjectStore.getState().createStripFromBlot(useProjectStore.getState().selectedBlotId!, '700', { name: 'Added' });
+    const b2 = await useProjectStore.getState().saveBundle();
+    await useProjectStore.getState().loadBundle(toBundleFile(b2));
+    const after = useProjectStore.getState();
+    expect(after.strips.find((s) => s.id === newStripId)!.blotId).toBe(full.id);
+    expect(after.selectedBlotId).toBe(full.id);
+    expect(after.strips.every((s) => s.blotId === full.id)).toBe(true);
+  });
+
+  it('never allows hidden previews to remain selected when hiding previews or when only previews exist', async () => {
+    const prev = await makeAsset('p1', 'PrevOnly', 39, 71, true);
+    const full = await makeAsset('f1', 'FullScan', 160, 200, false);
+
+    // Preview-only project with showPreviews=false -> null
+    expect(
+      resolveActiveSourceBlotId({
+        blots: [prev],
+        strips: [],
+        selectedStripId: null,
+        selectedBlotId: prev.id,
+        showPreviews: false,
+      })
+    ).toBeNull();
+
+    // Toggling showPreviews off while preview is selected moves selection to full-res scan
+    useProjectStore.setState({
+      blots: [prev, full],
+      strips: [],
+      showPreviews: true,
+      selectedBlotId: prev.id,
+      selectedStripId: null,
+    });
+    useProjectStore.getState().setShowPreviews(false);
+    expect(useProjectStore.getState().selectedBlotId).toBe(full.id);
   });
 });

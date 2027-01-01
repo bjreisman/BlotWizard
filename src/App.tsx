@@ -2,6 +2,7 @@ import React, { useEffect } from 'react';
 import { AlertCircle, X } from 'lucide-react';
 import { AboutModal } from './components/AboutModal';
 import { AlignmentReviewModal } from './components/AlignmentReviewModal';
+import { LabelCollisionReviewModal } from './components/LabelCollisionReviewModal';
 import { BlotEditorCanvas } from './components/BlotEditorCanvas';
 import { BlotSidebar } from './components/BlotSidebar';
 import { ExportModal } from './components/ExportModal';
@@ -105,6 +106,7 @@ export const App: React.FC = () => {
 
       <ExportModal />
       <AlignmentReviewModal />
+      <LabelCollisionReviewModal />
       <OverwriteConfirmModal />
       <AboutModal />
 

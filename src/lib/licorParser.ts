@@ -92,6 +92,9 @@ export function parseLicorAcqText(text: string): {
   };
 }
 
+export const IBRIGHT_G2I_UNSUPPORTED_MESSAGE =
+  'Thermo iBright .g2i files are encrypted archives. Please import the sibling _(...)_raw.tif files exported alongside the .g2i (or use Export -> Analysis -> TIFF in iBright).';
+
 /**
  * Decode a LI-COR Odyssey .zip archive into BlotAssets.
  */
@@ -109,6 +112,7 @@ export async function parseLicorZipBytes(
   let hasAnyAcqFile = false;
   let hasAnyLicorChannelTiff = false;
   let hasAnyNonLicorTiff = false;
+  let hasAnyG2i = false;
   const genericScnPaths: string[] = [];
   const genericTiffPaths: { path: string; folder: string; baseName: string }[] = [];
 
@@ -120,7 +124,9 @@ export async function parseLicorZipBytes(
     if (baseName.startsWith('._')) continue;
     const folder = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : 'root';
     if (/_acq\.txt$/i.test(baseName)) hasAnyAcqFile = true;
-    else if (/_(700|800|600|520|488|chemi|white)\.tiff?$/i.test(baseName)) {
+    else if (/\.g2i$/i.test(baseName)) {
+      hasAnyG2i = true;
+    } else if (/_(700|800|600|520|488|chemi|white)\.tiff?$/i.test(baseName)) {
       hasAnyLicorChannelTiff = true;
       genericTiffPaths.push({ path, folder, baseName });
     } else if (/\.(scn|mscn)$/i.test(baseName)) {
@@ -129,6 +135,15 @@ export async function parseLicorZipBytes(
       hasAnyNonLicorTiff = true;
       genericTiffPaths.push({ path, folder, baseName });
     }
+  }
+
+  if (
+    hasAnyG2i &&
+    !hasAnyAcqFile &&
+    genericScnPaths.length === 0 &&
+    genericTiffPaths.length === 0
+  ) {
+    throw new Error(IBRIGHT_G2I_UNSUPPORTED_MESSAGE);
   }
 
   if (
@@ -416,6 +431,9 @@ export async function parseRasterImageFile(file: File): Promise<BlotAsset> {
  */
 export async function importBlotFile(file: File): Promise<BlotAsset[]> {
   const name = file.name.toLowerCase();
+  if (name.endsWith('.g2i')) {
+    throw new Error(IBRIGHT_G2I_UNSUPPORTED_MESSAGE);
+  }
   if (name.endsWith('.scn') || name.endsWith('.mscn')) {
     const bytes = new Uint8Array(await file.arrayBuffer());
     return parseBioRadScnBytes(bytes, file.name);
@@ -445,11 +463,16 @@ export async function importBlotFiles(
 ): Promise<BlotAsset[]> {
   const results: { order: number; assets: BlotAsset[] }[] = [];
   const tiffItems: { order: number; input: TiffBatchInput }[] = [];
+  let sawG2i = false;
 
   for (let i = 0; i < files.length; i++) {
     const file = files[i];
     const lower = file.name.toLowerCase();
     const hint = sourceHints?.[file.name];
+    if (lower.endsWith('.g2i')) {
+      sawG2i = true;
+      continue;
+    }
     if (lower.endsWith('.tif') || lower.endsWith('.tiff')) {
       const rawBytes = new Uint8Array(await file.arrayBuffer());
       tiffItems.push({
@@ -474,6 +497,10 @@ export async function importBlotFiles(
     const grouped = await parseTiffBatchToBlotAssets(tiffItems.map((t) => t.input));
     // Place grouped TIFFs starting at the first TIFF's position
     results.push({ order: tiffItems[0].order, assets: grouped });
+  }
+
+  if (results.length === 0 && sawG2i) {
+    throw new Error(IBRIGHT_G2I_UNSUPPORTED_MESSAGE);
   }
 
   results.sort((a, b) => a.order - b.order);

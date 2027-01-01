@@ -25,7 +25,11 @@ import {
   renderDualChannelRotatedRgba as sharedRenderDualChannelRotatedRgba,
 } from '../lib/imageRenderer';
 import { resolveStripLaneMarks } from '../lib/laneDetection';
-import { parseLicorZipBytes, parseStandaloneTiffBytes } from '../lib/licorParser';
+import {
+  IBRIGHT_G2I_UNSUPPORTED_MESSAGE,
+  parseLicorZipBytes,
+  parseStandaloneTiffBytes,
+} from '../lib/licorParser';
 import {
   type TiffBatchInput,
   parseTiffBatchToBlotAssets,
@@ -111,6 +115,10 @@ export async function parseBlotFileNode(filePath: string): Promise<BlotAsset[]> 
   const lower = baseName.toLowerCase();
   const rawBytes = toUint8Copy(fs.readFileSync(fullPath));
 
+  if (lower.endsWith('.g2i')) {
+    throw new Error(IBRIGHT_G2I_UNSUPPORTED_MESSAGE);
+  }
+
   if (lower.endsWith('.scn') || lower.endsWith('.mscn')) {
     const assets = await parseBioRadScnBytes(rawBytes, baseName);
     return assets.map((a) => ({ ...a, sourceFullPath: fullPath }));
@@ -186,6 +194,7 @@ const SUPPORTED_NODE_EXT_RE = /\.(zip|scn|mscn|tiff?|png)$/i;
  */
 export async function parseBlotFilesNode(filePaths: string[]): Promise<BlotAsset[]> {
   const expanded: string[] = [];
+  let sawG2i = false;
   for (const fp of filePaths) {
     const resolved = path.resolve(fp);
     const stat = fs.statSync(resolved);
@@ -194,13 +203,24 @@ export async function parseBlotFilesNode(filePaths: string[]): Promise<BlotAsset
       for (const name of entries) {
         if (name.startsWith('._') || name.startsWith('.')) continue;
         const full = path.join(resolved, name);
-        if (fs.statSync(full).isFile() && SUPPORTED_NODE_EXT_RE.test(name)) {
+        if (!fs.statSync(full).isFile()) continue;
+        if (/\.g2i$/i.test(name)) {
+          sawG2i = true;
+          continue;
+        }
+        if (SUPPORTED_NODE_EXT_RE.test(name)) {
           expanded.push(full);
         }
       }
+    } else if (/\.g2i$/i.test(path.basename(resolved))) {
+      sawG2i = true;
     } else {
       expanded.push(resolved);
     }
+  }
+
+  if (expanded.length === 0 && sawG2i) {
+    throw new Error(IBRIGHT_G2I_UNSUPPORTED_MESSAGE);
   }
 
   const results: { order: number; assets: BlotAsset[] }[] = [];

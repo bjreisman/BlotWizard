@@ -26,17 +26,19 @@ const RECOGNIZED_CHANNEL_RULES: { pattern: RegExp; key: string }[] = [
   { pattern: /^(?:brightfield|bf)$/i, key: 'brightfield' },
   { pattern: /^(?:white|epi[-_ ]?white|trans[-_ ]?white|no[-_ ]?filter)$/i, key: 'white' },
   { pattern: /^(?:stain[-_ ]?free|total[-_ ]?protein)$/i, key: 'stain-free' },
+  { pattern: /^nucleic[-_ ]?acid$/i, key: 'nucleic-acid' },
+  { pattern: /^protein[-_ ]?gel$/i, key: 'protein-gel' },
   // Common fluorophores & vendor dye names
   { pattern: /^cy2$/i, key: 'cy2' },
   { pattern: /^cy3$/i, key: 'cy3' },
   { pattern: /^cy5$/i, key: 'cy5' },
   { pattern: /^cy7$/i, key: 'cy7' },
-  { pattern: /^alexa[-_ ]?488$/i, key: '488' },
-  { pattern: /^alexa[-_ ]?546$/i, key: '546' },
-  { pattern: /^alexa[-_ ]?555$/i, key: '555' },
-  { pattern: /^alexa[-_ ]?647$/i, key: '647' },
-  { pattern: /^alexa[-_ ]?680$/i, key: '680' },
-  { pattern: /^alexa[-_ ]?(?:790|800)$/i, key: '800' },
+  { pattern: /^alexa[-_ ]?(?:fluor[-_ ]?)?488$/i, key: '488' },
+  { pattern: /^alexa[-_ ]?(?:fluor[-_ ]?)?546$/i, key: '546' },
+  { pattern: /^alexa[-_ ]?(?:fluor[-_ ]?)?555$/i, key: '555' },
+  { pattern: /^alexa[-_ ]?(?:fluor[-_ ]?)?647$/i, key: '647' },
+  { pattern: /^alexa[-_ ]?(?:fluor[-_ ]?)?680$/i, key: '680' },
+  { pattern: /^alexa[-_ ]?(?:fluor[-_ ]?)?(?:790|800)$/i, key: '800' },
   { pattern: /^dylight[-_ ]?488$/i, key: '488' },
   { pattern: /^dylight[-_ ]?680$/i, key: '680' },
   { pattern: /^dylight[-_ ]?800$/i, key: '800' },
@@ -80,7 +82,32 @@ export function extractTiffStemAndChannel(fileName: string): {
   stem: string;
   channelKey: string | null;
 } {
-  const base = fileName.replace(/\.tiff?$/i, '').trim();
+  const withoutExt = fileName.replace(/\.tiff?$/i, '').trim();
+
+  // Thermo iBright parenthesized export pattern:
+  // e.g. `NUCLEIC_ACID_09212026_143042_(Nucleic Acid)_raw.tif` or `BLOT_(Chemi).tif`
+  const parenMatch = withoutExt.match(/^(.+?)[_\-. ]?\(([^()]+)\)(?:[_\-. ]raw)?$/i);
+  if (parenMatch) {
+    const stem = parenMatch[1].replace(/[_\-. ]+$/, '').trim();
+    const inner = parenMatch[2].trim();
+    const hasRawSuffix = /[_\-. ]raw$/i.test(withoutExt);
+    const recognized = matchChannelToken(inner);
+    if (recognized && stem) {
+      return { stem, channelKey: recognized };
+    }
+    if (hasRawSuffix && stem && inner) {
+      const sanitized = inner
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '');
+      if (sanitized) {
+        return { stem, channelKey: sanitized };
+      }
+    }
+  }
+
+  // Strip optional trailing `_raw` before matching regular channel suffixes (e.g. `_Chemi_raw.tif`)
+  const base = withoutExt.replace(/[_\-. ]raw$/i, '').trim();
 
   // Check compound suffixes like `_ch1_488`, `_ch2_chemi`, `_epi_white`, `_stain_free`, `_far_red`, `_near_ir`
   const compoundMatch = base.match(/^(.+?)[_\-. ]((?:ch|channel|c)[1-8])[_\-. ]([a-z0-9]+(?:nm)?)$/i);
@@ -92,7 +119,7 @@ export function extractTiffStemAndChannel(fileName: string): {
   }
 
   const twoWordMatch = base.match(
-    /^(.+?)[_\-. ](epi[_\-. ]white|trans[_\-. ]white|no[_\-. ]filter|stain[_\-. ]free|total[_\-. ]protein|far[_\-. ]red|near[_\-. ]ir|alexa[_\-. ]?\d{3}|dylight[_\-. ]?\d{3}|irdye[_\-. ]?\d{3}(?:rd|lt|cw)?|starbright[_\-. ]?b?\d{3}|texas[_\-. ]red|nir[_\-. ]?\d{3})$/i
+    /^(.+?)[_\-. ](epi[_\-. ]white|trans[_\-. ]white|no[_\-. ]filter|stain[_\-. ]free|total[_\-. ]protein|nucleic[_\-. ]acid|protein[_\-. ]gel|far[_\-. ]red|near[_\-. ]ir|alexa[_\-. ]?(?:fluor[_\-. ]?)?\d{3}|dylight[_\-. ]?\d{3}|irdye[_\-. ]?\d{3}(?:rd|lt|cw)?|starbright[_\-. ]?b?\d{3}|texas[_\-. ]red|nir[_\-. ]?\d{3})$/i
   );
   if (twoWordMatch) {
     const key = matchChannelToken(twoWordMatch[2]);
@@ -109,7 +136,7 @@ export function extractTiffStemAndChannel(fileName: string): {
     }
   }
 
-  return { stem: base, channelKey: null };
+  return { stem: withoutExt, channelKey: null };
 }
 
 function hintChannelFromTiffMeta(page: DecodedTiff): string | null {
@@ -169,9 +196,17 @@ function buildChannelBuffer(
   };
 }
 
+function formatTiffDateTime(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  const m = raw.trim().match(/^(\d{4}):(\d{2}):(\d{2})[ T](\d{2}:\d{2}:\d{2})/);
+  return m ? `${m[1]}-${m[2]}-${m[3]} ${m[4]}` : raw.trim();
+}
+
 function buildTiffAcquisition(decoded: DecodedTiff, remarks?: string): AcquisitionMetadata {
   return {
+    instrumentModel: decoded.software || undefined,
     resolution: decoded.xResolution ? `${Math.round(decoded.xResolution)} dpi` : undefined,
+    timestamp: formatTiffDateTime(decoded.dateTime),
     remarks,
   };
 }

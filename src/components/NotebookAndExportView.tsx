@@ -16,7 +16,11 @@ import {
 } from 'lucide-react';
 import { LAB_WORKFLOW_SUGGESTIONS, formatStripChannelLabel, isStripLinear } from '../types/project';
 import { exportAuditExcelBytes, generateExcelTemplateBytes } from '../lib/excelMetadata';
-import { computeFigureLayout, formatDimInUnit } from '../lib/figureLayout';
+import {
+  computeFigureLayout,
+  formatDimInUnit,
+  suggestReadableLaneTypography,
+} from '../lib/figureLayout';
 import { exportLayeredVectorPdf } from '../lib/pdfExporter';
 import { exportFlattenedPng, exportFlattenedTiff, triggerDownload } from '../lib/rasterExporter';
 import { exportSupplementPdf } from '../lib/supplementPdfExporter';
@@ -230,6 +234,38 @@ export const NotebookAndExportView: React.FC = () => {
             </div>
           )}
 
+          {layout.hasLabelCollisions && (
+            <div className="bg-[var(--warn-bg)] border border-[var(--warn-fg)]/40 rounded-lg px-3 py-2 flex items-center justify-between gap-2 text-xs text-[var(--warn-fg)]">
+              <div className="flex items-center gap-2 min-w-0">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span className="truncate">
+                  {layout.labelCollisions.length} lane label pair
+                  {layout.labelCollisions.length === 1 ? '' : 's'} overlap at the current strip width
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const fix = suggestReadableLaneTypography(
+                    blots,
+                    strips,
+                    lanes,
+                    groups,
+                    figureSettings,
+                    annotationRows,
+                    quantification
+                  );
+                  if (!fix) return;
+                  updateFigureSettings(fix.patch);
+                  showToast('Auto-fitted lane labels to prevent overlap');
+                }}
+                className="shrink-0 px-2.5 py-1 rounded bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--warn-border)] text-[var(--fg)] text-[11px] font-medium"
+              >
+                Auto-fit Labels
+              </button>
+            </div>
+          )}
+
           <div className="grid grid-cols-2 md:grid-cols-4 gap-2 pt-1">
             <button disabled={strips.length === 0 || Boolean(busy)} onClick={() => void runWithAlignmentReview('PDF export', () => runDl('pdf', async () => { const bytes = await exportLayeredVectorPdf(getProjectData(), { clipMode: 'full' }); triggerDownload(bytes, `${baseName}.pdf`, 'application/pdf'); showToast('Downloaded Layered Vector PDF'); }))} className="p-2.5 rounded-lg bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border)] text-left flex items-center gap-2 disabled:opacity-40">
               {busy === 'pdf' ? <Loader2 className="w-4 h-4 text-[var(--accent-text)] animate-spin" /> : <FileText className="w-4 h-4 text-[var(--accent-text)] shrink-0" />}
@@ -283,8 +319,8 @@ export const NotebookAndExportView: React.FC = () => {
                   {v} DPI
                 </button>
               ))}
-              <button disabled={strips.length === 0} onClick={() => void runDl('png', async () => { const blob = await exportFlattenedPng(getProjectData(), dpi); triggerDownload(blob, `${baseName}_${dpi}dpi.png`, 'image/png'); })} className="px-2 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-strong)] text-[var(--fg)] disabled:opacity-40">PNG</button>
-              <button disabled={strips.length === 0} onClick={() => void runDl('tiff', async () => { const bytes = exportFlattenedTiff(getProjectData(), dpi); triggerDownload(bytes, `${baseName}_${dpi}dpi.tif`, 'image/tiff'); })} className="px-2 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-strong)] text-[var(--fg)] disabled:opacity-40">TIFF</button>
+              <button disabled={strips.length === 0} onClick={() => void runWithAlignmentReview('PNG export', () => runDl('png', async () => { const blob = await exportFlattenedPng(getProjectData(), dpi); triggerDownload(blob, `${baseName}_${dpi}dpi.png`, 'image/png'); }))} className="px-2 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-strong)] text-[var(--fg)] disabled:opacity-40">PNG</button>
+              <button disabled={strips.length === 0} onClick={() => void runWithAlignmentReview('TIFF export', () => runDl('tiff', async () => { const bytes = exportFlattenedTiff(getProjectData(), dpi); triggerDownload(bytes, `${baseName}_${dpi}dpi.tif`, 'image/tiff'); }))} className="px-2 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-strong)] text-[var(--fg)] disabled:opacity-40">TIFF</button>
             </div>
           </div>
         </section>

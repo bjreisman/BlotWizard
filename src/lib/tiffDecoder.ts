@@ -14,6 +14,8 @@ export interface DecodedTiff {
   resolutionUnit?: number;
   imageDescription?: string;
   pageName?: string;
+  software?: string;
+  dateTime?: string;
   pageIndex?: number;
   min: number;
   max: number;
@@ -504,7 +506,7 @@ function decodeIfdAtOffset(
     const tagId = view.getUint16(entryOffset, littleEndian);
     const type = view.getUint16(entryOffset + 2, littleEndian);
     const count = view.getUint32(entryOffset + 4, littleEndian);
-    if (type === 2 && (tagId === 270 || tagId === 285)) {
+    if (type === 2 && (tagId === 270 || tagId === 285 || tagId === 305 || tagId === 306)) {
       const str = readAsciiTag(bytes, view, type, count, entryOffset + 8, littleEndian);
       if (str) asciiTags.set(tagId, str);
     }
@@ -535,6 +537,8 @@ function decodeIfdAtOffset(
   const resolutionUnit = tags.get(296)?.values[0];
   const imageDescription = asciiTags.get(270);
   const pageName = asciiTags.get(285);
+  const software = asciiTags.get(305);
+  const dateTime = asciiTags.get(306);
 
   if (orientation !== 1) {
     throw new Error(
@@ -687,6 +691,8 @@ function decodeIfdAtOffset(
       resolutionUnit,
       ...(imageDescription ? { imageDescription } : {}),
       ...(pageName ? { pageName } : {}),
+      ...(software ? { software } : {}),
+      ...(dateTime ? { dateTime } : {}),
       pageIndex,
       ...stats,
     },

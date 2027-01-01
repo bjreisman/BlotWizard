@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   FileArchive,
   FileImage,
   FileSpreadsheet,
@@ -10,7 +11,11 @@ import {
   X,
 } from 'lucide-react';
 import { exportAuditExcelBytes } from '../lib/excelMetadata';
-import { computeFigureLayout, formatDimInUnit } from '../lib/figureLayout';
+import {
+  computeFigureLayout,
+  formatDimInUnit,
+  suggestReadableLaneTypography,
+} from '../lib/figureLayout';
 import { exportLayeredVectorPdf } from '../lib/pdfExporter';
 import { exportFlattenedPng, exportFlattenedTiff, triggerDownload } from '../lib/rasterExporter';
 import { exportSupplementPdf } from '../lib/supplementPdfExporter';
@@ -91,6 +96,38 @@ export const ExportModal: React.FC = () => {
         <div className="p-5 space-y-2.5">
           {error && (
             <div className="text-xs text-[var(--danger-fg)] bg-[var(--danger-bg)] border border-[var(--danger-border)] rounded-lg p-3">{error}</div>
+          )}
+
+          {layout.hasLabelCollisions && (
+            <div className="text-xs text-[var(--warn-fg)] bg-[var(--warn-bg)] border border-[var(--warn-fg)]/40 rounded-lg px-3 py-2 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">
+                  {layout.labelCollisions.length} lane label pair
+                  {layout.labelCollisions.length === 1 ? '' : 's'} overlap at this width
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const fix = suggestReadableLaneTypography(
+                    blots,
+                    strips,
+                    lanes,
+                    groups,
+                    figureSettings,
+                    annotationRows,
+                    quantification
+                  );
+                  if (!fix) return;
+                  updateFigureSettings(fix.patch);
+                  showToast('Auto-fitted lane labels to prevent overlap');
+                }}
+                className="shrink-0 px-2 py-0.5 rounded bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--warn-border)] text-[var(--fg)] text-[10.5px] font-medium"
+              >
+                Auto-fit Labels
+              </button>
+            </div>
           )}
 
           <button

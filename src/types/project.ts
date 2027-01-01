@@ -558,13 +558,16 @@ export function parseFilenameSuggestions(
 ): MetadataSuggestions {
   const suggestions: MetadataSuggestions = { sourceHint: fileName };
 
-  // Date: YYYYMMDD or YYYY-MM-DD in filename, else LI-COR timestamp
+  // Date: YYYYMMDD or YYYY-MM-DD in filename, else iBright MMDDYYYY, else timestamp
   const dateCompact = fileName.match(/\b(20\d{2})(\d{2})(\d{2})\b/);
   const dateDash = fileName.match(/\b(20\d{2})-(\d{2})-(\d{2})\b/);
+  const dateUs = fileName.match(/(?:^|[_\-\s])(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(20\d{2})(?:[_\-\s.]|$)/);
   if (dateCompact) {
     suggestions.date = `${dateCompact[1]}-${dateCompact[2]}-${dateCompact[3]}`;
   } else if (dateDash) {
     suggestions.date = `${dateDash[1]}-${dateDash[2]}-${dateDash[3]}`;
+  } else if (dateUs) {
+    suggestions.date = `${dateUs[3]}-${dateUs[1]}-${dateUs[2]}`;
   } else if (timestamp && /^\d{4}-\d{2}-\d{2}/.test(timestamp)) {
     suggestions.date = timestamp.slice(0, 10);
   }
@@ -618,6 +621,8 @@ const NAMED_CHANNEL_LABELS: Record<string, string> = {
   ladder: 'Ladder',
   'stain-free': 'Stain-Free',
   stainfree: 'Stain-Free',
+  'nucleic-acid': 'Nucleic Acid',
+  'protein-gel': 'Protein Gel',
   cy2: 'Cy2',
   cy3: 'Cy3',
   cy5: 'Cy5',

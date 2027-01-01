@@ -13,7 +13,9 @@ import {
   computeFigureLayout,
   computeResampledStripDimensions,
   scaleFigureSettingsToTargetDimension,
+  solveMinReadableStripWidth,
   solveStripWidthForTargetDimension,
+  suggestReadableLaneTypography,
 } from '../figureLayout';
 import { computeLutTransferCurve } from '../imageRenderer';
 import { injectPngDpi } from '../rasterExporter';
@@ -381,5 +383,80 @@ describe('figure size control and target DPI behavior', () => {
     expect(layoutOn.mwHeader).toBeUndefined();
     expect(layoutOn.placedStrips[0].mwMarkers[0].label).toBe('50 kDa');
     expect(layoutOn.stripsAreaX).toBeGreaterThan(layoutOff.stripsAreaX);
+  });
+
+  it('detects overlapping angled lane labels at Fit 300 width and resolves them without widening when possible (P1)', () => {
+    const ch = makeRawChannel(123, 27, 'sha_p1_mfn1');
+    const blot = makeBlot('b_mfn1', ch);
+    const strip = makeStrip('s_mfn1', 'b_mfn1', { x: 0, y: 0, width: 123, height: 27 }, 'MFN1');
+    const lanes = makeLanes(['Control', 'VEN', 'FT709', 'VEN + FT709']);
+    const fit300WidthPt = (123 / 300) * PT_PER_IN; // 29.52 pt (~10.4 mm)
+
+    const settings = {
+      ...createDefaultFigureSettings(),
+      stripWidthPt: fit300WidthPt,
+      laneLabelAngleDeg: -45,
+      laneLabelSizePt: 10,
+    };
+
+    const layout = computeFigureLayout([blot], [strip], lanes, [], settings);
+    expect(layout.hasLabelCollisions).toBe(true);
+    expect(layout.labelCollisions.length).toBeGreaterThanOrEqual(3);
+
+    const fix = suggestReadableLaneTypography([blot], [strip], lanes, [], settings);
+    expect(fix).not.toBeNull();
+    expect(fix!.resolvedAll).toBe(true);
+    expect(fix!.widenedStrip).toBe(false);
+
+    const fixedLayout = computeFigureLayout([blot], [strip], lanes, [], {
+      ...settings,
+      ...fix!.patch,
+    });
+    expect(fixedLayout.hasLabelCollisions).toBe(false);
+    expect(fixedLayout.labelCollisions).toHaveLength(0);
+
+    // Well-spaced figure at default width has zero false positives
+    const wideLayout = computeFigureLayout([blot], [strip], lanes, [], {
+      ...createDefaultFigureSettings(),
+      stripWidthPt: 340,
+      laneLabelAngleDeg: -45,
+      laneLabelSizePt: 10,
+    });
+    expect(wideLayout.hasLabelCollisions).toBe(false);
+    expect(wideLayout.labelCollisions).toHaveLength(0);
+
+    // Widen Strip helper preserves user angle & font while resolving collisions
+    const minReadableW = solveMinReadableStripWidth([blot], [strip], lanes, [], settings);
+    expect(minReadableW).not.toBeNull();
+    const widenedLayout = computeFigureLayout([blot], [strip], lanes, [], {
+      ...settings,
+      stripWidthPt: minReadableW!,
+    });
+    expect(widenedLayout.hasLabelCollisions).toBe(false);
+  });
+
+  it('detects and resolves horizontal (0 deg) overlapping lane labels (P1)', () => {
+    const ch = makeRawChannel(200, 40, 'sha_p1_h');
+    const blot = makeBlot('b_h', ch);
+    const strip = makeStrip('s_h', 'b_h', { x: 0, y: 0, width: 200, height: 40 }, 'Actin');
+    const lanes = makeLanes(['Control Sample', 'Treated A', 'Treated B', 'Combo']);
+    const settings = {
+      ...createDefaultFigureSettings(),
+      stripWidthPt: 90,
+      laneLabelAngleDeg: 0,
+      laneLabelSizePt: 9.5,
+    };
+
+    const layout = computeFigureLayout([blot], [strip], lanes, [], settings);
+    expect(layout.hasLabelCollisions).toBe(true);
+
+    const fix = suggestReadableLaneTypography([blot], [strip], lanes, [], settings);
+    expect(fix).not.toBeNull();
+    expect(fix!.resolvedAll).toBe(true);
+    const fixedLayout = computeFigureLayout([blot], [strip], lanes, [], {
+      ...settings,
+      ...fix!.patch,
+    });
+    expect(fixedLayout.hasLabelCollisions).toBe(false);
   });
 });

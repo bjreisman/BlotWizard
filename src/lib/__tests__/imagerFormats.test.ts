@@ -10,16 +10,18 @@ import {
   createDefaultMetadata,
   formatChannelDisplayName,
   formatStripChannelLabel,
+  parseFilenameSuggestions,
   pickPreferredLadderChannel,
   pickPreferredSignalChannel,
   resolveDualChannelPair,
 } from '../../types/project';
 import { detectLadderPeaks } from '../../headless/analysisHelpers';
 import { createEmptyProject, importBlotsIntoProject } from '../../headless/projectEngine';
+import { parseBlotFileNode, parseBlotFilesNode } from '../../headless/headlessRenderer';
 import { useProjectStore } from '../../store/useProjectStore';
 import { isBioRadScnBytes, parseBioRadScnBytes } from '../bioradScnParser';
 import { computeAutoLevels } from '../imageRenderer';
-import { parseLicorZipBytes } from '../licorParser';
+import { IBRIGHT_G2I_UNSUPPORTED_MESSAGE, importBlotFile, importBlotFiles, parseLicorZipBytes } from '../licorParser';
 import {
   extractTiffStemAndChannel,
   parseTiffBatchToBlotAssets,
@@ -192,7 +194,7 @@ function encodeGray16Tiff(
   pixels: Uint16Array,
   width: number,
   height: number,
-  extraAscii?: { imageDescription?: string; pageName?: string }
+  extraAscii?: { imageDescription?: string; pageName?: string; software?: string; dateTime?: string }
 ): Uint8Array {
   return encodeMultiPageGray16Tiff([
     { pixels, width, height, ...extraAscii },
@@ -206,6 +208,8 @@ function encodeMultiPageGray16Tiff(
     height: number;
     imageDescription?: string;
     pageName?: string;
+    software?: string;
+    dateTime?: string;
   }[]
 ): Uint8Array {
   const chunks: Uint8Array[] = [];
@@ -244,6 +248,14 @@ function encodeMultiPageGray16Tiff(
     if (pg.pageName) {
       const b = asciiBytes(`${pg.pageName}\0`);
       tags.push({ id: 285, type: 2, count: b.byteLength, bytes: b });
+    }
+    if (pg.software) {
+      const b = asciiBytes(`${pg.software}\0`);
+      tags.push({ id: 305, type: 2, count: b.byteLength, bytes: b });
+    }
+    if (pg.dateTime) {
+      const b = asciiBytes(`${pg.dateTime}\0`);
+      tags.push({ id: 306, type: 2, count: b.byteLength, bytes: b });
     }
     tags.sort((a, b) => a.id - b.id);
 
@@ -678,5 +690,109 @@ describe('Channel formatting, headless directory import, ladder detection, and s
     expect(state.blots).toHaveLength(1);
     expect(Object.keys(state.blots[0].channels).sort()).toEqual(['alpha', 'beta']);
     useProjectStore.setState({ blots: [], strips: [], selectedBlotId: null });
+  });
+});
+
+describe('Thermo iBright _(...)_raw.tif, TIFF Software/DateTime, and .g2i handling', () => {
+  it('parses iBright parenthesized _raw.tif names, custom labels, _raw suffixes, and MMDDYYYY dates', () => {
+    expect(extractTiffStemAndChannel('NUCLEIC_ACID_09212026_143042_(Nucleic Acid)_raw.tif')).toEqual({
+      stem: 'NUCLEIC_ACID_09212026_143042',
+      channelKey: 'nucleic-acid',
+    });
+    expect(extractTiffStemAndChannel('BLOT_09212026_143042_(Chemi)_raw.tif')).toEqual({
+      stem: 'BLOT_09212026_143042',
+      channelKey: 'chemi',
+    });
+    expect(extractTiffStemAndChannel('BLOT_09212026_143042_(Visible).tif')).toEqual({
+      stem: 'BLOT_09212026_143042',
+      channelKey: 'visible',
+    });
+    expect(extractTiffStemAndChannel('BLOT_09212026_143042_(Alexa Fluor 647)_raw.tif')).toEqual({
+      stem: 'BLOT_09212026_143042',
+      channelKey: '647',
+    });
+    expect(extractTiffStemAndChannel('BLOT_09212026_143042_(Custom Dye)_raw.tif')).toEqual({
+      stem: 'BLOT_09212026_143042',
+      channelKey: 'custom-dye',
+    });
+    expect(extractTiffStemAndChannel('BLOT_09212026_Chemi_raw.tif')).toEqual({
+      stem: 'BLOT_09212026',
+      channelKey: 'chemi',
+    });
+
+    expect(formatChannelDisplayName('nucleic-acid')).toBe('Nucleic Acid');
+    expect(formatChannelDisplayName('protein-gel')).toBe('Protein Gel');
+    expect(parseFilenameSuggestions('NUCLEIC_ACID_09212026_143042_(Nucleic Acid)_raw.tif').date).toBe(
+      '2026-09-21'
+    );
+  });
+
+  it('extracts TIFF Software (305) and DateTime (306) tags and groups iBright multiplex _raw.tif files', async () => {
+    const w = 12;
+    const h = 10;
+    const chemiTif = encodeGray16Tiff(new Uint16Array(w * h).fill(500), w, h, {
+      software: 'iBright(TM) Imager',
+      dateTime: '2026:09:21 14:30:42',
+    });
+    const visibleTif = encodeGray16Tiff(new Uint16Array(w * h).fill(60000), w, h, {
+      software: 'iBright(TM) Imager',
+      dateTime: '2026:09:21 14:30:45',
+    });
+
+    const assets = await parseTiffBatchToBlotAssets([
+      { rawBytes: chemiTif, fileName: 'BLOT_09212026_143042_(Chemi)_raw.tif', folder: '/ib' },
+      { rawBytes: visibleTif, fileName: 'BLOT_09212026_143042_(Visible)_raw.tif', folder: '/ib' },
+    ]);
+    expect(assets).toHaveLength(1);
+    expect(Object.keys(assets[0].channels).sort()).toEqual(['chemi', 'visible']);
+    expect(assets[0].acquisition.instrumentModel).toBe('iBright(TM) Imager');
+    expect(assets[0].acquisition.timestamp).toBe('2026-09-21 14:30:42');
+  });
+
+  it('skips .g2i alongside sibling _raw.tif exports and throws a clear message when only .g2i is given', async () => {
+    const g2iFile = new File(['fake-encrypted-zip'], 'SAMPLE.g2i');
+    await expect(importBlotFile(g2iFile)).rejects.toThrow(IBRIGHT_G2I_UNSUPPORTED_MESSAGE);
+    await expect(importBlotFiles([g2iFile])).rejects.toThrow(IBRIGHT_G2I_UNSUPPORTED_MESSAGE);
+
+    const w = 8;
+    const h = 8;
+    const rawTifBytes = encodeGray16Tiff(new Uint16Array(w * h).fill(1000), w, h, {
+      software: 'iBright(TM) Imager',
+    });
+
+    // ZIP with only .g2i throws actionable error
+    const g2iOnlyZip = new JSZip();
+    g2iOnlyZip.file('SAMPLE.g2i', asciiBytes('encrypted'));
+    await expect(
+      parseLicorZipBytes(await g2iOnlyZip.generateAsync({ type: 'uint8array' }), 'only_g2i.zip')
+    ).rejects.toThrow(IBRIGHT_G2I_UNSUPPORTED_MESSAGE);
+
+    // ZIP with .g2i + _raw.tif skips .g2i cleanly
+    const mixedZip = new JSZip();
+    mixedZip.file('SAMPLE.g2i', asciiBytes('encrypted'));
+    mixedZip.file('SAMPLE_09212026_143042_(Nucleic Acid)_raw.tif', rawTifBytes);
+    const mixedAssets = await parseLicorZipBytes(
+      await mixedZip.generateAsync({ type: 'uint8array' }),
+      'ibright_dir.zip'
+    );
+    expect(mixedAssets).toHaveLength(1);
+    expect(Object.keys(mixedAssets[0].channels)).toEqual(['nucleic-acid']);
+
+    // Node directory / single-file paths
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bwz-g2i-'));
+    try {
+      const g2iPath = path.join(tmpDir, 'SAMPLE.g2i');
+      fs.writeFileSync(g2iPath, asciiBytes('encrypted'));
+      await expect(parseBlotFileNode(g2iPath)).rejects.toThrow(IBRIGHT_G2I_UNSUPPORTED_MESSAGE);
+      await expect(parseBlotFilesNode([tmpDir])).rejects.toThrow(IBRIGHT_G2I_UNSUPPORTED_MESSAGE);
+
+      fs.writeFileSync(path.join(tmpDir, 'SAMPLE_09212026_143042_(Nucleic Acid)_raw.tif'), rawTifBytes);
+      const dirAssets = await parseBlotFilesNode([tmpDir]);
+      expect(dirAssets).toHaveLength(1);
+      expect(Object.keys(dirAssets[0].channels)).toEqual(['nucleic-acid']);
+      expect(dirAssets[0].acquisition.instrumentModel).toBe('iBright(TM) Imager');
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

@@ -24,7 +24,9 @@ import {
   getFigureSizeRange,
   ptToUnit,
   scaleFigureSettingsToTargetDimension,
+  solveMinReadableStripWidth,
   solveStripWidthForTargetDimension,
+  suggestReadableLaneTypography,
   unitToPt,
 } from '../lib/figureLayout';
 import { renderStripFullBlotCanvas } from '../lib/imageRenderer';
@@ -109,6 +111,7 @@ export const FigureComposer: React.FC = () => {
   const removeGroupBracket = useProjectStore((s) => s.removeGroupBracket);
   const clearAnnotationTable = useProjectStore((s) => s.clearAnnotationTable);
   const updateFigureSettings = useProjectStore((s) => s.updateFigureSettings);
+  const showToast = useProjectStore((s) => s.showToast);
 
   const [zoom, setZoom] = useState(1.25);
   const [leftTab, setLeftTab] = useState<'strips' | 'lanes' | 'groups'>('lanes');
@@ -1234,11 +1237,115 @@ export const FigureComposer: React.FC = () => {
                   </span>
                   <button
                     type="button"
-                    onClick={() => applyTargetDimension('width', maxTargetDpiFigureWidthPt)}
+                    onClick={() => {
+                      const nextSettings: FigureSettings = scaleTextWithSize
+                        ? {
+                            ...settings,
+                            ...scaleFigureSettingsToTargetDimension(
+                              blots,
+                              strips,
+                              lanes,
+                              groups,
+                              settings,
+                              'width',
+                              maxTargetDpiFigureWidthPt,
+                              annotationRows
+                            ),
+                          }
+                        : {
+                            ...settings,
+                            stripWidthPt: solveStripWidthForTargetDimension(
+                              blots,
+                              strips,
+                              lanes,
+                              groups,
+                              settings,
+                              'width',
+                              maxTargetDpiFigureWidthPt,
+                              annotationRows
+                            ),
+                          };
+                      applyTargetDimension('width', maxTargetDpiFigureWidthPt);
+                      const after = computeFigureLayout(
+                        blots,
+                        strips,
+                        lanes,
+                        groups,
+                        nextSettings,
+                        annotationRows,
+                        quantification
+                      );
+                      if (after.hasLabelCollisions) {
+                        showToast(
+                          `Fitted to ${targetDpi} DPI — ${after.labelCollisions.length} lane label pair${after.labelCollisions.length === 1 ? '' : 's'} overlap. Click "Auto-fit Labels" or widen the strip.`
+                        );
+                      }
+                    }}
                     className="shrink-0 underline hover:opacity-80 font-medium tabular-nums"
                   >
                     Fit {targetDpi}
                   </button>
+                </div>
+              )}
+              {layout.hasLabelCollisions && (
+                <div className="px-2 py-1.5 rounded bg-[var(--warn-bg)] border border-[var(--warn-fg)]/40 text-[var(--warn-fg)] text-[10px] space-y-1.5">
+                  <div className="flex items-start gap-1 leading-snug">
+                    <AlertTriangle className="w-3 h-3 shrink-0 mt-0.5" />
+                    <span>
+                      Lane labels overlap ({layout.labelCollisions.length} pair
+                      {layout.labelCollisions.length === 1 ? '' : 's'}:{' '}
+                      {layout.labelCollisions[0].leftLabel} ↔ {layout.labelCollisions[0].rightLabel}
+                      {layout.labelCollisions.length > 1 ? ', …' : ''})
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const fix = suggestReadableLaneTypography(
+                          blots,
+                          strips,
+                          lanes,
+                          groups,
+                          settings,
+                          annotationRows,
+                          quantification
+                        );
+                        if (!fix) return;
+                        updateFigureSettings(fix.patch);
+                        showToast(
+                          fix.widenedStrip
+                            ? `Auto-fitted labels (${fix.patch.laneLabelAngleDeg}°, ${fix.patch.laneLabelSizePt}pt) and widened strip`
+                            : `Auto-fitted labels to ${fix.patch.laneLabelAngleDeg}°, ${fix.patch.laneLabelSizePt}pt`
+                        );
+                      }}
+                      className="flex-1 py-0.5 px-1.5 rounded bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--warn-border)] text-[var(--fg)] font-medium"
+                    >
+                      Auto-fit Labels
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const minW = solveMinReadableStripWidth(
+                          blots,
+                          strips,
+                          lanes,
+                          groups,
+                          settings,
+                          annotationRows,
+                          quantification
+                        );
+                        if (minW === null) return;
+                        updateFigureSettings({ stripWidthPt: minW });
+                        showToast(
+                          `Widened strip to ${formatDimInUnit(minW, unit)} ${unit} for readable labels`
+                        );
+                      }}
+                      className="flex-1 py-0.5 px-1.5 rounded bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--warn-border)] text-[var(--fg-secondary)] font-medium"
+                    >
+                      Widen Strip
+                    </button>
+                  </div>
                 </div>
               )}
             </div>

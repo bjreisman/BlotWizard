@@ -178,6 +178,19 @@ export type PlacedAnnotationPrimitive =
   | PlacedAnnotationLine
   | PlacedAnnotationPolygon;
 
+export interface LabelCollisionInfo {
+  source: 'lane' | 'annotation_row';
+  rowId?: string;
+  rowLabel?: string;
+  leftLabel: string;
+  rightLabel: string;
+  spacingPt: number;
+  requiredPt: number;
+  overlapPt: number;
+  angleDeg: number;
+  fontSizePt: number;
+}
+
 export interface FigureLayout {
   widthPt: number;
   heightPt: number;
@@ -198,6 +211,8 @@ export interface FigureLayout {
   minNativePpi: number;
   minOutputDpi: number;
   anyBlotLimited: boolean;
+  labelCollisions: LabelCollisionInfo[];
+  hasLabelCollisions: boolean;
 }
 
 /** Deterministic text width estimate in pt (matches Liberation Sans / Serif / Mono closely). */
@@ -1339,6 +1354,13 @@ export function computeFigureLayout(
     : targetDpi;
   const anyBlotLimited = hasVisibleStrips && placedStrips.some((ps) => ps.isBlotLimited);
 
+  const labelCollisions = detectAllLabelCollisions(
+    placedLanes,
+    placedAnnotations,
+    settings,
+    annotationRows
+  );
+
   return {
     widthPt: Math.max(36, Math.ceil(totalW * 10) / 10),
     heightPt: Math.max(24, Math.ceil(totalH * 10) / 10),
@@ -1359,6 +1381,8 @@ export function computeFigureLayout(
     minNativePpi,
     minOutputDpi,
     anyBlotLimited,
+    labelCollisions,
+    hasLabelCollisions: labelCollisions.length > 0,
   };
 }
 
@@ -1552,4 +1576,371 @@ export function computeAlignmentCropChangeSignature(layout: FigureLayout): strin
     );
   }
   return parts.length > 0 ? parts.join('|') : null;
+}
+
+interface LabelCollisionItem {
+  text: string;
+  runs?: RichTextRun[];
+  x: number;
+  angleDeg: number;
+  fontSizePt: number;
+  bold: boolean;
+  italic: boolean;
+  anchor: 'start' | 'middle' | 'end';
+}
+
+function measureLabelSpanWidth(item: LabelCollisionItem, fontFamily?: FigureFontFamily): number {
+  if (item.runs && item.runs.length > 0) {
+    return item.runs.reduce(
+      (sum, r) =>
+        sum +
+        estimateTextWidth(
+          r.text,
+          r.script ? item.fontSizePt * 0.72 : item.fontSizePt,
+          r.bold,
+          fontFamily
+        ),
+      0
+    );
+  }
+  return estimateRichTextWidth(
+    item.text,
+    item.fontSizePt,
+    item.bold,
+    item.italic,
+    fontFamily
+  );
+}
+
+function detectRowLabelCollisions(
+  items: LabelCollisionItem[],
+  source: 'lane' | 'annotation_row',
+  fontFamily?: FigureFontFamily,
+  meta?: { rowId?: string; rowLabel?: string }
+): LabelCollisionInfo[] {
+  if (items.length < 2) return [];
+  const sorted = [...items].sort((a, b) => a.x - b.x);
+  const out: LabelCollisionInfo[] = [];
+
+  for (let i = 0; i < sorted.length - 1; i++) {
+    const a = sorted[i];
+    const b = sorted[i + 1];
+    if (!a.text.trim() || !b.text.trim()) continue;
+    const dx = b.x - a.x;
+    const angleDeg = a.angleDeg;
+    const fs = Math.max(a.fontSizePt, b.fontSizePt);
+    const widthA = measureLabelSpanWidth(a, fontFamily);
+    const widthB = measureLabelSpanWidth(b, fontFamily);
+
+    if (Math.abs(angleDeg) < 5) {
+      const aLeft =
+        a.anchor === 'start' ? a.x : a.anchor === 'end' ? a.x - widthA : a.x - widthA / 2;
+      const aRight = aLeft + widthA;
+      const bLeft =
+        b.anchor === 'start' ? b.x : b.anchor === 'end' ? b.x - widthB : b.x - widthB / 2;
+      const minGap = Math.max(1.5, fs * 0.2);
+      const overlapPt = aRight + minGap - bLeft;
+      if (overlapPt > 0.25) {
+        out.push({
+          source,
+          ...(meta?.rowId ? { rowId: meta.rowId } : {}),
+          ...(meta?.rowLabel ? { rowLabel: meta.rowLabel } : {}),
+          leftLabel: a.text,
+          rightLabel: b.text,
+          spacingPt: bLeft - aRight,
+          requiredPt: minGap,
+          overlapPt,
+          angleDeg,
+          fontSizePt: fs,
+        });
+      }
+    } else {
+      const rad = (Math.abs(angleDeg) * Math.PI) / 180;
+      const perpSpacing = dx * Math.sin(rad);
+      const requiredPerp = fs * 1.02;
+      const alongDist = dx * Math.cos(rad);
+      const alongThreshold =
+        a.anchor === 'middle' || b.anchor === 'middle'
+          ? 0.5 * (widthA + widthB) + 1.0
+          : angleDeg < 0
+            ? widthA + 1.0
+            : widthB + 1.0;
+      const overlapsAlong = dx <= 0 || alongDist < alongThreshold;
+      if (overlapsAlong && perpSpacing < requiredPerp - 0.15) {
+        out.push({
+          source,
+          ...(meta?.rowId ? { rowId: meta.rowId } : {}),
+          ...(meta?.rowLabel ? { rowLabel: meta.rowLabel } : {}),
+          leftLabel: a.text,
+          rightLabel: b.text,
+          spacingPt: perpSpacing,
+          requiredPt: requiredPerp,
+          overlapPt: requiredPerp - perpSpacing,
+          angleDeg,
+          fontSizePt: fs,
+        });
+      }
+    }
+  }
+
+  return out;
+}
+
+function detectAllLabelCollisions(
+  placedLanes: PlacedLaneLabel[],
+  placedAnnotations: PlacedAnnotationPrimitive[],
+  settings: FigureSettings,
+  annotationRows?: LaneAnnotationRow[]
+): LabelCollisionInfo[] {
+  const collisions: LabelCollisionInfo[] = [];
+
+  if (placedLanes.length >= 2) {
+    collisions.push(
+      ...detectRowLabelCollisions(
+        placedLanes.map((l) => ({
+          text: l.text,
+          runs: l.runs,
+          x: l.x,
+          angleDeg: l.angleDeg,
+          fontSizePt: settings.laneLabelSizePt,
+          bold: l.bold,
+          italic: l.italic,
+          anchor: l.anchor,
+        })),
+        'lane',
+        settings.fontFamily
+      )
+    );
+  }
+
+  const rowMap = new Map((annotationRows ?? []).map((r) => [r.id, r]));
+  const grouped = new Map<string, { rowId: string; rowLabel?: string; items: LabelCollisionItem[] }>();
+  for (const prim of placedAnnotations) {
+    if (prim.kind !== 'text') continue;
+    if (prim.id.endsWith('_hdr')) continue;
+    const key = `${prim.rowId}::${Math.round(prim.y * 2)}`;
+    let entry = grouped.get(key);
+    if (!entry) {
+      const row = rowMap.get(prim.rowId);
+      entry = {
+        rowId: prim.rowId,
+        rowLabel: row?.rowLabel,
+        items: [],
+      };
+      grouped.set(key, entry);
+    }
+    entry.items.push({
+      text: prim.text,
+      runs: prim.runs,
+      x: prim.x,
+      angleDeg: prim.angleDeg,
+      fontSizePt: prim.fontSizePt,
+      bold: prim.bold,
+      italic: prim.italic,
+      anchor: prim.anchor,
+    });
+  }
+
+  for (const g of grouped.values()) {
+    if (g.items.length < 2) continue;
+    collisions.push(
+      ...detectRowLabelCollisions(g.items, 'annotation_row', settings.fontFamily, {
+        rowId: g.rowId,
+        rowLabel: g.rowLabel,
+      })
+    );
+  }
+
+  return collisions;
+}
+
+/**
+ * Deterministic signature of all overlapping lane/annotation label pairs.
+ * Returns null when no label collisions exist.
+ */
+export function computeLabelCollisionSignature(layout: FigureLayout): string | null {
+  if (!layout.labelCollisions.length) return null;
+  return layout.labelCollisions
+    .map(
+      (c) =>
+        `${c.source}:${c.rowId ?? ''}:${c.leftLabel}|${c.rightLabel}:${c.angleDeg}:${c.fontSizePt.toFixed(1)}:${c.overlapPt.toFixed(1)}`
+    )
+    .join(';');
+}
+
+/**
+ * Suggest minimal typography adjustments (angle & font size, keeping stripWidthPt intact when
+ * possible) to eliminate lane-label collisions. Falls back to widening stripWidthPt if no
+ * readable angle/font >= 5 pt fits at the current width.
+ */
+export function suggestReadableLaneTypography(
+  blots: BlotAsset[],
+  strips: BlotStrip[],
+  lanes: LaneItem[],
+  groups: GroupBracket[],
+  settings: FigureSettings,
+  annotationRows?: LaneAnnotationRow[],
+  quantification?: QuantificationSettings
+): { patch: Partial<FigureSettings>; resolvedAll: boolean; widenedStrip: boolean } | null {
+  const initial = computeFigureLayout(
+    blots,
+    strips,
+    lanes,
+    groups,
+    settings,
+    annotationRows,
+    quantification
+  );
+  if (!initial.hasLabelCollisions) return null;
+
+  const candidateAngles = Array.from(
+    new Set([settings.laneLabelAngleDeg, -45, -60, -90])
+  );
+  const startFs = Math.max(5.0, Math.round(settings.laneLabelSizePt * 2) / 2);
+
+  // Strategy 1: keep current stripWidthPt, prioritizing font >= 6.0 pt before 5.0–5.5 pt
+  const fontCandidatesPrimary: number[] = [];
+  for (let fs = startFs; fs >= 6.0 - 1e-6; fs -= 0.5) {
+    fontCandidatesPrimary.push(Math.round(fs * 10) / 10);
+  }
+  const fontCandidatesCompact: number[] = [];
+  for (const fs of [5.5, 5.0]) {
+    if (fs <= startFs + 1e-6) fontCandidatesCompact.push(fs);
+  }
+
+  for (const fs of [...fontCandidatesPrimary, ...fontCandidatesCompact]) {
+    for (const angle of candidateAngles) {
+      const candidate: FigureSettings = {
+        ...settings,
+        laneLabelAngleDeg: angle,
+        laneLabelSizePt: fs,
+      };
+      const testLayout = computeFigureLayout(
+        blots,
+        strips,
+        lanes,
+        groups,
+        candidate,
+        annotationRows,
+        quantification
+      );
+      if (!testLayout.hasLabelCollisions) {
+        return {
+          patch: { laneLabelAngleDeg: angle, laneLabelSizePt: fs },
+          resolvedAll: true,
+          widenedStrip: false,
+        };
+      }
+    }
+  }
+
+  // Strategy 2: widen stripWidthPt using -90° labels at <= 6.5 pt
+  const targetFs = Math.min(settings.laneLabelSizePt, 6.5);
+  const basePatch: FigureSettings = {
+    ...settings,
+    laneLabelAngleDeg: -90,
+    laneLabelSizePt: targetFs,
+  };
+  let lo = Math.max(16, settings.stripWidthPt);
+  let hi = 1200;
+  let best = hi;
+  const maxTest = computeFigureLayout(
+    blots,
+    strips,
+    lanes,
+    groups,
+    { ...basePatch, stripWidthPt: hi },
+    annotationRows,
+    quantification
+  );
+  if (maxTest.hasLabelCollisions) {
+    return {
+      patch: { laneLabelAngleDeg: -90, laneLabelSizePt: targetFs, stripWidthPt: hi },
+      resolvedAll: false,
+      widenedStrip: true,
+    };
+  }
+  for (let i = 0; i < 20; i++) {
+    const mid = (lo + hi) / 2;
+    const test = computeFigureLayout(
+      blots,
+      strips,
+      lanes,
+      groups,
+      { ...basePatch, stripWidthPt: mid },
+      annotationRows,
+      quantification
+    );
+    if (!test.hasLabelCollisions) {
+      best = mid;
+      hi = mid;
+    } else {
+      lo = mid;
+    }
+  }
+  const solvedW = Math.ceil(best * 100) / 100;
+  return {
+    patch: { laneLabelAngleDeg: -90, laneLabelSizePt: targetFs, stripWidthPt: solvedW },
+    resolvedAll: true,
+    widenedStrip: true,
+  };
+}
+
+/**
+ * Find the minimum stripWidthPt that eliminates all label collisions while keeping the user's
+ * current laneLabelAngleDeg and laneLabelSizePt unchanged.
+ */
+export function solveMinReadableStripWidth(
+  blots: BlotAsset[],
+  strips: BlotStrip[],
+  lanes: LaneItem[],
+  groups: GroupBracket[],
+  settings: FigureSettings,
+  annotationRows?: LaneAnnotationRow[],
+  quantification?: QuantificationSettings
+): number | null {
+  const initial = computeFigureLayout(
+    blots,
+    strips,
+    lanes,
+    groups,
+    settings,
+    annotationRows,
+    quantification
+  );
+  if (!initial.hasLabelCollisions) return null;
+
+  let lo = Math.max(16, settings.stripWidthPt);
+  let hi = 1200;
+  const maxTest = computeFigureLayout(
+    blots,
+    strips,
+    lanes,
+    groups,
+    { ...settings, stripWidthPt: hi },
+    annotationRows,
+    quantification
+  );
+  if (maxTest.hasLabelCollisions) return hi;
+
+  let best = hi;
+  for (let i = 0; i < 20; i++) {
+    const mid = (lo + hi) / 2;
+    const test = computeFigureLayout(
+      blots,
+      strips,
+      lanes,
+      groups,
+      { ...settings, stripWidthPt: mid },
+      annotationRows,
+      quantification
+    );
+    if (!test.hasLabelCollisions) {
+      best = mid;
+      hi = mid;
+    } else {
+      lo = mid;
+    }
+  }
+  return Math.ceil(best * 100) / 100;
 }

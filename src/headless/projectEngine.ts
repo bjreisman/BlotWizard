@@ -989,6 +989,19 @@ export async function exportWorkspaceHeadless(
     allLinearCompliant: project.strips.every((s) => isStripLinear(s)),
     outputFolder: baseDir,
     targetDpi,
+    labelCollisions: {
+      count: layout.labelCollisions.length,
+      pairs: layout.labelCollisions.map((c) => ({
+        source: c.source,
+        rowId: c.rowId,
+        rowLabel: c.rowLabel,
+        leftLabel: c.leftLabel,
+        rightLabel: c.rightLabel,
+        overlapPt: Math.round(c.overlapPt * 10) / 10,
+        angleDeg: c.angleDeg,
+        fontSizePt: c.fontSizePt,
+      })),
+    },
     experiment: project.metadata,
     strips: project.strips.map((st, idx) => {
       const blot = blotMap.get(st.blotId);
