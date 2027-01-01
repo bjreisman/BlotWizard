@@ -14,7 +14,13 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import { LAB_WORKFLOW_SUGGESTIONS, formatStripChannelLabel, isStripLinear } from '../types/project';
+import {
+  LAB_WORKFLOW_SUGGESTIONS,
+  formatStripChannelHashes,
+  formatStripChannelLabel,
+  getStripChannelHashes,
+  isStripLinear,
+} from '../types/project';
 import { exportAuditExcelBytes, generateExcelTemplateBytes } from '../lib/excelMetadata';
 import {
   computeFigureLayout,
@@ -589,7 +595,10 @@ export const NotebookAndExportView: React.FC = () => {
                 <tbody className="divide-y divide-[var(--border)] font-mono text-[10.5px]">
                   {strips.map((st) => {
                     const blot = blotMap.get(st.blotId);
-                    const ch = blot?.channels[st.channel];
+                    const chHashes = getStripChannelHashes(st, blot);
+                    const fullHashTitle = formatStripChannelHashes(chHashes);
+                    const shortHashLabel = formatStripChannelHashes(chHashes, 12);
+                    const hashCount = Object.keys(chHashes).length;
                     const linear = isStripLinear(st);
                     const isDual = st.displayMode === 'dual' && Boolean(st.dualChannels);
                     const kLabel = isDual && st.dualChannels
@@ -620,7 +629,9 @@ export const NotebookAndExportView: React.FC = () => {
                             </span>
                           )}
                         </td>
-                        <td className="py-2 pl-2 text-[var(--code-fg)]" title={ch?.sha256}>{ch ? ch.sha256.slice(0, 12) + '…' : '—'}</td>
+                        <td className="py-2 pl-2 text-[var(--code-fg)]" title={fullHashTitle || undefined}>
+                          {shortHashLabel ? (hashCount > 1 ? shortHashLabel : `${shortHashLabel}…`) : '—'}
+                        </td>
                       </tr>
                     );
                   })}

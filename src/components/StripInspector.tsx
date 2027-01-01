@@ -179,7 +179,7 @@ export const StripInspector: React.FC = () => {
             <div className="text-[10px] text-[var(--fg-muted)] text-center">
               {isDualMode
                 ? 'Dual-channel merge active — toggle one off for single-channel view'
-                : 'Click both 700 & 800 to view Red/Green dual-channel merge'}
+                : 'Click both channels to view dual-channel merge'}
             </div>
 
             {isDualMode && (
@@ -189,9 +189,9 @@ export const StripInspector: React.FC = () => {
                   onChange={(e) => setStripDualScheme(strip.id, e.target.value as DualColorScheme)}
                   className="bg-[var(--bg-input)] border border-[var(--border)] rounded px-1.5 py-0.5 text-[11px] text-[var(--fg)]"
                 >
-                  <option value="red-green">Red / Green (700/800)</option>
-                  <option value="magenta-green">Magenta / Green (Cb-safe)</option>
-                  <option value="cyan-magenta">Magenta / Cyan</option>
+                  <option value="magenta-green">Magenta / Green (Colorblind-safe)</option>
+                  <option value="cyan-magenta">Magenta / Cyan (Colorblind-safe)</option>
+                  <option value="red-green">Red / Green (not colorblind-safe)</option>
                 </select>
                 <label className="flex items-center gap-1 text-[10.5px] text-[var(--fg-secondary)] cursor-pointer shrink-0">
                   <input

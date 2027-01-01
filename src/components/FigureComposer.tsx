@@ -37,8 +37,10 @@ import {
   FIGURE_FONT_OPTIONS,
   type FigureFontFamily,
   type FigureSettings,
+  type MwUnitMode,
   type TargetOutputDpi,
   getFigureFontCssStack,
+  resolveMwUnitMode,
 } from '../types/project';
 import type { RichTextRun } from '../lib/richText';
 
@@ -1452,10 +1454,40 @@ export const FigureComposer: React.FC = () => {
               </div>
             )}
 
-            <label className="flex items-center justify-between text-[11px] text-[var(--fg-secondary)] cursor-pointer">
-              <span title="Append 'kDa' next to each molecular weight marker (e.g. 50 kDa)">Show "kDa" on MW labels</span>
-              <input type="checkbox" checked={settings.showMwHeaderKda} onChange={(e) => updateFigureSettings({ showMwHeaderKda: e.target.checked })} className="accent-[var(--accent)]" />
-            </label>
+            <div className="space-y-1">
+              <span className="text-[11px] text-[var(--fg-muted)]">MW Units (kDa)</span>
+              <div className="grid grid-cols-3 gap-1">
+                {(
+                  [
+                    { id: 'header', label: 'Header', title: 'Show a single "kDa" header above the MW marker column' },
+                    { id: 'inline', label: 'Inline', title: 'Append "kDa" next to each MW marker (e.g. 50 kDa)' },
+                    { id: 'none', label: 'None', title: 'Show bare numeric MW values without "kDa"' },
+                  ] as { id: MwUnitMode; label: string; title: string }[]
+                ).map((opt) => {
+                  const active = resolveMwUnitMode(settings) === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      title={opt.title}
+                      onClick={() =>
+                        updateFigureSettings({
+                          mwUnitMode: opt.id,
+                          showMwHeaderKda: opt.id === 'inline',
+                        })
+                      }
+                      className={`py-1 rounded text-[11px] border ${
+                        active
+                          ? 'bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--accent-text)] font-medium'
+                          : 'bg-[var(--bg-card)] border-[var(--border)] text-[var(--fg-secondary)]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
 
             {/* Collapsible Advanced Layout & Typography */}
             <button

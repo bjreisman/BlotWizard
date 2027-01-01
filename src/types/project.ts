@@ -4,6 +4,7 @@ export type StripDisplayMode = 'single' | 'dual';
 export type DualColorScheme = 'red-green' | 'magenta-green' | 'cyan-magenta';
 export type DisplayUnit = 'mm' | 'in' | 'pt';
 export type TargetOutputDpi = 300 | 600;
+export type MwUnitMode = 'header' | 'inline' | 'none';
 export type FigureFontFamily =
   | 'liberation-sans'
   | 'arial'
@@ -366,6 +367,8 @@ export interface FigureSettings {
   proteinLabelSide: 'right' | 'left';
   mwSide: 'left' | 'right';
   showMwHeaderKda: boolean;
+  /** Controls how 'kDa' units are displayed on MW markers: 'header' (default top label), 'inline' ('50 kDa'), or 'none'. */
+  mwUnitMode?: MwUnitMode;
   mwTickLengthPt: number;
   showStripBorders: boolean;
   alignStripsToLanes?: boolean;
@@ -378,6 +381,17 @@ export interface FigureSettings {
   footerText: string;
   footerAlign: 'left' | 'center';
   backgroundColor: string;
+}
+
+/**
+ * Resolve effective MW unit display mode while staying backwards-compatible with
+ * saved projects or callers that only toggle `showMwHeaderKda`.
+ */
+export function resolveMwUnitMode(
+  settings: Pick<FigureSettings, 'mwUnitMode' | 'showMwHeaderKda'>
+): MwUnitMode {
+  if (settings.mwUnitMode) return settings.mwUnitMode;
+  return settings.showMwHeaderKda ? 'inline' : 'header';
 }
 
 export interface ExperimentMetadata {

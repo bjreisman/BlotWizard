@@ -1344,7 +1344,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
       blotId,
       channel: chKey,
       displayMode,
-      dualColorScheme: 'red-green',
+      dualColorScheme: 'magenta-green',
       dualInvertBg: false,
       dualChannels,
       referenceChannel: refChannel,

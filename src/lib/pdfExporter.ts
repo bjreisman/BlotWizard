@@ -24,8 +24,8 @@ import { canvasToPngBytes, renderStripFullBlotCanvas, resampleCanvasForTargetDpi
 import type { RichTextRun } from './richText';
 
 export interface PdfExportOptions {
-  /** 'full' embeds the entire uncropped rotated blot inside the vector clipping mask. */
-  clipMode?: 'full' | 'padded';
+  /** Embeds the entire uncropped rotated blot inside a native vector clipping mask. */
+  clipMode?: 'full';
   /** Target output DPI for embedded blot rasters (defaults to figureSettings.targetDpi or 300). */
   targetDpi?: number;
   /** Optional custom PNG encoder for headless Node tests. */
@@ -97,7 +97,6 @@ export async function exportLayeredVectorPdf(
 
   // 1. Embedded uncropped blot images inside true vector clipping masks
   const borderCol = hexToRgb(s.borderColor || '#000000');
-  const clipMode = options.clipMode ?? 'full';
   const targetDpi = options.targetDpi ?? s.targetDpi ?? 300;
 
   for (const ps of layout.placedStrips) {
@@ -119,20 +118,10 @@ export async function exportLayeredVectorPdf(
     const img = await pdfDoc.embedPng(pngBytes);
 
     const pdfStripBottomY = H - (ps.y + ps.height);
-
-    // Optional padded crop mode trims excessive outer margin while preserving generous reveal room
-    let drawImgX = ps.imgX;
-    let drawImgY = H - (ps.imgY + ps.imgHeight);
-    let drawImgW = ps.imgWidth;
-    let drawImgH = ps.imgHeight;
-
-    if (clipMode === 'padded' && options.renderStripPng === undefined) {
-      // Keep full image coordinates intact when full mode (default) or padded fallback
-      drawImgX = ps.imgX;
-      drawImgY = H - (ps.imgY + ps.imgHeight);
-      drawImgW = ps.imgWidth;
-      drawImgH = ps.imgHeight;
-    }
+    const drawImgX = ps.imgX;
+    const drawImgY = H - (ps.imgY + ps.imgHeight);
+    const drawImgW = ps.imgWidth;
+    const drawImgH = ps.imgHeight;
 
     // Emit PDF graphics state with vector rectangular clipping path (re W n)
     page.pushOperators(
