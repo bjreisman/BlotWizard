@@ -1,103 +1,63 @@
 # BlotWizard
 
-**BlotWizard** is a local-first, reproducible Western blot figure builder inspired by **AstroWizard** — designed to turn raw **LI-COR Odyssey** scans (and standard TIFF/PNG blots) into publication-grade, non-destructively clipped vector PDF figures with full provenance tracking, dual-channel Red/Green support, physical output folders, and structured Excel metadata templates.
+**A reproducible Western blot workflow for humans and AI agents.**
 
-Everything runs **100% locally** — either via the one-click macOS launcher (`Launch BlotWizard.command`, with native folder picking & Finder reveal) or zero-install in any browser via GitHub Pages.
+BlotWizard is a free, open-source Western blot figure builder that runs locally on your computer. It takes raw imager scans to editable figures with uncropped source data and an audit trail, without requiring an account or uploading data to the cloud.
 
----
+**[Open BlotWizard in your browser](https://benjaminreisman.com/BlotWizard/)** (runs locally in your browser tab; see [PRIVACY.md](PRIVACY.md)).
 
-## 4-Step Guided Workflow
+## Why BlotWizard?
 
-1. **Import**: Load raw LI-COR `.zip` archives (tiled IEEE `float16` 700/800 nm TIFFs + `*_acq.txt`), standalone `.tif`, or `.png` scans. Choose a physical **Output Folder** (defaults alongside your loaded scan folder in local mode). Optionally enter experiment metadata, apply filename suggestions, or import a structured `.xlsx` metadata template.
-2. **Process Strips** *(repeat per target)*: Add strips as **`700`** (Red), **`800`** (Green), or **`Dual R/G`** (`700+800` merge). Familiar LI-COR Display LUT controls (`Min`, `Max`, `K`) show stacked Red and Green histograms in Dual-Channel mode, with Red/Green, Magenta/Green (colorblind-safe), or Magenta/Cyan schemes and an optional White Background print blend. Rotate (`Level Horizon`), crop, click-to-place MW markers (with temporary 700 nm ladder peek in single-channel mode), and enter inline **Protein & Antibody** info per strip with quick-pick suggestions for common lab workflows (`iBlot3`, `BroadRange`, `Intercept TBS`, `LiCor 800 CW` and `Invitrogen AlexaFluor 680+` at `1:20000`).
-3. **Compose Figure**: Order strips, paste or **import lanes & group brackets from Excel**, style lane colors/bold/italic/spacer gaps, angle labels (`0°`, `-45°`, `-60°`, `-90°`), toggle **Show Clipping Overflow**, and tune typography on a live print artboard.
-4. **Audit & Export**: One-click **Save All Files to Folder** writes directly to disk:
-   - `strips/<idx>_<name>_full.tif` — uncompressed 8-bit RGB TIFF for every strip's full rotated blot
-   - `exports/<name>.pdf` — **Layered Vector PDF** with native clipping masks (`re W n`) and editable Unicode Liberation Sans text (`β`, `μ`, `°`)
-   - `exports/<name>_linked.svg` — vector SVG with `<clipPath>` linked directly to `../strips/*.tif`
-   - `exports/<name>_SourceData_Audit.pdf` — multi-page **Journal Source-Data & Audit Supplement PDF** showing full uncropped blots with red dashed crop boxes
-   - `metadata_and_audit.xlsx` — 4-sheet Excel workbook (`Experiment`, `Lanes`, `Strips_Antibodies`, `Audit_Trail`)
-   - `audit_trail.json`, `project.bwz.json` & `project.bwz.zip` — structured machine-readable provenance logs (including SHA-256 checksums and linear `K=1.0` compliance) plus a self-contained reopenable project bundle
+- **Raw data to final figure:** Traditional Western blot workflows split image adjustments in vendor or photo-editing software from figure assembly in Illustrator or PowerPoint. Reproducible research should go directly from raw scan to finished figure through a clear, traceable set of transformations.
+- **Designed to support journal requirements:** Journals have varying requirements around linear display adjustments, molecular weight ladders, and uncropped source blots. Tracking these manually adds work at submission time and creates reproducibility gaps when original scans go missing. BlotWizard defaults to linear adjustments and generates an uncropped source-data supplement and audit trail automatically.
+- **No vendor lock-in:** Open native scans directly from LI-COR Odyssey (`.zip`), Bio-Rad ChemiDoc (`.scn`/`.mscn`), Thermo iBright (`_raw.tif`), and multi-channel or multi-page TIFFs without proprietary software. Every crop, adjustment, annotation, and SHA-256 checksum is stored in human-readable plain text (`project.bwz.json`, `audit_trail.json`), and outputs use open standard formats (`PDF`, `SVG`, `TIFF`, `XLSX`).
+- **Standardized for humans and AI agents:** Formalizing cropping, leveling, labeling, quantification, and export into one deterministic workflow makes it straightforward for both bench scientists and AI agents to compose or audit Western blot figures.
+- **Making reproducibility as scalable as scrutiny:** AI is increasingly enabling scientific image analysis and forensic scrutiny at scale, while figure preparation and documentation remain largely manual. BlotWizard helps close this gap by making new figures reproducible by construction and providing a structured workflow for independently verifying existing figures against their original data.
 
----
+## Getting Started
 
-## AI Agent Integration (Claude Code, Codex & Antigravity)
+1. **In your browser (no install):** Open [https://benjaminreisman.com/BlotWizard/](https://benjaminreisman.com/BlotWizard/) in any modern browser and load your scan.
+2. **Locally on your computer (recommended for regular use):** Clone or download this repository and double-click `Launch BlotWizard.command` on macOS (or run `npm install && npm run dev`) for native folder picking, direct disk saving, and Finder reveal.
+3. **AI agent and CLI mode (optional):** Connect BlotWizard to Claude Code, Codex, Claude Desktop, or Antigravity, or run batch recipes from the command line.
 
-BlotWizard works seamlessly as an **MCP server + Skill** so AI agents can inspect raw LI-COR `.zip` / TIFF / PNG scans visually, apply ROI-aware linear (`K = 1.0`) levels, detect and snap 700 nm MW ladder bands, self-verify composed figure previews, and export the full reproducible workspace — including `project.bwz.zip` for direct handoff back into the GUI.
+See [INSTALL.md](INSTALL.md) for full setup instructions (browser, macOS launcher, terminal, desktop app, and AI agent integration).
 
-### Option 1 — Ask your agent (easiest)
+## How It Works (4 Steps + Optional Quantify)
 
-Paste this prompt into **Claude Code**, **Codex**, **Claude Desktop**, or **Antigravity**:
+1. **Import:** Drop in raw LI-COR Odyssey `.zip`, Bio-Rad ChemiDoc `.scn`/`.mscn`, Thermo iBright `_raw.tif`, multi-channel or multi-page TIFF, or PNG/JPEG scans (or reopen a saved `.bwz.zip` session). Optionally choose an output folder and enter or import experiment metadata from Excel.
+2. **Process Strips:** Add strips for each target protein (single-channel or dual-channel merge with colorblind-safe palettes). Adjust linear brightness and contrast, straighten tilted gels, draw non-destructive crop boxes, place molecular weight markers, and record antibody details.
+3. **Compose Figure:** Arrange strips, enter or paste lane labels and multi-tier group annotations (with bold, italic, and superscript/subscript formatting), align lanes across strips, check for label collisions, and adjust typography and DPI on a live print preview.
+4. **Quantify (optional):** Click-to-snap or auto-fit band boxes on the unmodified raw pixel data, apply local background subtraction, and calculate loading-control normalized values and fold changes.
+5. **Audit & Export:** Click **Save All Files to Folder** (or export individual files).
 
-> **Install BlotWizard from https://github.com/bjreisman/BlotWizard**
+### Exported Files
 
-Your agent follows [INSTALL.md](INSTALL.md), builds the local bundles, registers the skill and MCP server, verifies live MCP startup, and asks you to restart the app.
-
-### Option 2 — One-command installer
-
-```bash
-# macOS / Linux (replace HOST with: claude-code | codex | claude-desktop | antigravity | auto)
-sh scripts/install-blotwizard --host HOST
-
-# Windows (PowerShell)
-& .\scripts\install-blotwizard.cmd --host HOST
-```
-
-Check health anytime with `sh scripts/install-blotwizard --check`.
-
-### Example Prompt
-
-> *"Use BlotWizard to process `20261020_NB042_Blots.zip` with Bio-Rad Precision Plus Dual Color ladder. 800 nm is pAMPK (~62 kDa), 700 nm is β-Tubulin (~50 kDa). Lanes are Ctrl, Drug A 1 μM, Drug B 2.5 μM. Export to `./figure_out`."*
-
-Then click the returned `http://localhost:5173/?open=...` link (with BlotWizard running locally) to inspect and fine-tune the figure in the GUI.
-
-See [INSTALL.md](INSTALL.md) for host details and uninstall instructions, or [agent/README.md](agent/README.md) for the MCP tool reference, headless CLI, and JSON recipe runner.
-
----
-
-## Quick Start
-
-**macOS one-click launcher:** Double-click `Launch BlotWizard.command` in the project folder to start the app and open it in your browser automatically.
-
-**From the terminal:**
-
-```bash
-npm install
-npm run dev
-```
-
-### Scripts
-
-| Command | Description |
+| File | Purpose |
 | --- | --- |
-| `npm run dev` | Start Vite development server (includes local macOS folder/file picker middleware) |
-| `npm run typecheck` | Run TypeScript strict type checking |
-| `npm run test` | Run Vitest unit & integration test suite |
-| `npm run build` | Production build to `dist/` |
-| `npm run build:agent` | Bundle headless CLI & MCP server to `dist-agent/` and `agent/plugin/dist/` |
-| `npm run install:agent` | Run deterministic cross-platform agent installer (`--host ...` or `--check`) |
-| `npm run electron:dev` | Launch the optional Electron desktop wrapper |
-| `npm run electron:build` | Package desktop installers via `electron-builder` |
+| `exports/<name>.pdf` | Layered vector PDF with editable text and non-destructive clipping masks (editable in Affinity Designer, Illustrator, and Inkscape). |
+| `exports/<name>_linked.svg` | Vector SVG linked directly to the uncompressed full-blot TIFFs in `strips/`. |
+| `exports/<name>_SourceData_Audit.pdf` | Multi-page source-data supplement with experiment metadata, antibody table, and full uncropped blots marked with red dashed crop outlines. |
+| `strips/*.tif` | Uncompressed 8-bit RGB TIFFs of each strip's full rotated blot. |
+| `metadata_and_audit.xlsx` | Excel workbook covering experiment metadata, lanes, antibodies, audit trail, and quantification results. |
+| `audit_trail.json` | Machine-readable provenance log (raw file SHA-256 checksums, display levels, linear compliance, DPI, and warnings). |
+| `project.bwz.zip` | Self-contained, reopenable project bundle containing the unmodified raw source files. |
 
-> **Note on Electron behind corporate/institutional TLS proxies:** If `npm install` fails during Electron's binary download, install with `ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm install`.
+## Documentation
 
----
-
-## Deploying to GitHub Pages
-
-This repository includes `.github/workflows/pages.yml`, which automatically runs `typecheck`, `test`, `build`, and deploys `dist/` to GitHub Pages on pushes to `main`. Enable **Settings → Pages → Source: GitHub Actions** in your repository settings.
-
----
+- [INSTALL.md](INSTALL.md): Running locally (macOS launcher, terminal, desktop app), self-hosting, and AI agent installation (Claude Code, Codex, Claude Desktop, Antigravity).
+- [METHODS.md](METHODS.md): Technical methods (file decoding, linear LUTs, resampling, densitometry math, provenance, and sample manuscript Methods text).
+- [PRIVACY.md](PRIVACY.md): Data handling, client-side architecture, local bridge security, and privacy considerations for optional AI agent mode.
+- [agent/README.md](agent/README.md): MCP tool reference, headless CLI commands, and JSON recipe runner.
 
 ## About & Credits
 
-This software was inspired by the astrophotography app AstroWizard, which simplifies complex image processing into a guided step-by-step workflow. BlotWizard brings the same reproducibility and ease of use to Western blot figures. It combines raw LI-COR Odyssey `float16` channel decoding, linear (`K = 1.0`) level adjustments, non-destructive vector clipping masks, linked uncompressed TIFFs, uncropped source-data supplements, and structured, human-readable metadata with SHA-256 audit trails in a single local-first workflow.
+BlotWizard was inspired by the astrophotography app AstroWizard, which organizes complex image processing into a guided step-by-step workflow. BlotWizard applies a similar approach to Western blot figures.
 
-BlotWizard was built for my personal workflow and is free to use under the MIT License. The source code is available on [GitHub](https://github.com/bjreisman/BlotWizard) and is provided "AS IS", without warranty of any kind. Users are solely responsible for verifying the accuracy, scientific integrity, and journal compliance of all exported figures and source data. If you find a bug or have suggestions, please [open an issue on GitHub](https://github.com/bjreisman/BlotWizard/issues).
+BlotWizard was built for my personal workflow and is free to use under the MIT License. The software is provided "AS IS", without warranty of any kind. Users are solely responsible for verifying the accuracy, scientific integrity, and journal compliance of all exported figures and source data. If you find a bug or have a suggestion, please [open an issue on GitHub](https://github.com/bjreisman/BlotWizard/issues).
 
 - **Creator:** Benjamin Reisman, MD PhD
 - **Built with:** Google Antigravity (Gemini 4 Neon)
 
 ## License
 
-MIT — see [LICENSE](LICENSE). Bundled `Liberation Sans` fonts are licensed under the SIL Open Font License 1.1.
+MIT (see [LICENSE](LICENSE)). Bundled `Liberation Sans` fonts are licensed under the SIL Open Font License 1.1.

@@ -2,7 +2,7 @@
   "name": "blotwizard",
   "private": true,
   "version": "0.2.0",
-  "description": "Reproducible, publication-grade Western blot figure builder for LI-COR Odyssey scans and TIFF images",
+  "description": "A reproducible Western blot workflow for humans and AI agents.",
   "type": "module",
   "license": "MIT",
   "scripts": {
