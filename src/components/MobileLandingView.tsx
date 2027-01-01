@@ -36,7 +36,7 @@ const WORKFLOW_STEPS = [
     num: 2,
     title: 'Process Strips',
     description:
-      'Linear (K = 1.0) LUT histograms, horizon leveling, non-destructive clipping masks, dual-channel R/G or colorblind-safe palettes, and MW calibration.',
+      'Linear LUT histograms, horizon leveling, non-destructive clipping masks, dual-channel R/G or colorblind-safe palettes, and MW calibration.',
   },
   {
     num: 3,
@@ -72,7 +72,6 @@ const BlotTransformationPreview: React.FC = () => (
           <span className="w-2 h-2 rounded-full bg-emerald-400" />
           800
         </span>
-        <span className="text-[var(--accent-text)] font-semibold">K=1.0</span>
       </div>
     </div>
 
