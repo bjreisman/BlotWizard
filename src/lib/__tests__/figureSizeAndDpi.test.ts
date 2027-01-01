@@ -15,6 +15,7 @@ import {
   scaleFigureSettingsToTargetDimension,
   solveStripWidthForTargetDimension,
 } from '../figureLayout';
+import { computeLutTransferCurve } from '../imageRenderer';
 import { injectPngDpi } from '../rasterExporter';
 
 function makeRawChannel(width: number, height: number, sha256: string): RawChannelBuffer {
@@ -333,5 +334,52 @@ describe('figure size control and target DPI behavior', () => {
     expect(v600.getUint32(0, false)).toBe(23622);
     expect(v600.getUint32(4, false)).toBe(23622);
     expect(chunks600[1].data[8]).toBe(1);
+  });
+
+  it('computeLutTransferCurve produces exact linear and gamma-curved transfer coordinates', () => {
+    const linear = computeLutTransferCurve({ min: 20, max: 80, gamma: 1.0 }, 0, 100, 200, 50, 40, 2);
+    expect(linear.xMin).toBeCloseTo(40, 4);
+    expect(linear.xMax).toBeCloseTo(160, 4);
+    expect(linear.yBottom).toBeCloseTo(48, 4);
+    expect(linear.yTop).toBeCloseTo(2, 4);
+    expect(linear.points[0].x).toBeCloseTo(40, 4);
+    expect(linear.points[0].y).toBeCloseTo(48, 4);
+    expect(linear.points[40].x).toBeCloseTo(160, 4);
+    expect(linear.points[40].y).toBeCloseTo(2, 4);
+    const midYLinear = (linear.yBottom + linear.yTop) / 2;
+    expect(linear.points[20].y).toBeCloseTo(midYLinear, 4);
+
+    // gamma = 2.0 brightens midtones: t = 0.5^(1/2) > 0.5 -> higher on SVG (smaller y)
+    const bright = computeLutTransferCurve({ min: 20, max: 80, gamma: 2.0 }, 0, 100, 200, 50, 40, 2);
+    expect(bright.points[20].y).toBeLessThan(midYLinear);
+    expect(bright.points[20].y).toBeCloseTo(48 - Math.pow(0.5, 0.5) * 46, 4);
+
+    // gamma = 0.5 darkens midtones: t = 0.5^2 < 0.5 -> lower on SVG (larger y)
+    const dark = computeLutTransferCurve({ min: 20, max: 80, gamma: 0.5 }, 0, 100, 200, 50, 40, 2);
+    expect(dark.points[20].y).toBeGreaterThan(midYLinear);
+    expect(dark.points[20].y).toBeCloseTo(48 - Math.pow(0.5, 2) * 46, 4);
+  });
+
+  it('appends kDa directly to MW marker labels when showMwHeaderKda is enabled', () => {
+    const ch = makeRawChannel(600, 200, 'sha_kda');
+    const blot = makeBlot('b1', ch);
+    const strip = makeStrip('s1', 'b1', { x: 0, y: 0, width: 600, height: 100 });
+    const lanes = makeLanes(['L1', 'L2', 'L3', 'L4']);
+    const baseSettings = { ...createDefaultFigureSettings(), mwSide: 'left' as const };
+
+    const layoutOff = computeFigureLayout([blot], [strip], lanes, [], {
+      ...baseSettings,
+      showMwHeaderKda: false,
+    });
+    expect(layoutOff.mwHeader).toBeUndefined();
+    expect(layoutOff.placedStrips[0].mwMarkers[0].label).toBe('50');
+
+    const layoutOn = computeFigureLayout([blot], [strip], lanes, [], {
+      ...baseSettings,
+      showMwHeaderKda: true,
+    });
+    expect(layoutOn.mwHeader).toBeUndefined();
+    expect(layoutOn.placedStrips[0].mwMarkers[0].label).toBe('50 kDa');
+    expect(layoutOn.stripsAreaX).toBeGreaterThan(layoutOff.stripsAreaX);
   });
 });

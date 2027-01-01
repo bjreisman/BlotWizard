@@ -1,7 +1,6 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
-  CheckCircle2,
   ChevronDown,
   ChevronRight,
   FileArchive,
@@ -522,11 +521,12 @@ export const NotebookAndExportView: React.FC = () => {
               <span
                 className={`text-[10.5px] px-2 py-0.5 rounded font-medium shrink-0 border ${
                   allLinear
-                    ? 'bg-[var(--success-bg)] text-[var(--success-fg)] border-[var(--success-border)]'
+                    ? 'bg-[var(--bg-surface)] text-[var(--fg-secondary)] border-[var(--border)]'
                     : 'bg-[var(--warn-bg)] text-[var(--warn-fg)] border-[var(--warn-border)]'
                 }`}
               >
-                {strips.length} strip{strips.length === 1 ? '' : 's'} · {allLinear ? 'All Linear ✓' : 'Contains K≠1'}
+                {strips.length} strip{strips.length === 1 ? '' : 's'}
+                {!allLinear && ' · Non-linear (K≠1)'}
               </span>
             )}
           </button>
@@ -542,7 +542,7 @@ export const NotebookAndExportView: React.FC = () => {
                     <th className="py-2 px-2">Channel / Mode</th>
                     <th className="py-2 px-2">Rotate</th>
                     <th className="py-2 px-2">Crop (px)</th>
-                    <th className="py-2 px-2">Linear?</th>
+                    <th className="py-2 px-2">K (γ)</th>
                     <th className="py-2 pl-2">SHA-256</th>
                   </tr>
                 </thead>
@@ -551,6 +551,19 @@ export const NotebookAndExportView: React.FC = () => {
                     const blot = blotMap.get(st.blotId);
                     const ch = blot?.channels[st.channel];
                     const linear = isStripLinear(st);
+                    const isDual = st.displayMode === 'dual' && Boolean(st.dualChannels);
+                    const kLabel = isDual && st.dualChannels
+                      ? (() => {
+                          const g700 = st.dualChannels.levels700.gamma;
+                          const g800 = st.dualChannels.levels800.gamma;
+                          if (st.dualChannels.show700 && st.dualChannels.show800) {
+                            return Math.abs(g700 - g800) < 0.005
+                              ? g700.toFixed(2)
+                              : `${st.dualChannels.ch700Key}:${g700.toFixed(2)} / ${st.dualChannels.ch800Key}:${g800.toFixed(2)}`;
+                          }
+                          return (st.dualChannels.show700 ? g700 : g800).toFixed(2);
+                        })()
+                      : st.levels.gamma.toFixed(2);
                     return (
                       <tr key={st.id} className="text-[var(--fg-secondary)]">
                         <td className="py-2 pr-2 font-sans font-medium text-[var(--fg)]">{st.name}</td>
@@ -558,11 +571,13 @@ export const NotebookAndExportView: React.FC = () => {
                         <td className="py-2 px-2">{formatStripChannelLabel(st)}</td>
                         <td className="py-2 px-2">{st.rotationDeg.toFixed(1)}°</td>
                         <td className="py-2 px-2">{st.crop.x},{st.crop.y},{st.crop.width},{st.crop.height}</td>
-                        <td className="py-2 px-2 font-sans">
+                        <td className="py-2 px-2">
                           {linear ? (
-                            <span className="inline-flex items-center gap-1 text-[var(--success-fg)]"><CheckCircle2 className="w-3 h-3" /> Linear</span>
+                            <span className="text-[var(--fg-muted)]">{kLabel}</span>
                           ) : (
-                            <span className="inline-flex items-center gap-1 text-[var(--warn-fg)]"><AlertTriangle className="w-3 h-3" /> K≠1</span>
+                            <span className="inline-flex items-center gap-1 text-[var(--warn-fg)] font-sans">
+                              <AlertTriangle className="w-3 h-3" /> {kLabel} (non-linear)
+                            </span>
                           )}
                         </td>
                         <td className="py-2 pl-2 text-[var(--code-fg)]" title={ch?.sha256}>{ch ? ch.sha256.slice(0, 12) + '…' : '—'}</td>

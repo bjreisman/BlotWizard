@@ -146,7 +146,7 @@ export async function exportSupplementPdf(
   drawText('Rot / Flip', pCols[2], y, 7.2, true);
   drawText('Crop (x,y,w,h)', pCols[3], y, 7.2, true);
   drawText('Levels (Min/Max/K)', pCols[4], y, 7.2, true);
-  drawText('Linear?', pCols[5], y, 7.2, true);
+  drawText('LUT', pCols[5], y, 7.2, true);
   drawText('SHA-256 (12)', pCols[6], y, 7.2, true);
   y -= 4;
   page.drawLine({ start: { x: M, y }, end: { x: PAGE_W - M, y }, thickness: 0.5, color: rgb(0.7, 0.74, 0.78) });
@@ -178,12 +178,12 @@ export async function exportSupplementPdf(
     );
     drawText(levelsText.slice(0, 29), pCols[4], y, 6.8);
     drawText(
-      linear ? 'YES (linear)' : 'NO (gamma)',
+      linear ? 'Linear' : 'Non-linear',
       pCols[5],
       y,
       7.0,
-      true,
-      linear ? rgb(0.05, 0.45, 0.25) : rgb(0.75, 0.35, 0.0)
+      !linear,
+      linear ? rgb(0.35, 0.38, 0.42) : rgb(0.75, 0.35, 0.0)
     );
     drawText(ch ? ch.sha256.slice(0, 12) : '—', pCols[6], y, 7.0);
     y -= 12;

@@ -365,9 +365,9 @@ export function computeFigureLayout(
   const rowGapPt = settings.annotationRowGapPt ?? 3.5;
 
   // Measure left and right margins dynamically from MW labels, protein names, and table row headers
-  let maxMwLabelW = settings.showMwHeaderKda
-    ? estimateTextWidth('kDa', settings.mwLabelSizePt, false, settings.fontFamily)
-    : 0;
+  const formatMwLabel = (kDa: number) =>
+    settings.showMwHeaderKda ? `${kDa} kDa` : String(kDa);
+  let maxMwLabelW = 0;
   let maxProteinLabelW = 0;
 
   for (const s of visibleStrips) {
@@ -379,7 +379,7 @@ export function computeFigureLayout(
       if (!m.visible) continue;
       maxMwLabelW = Math.max(
         maxMwLabelW,
-        estimateTextWidth(String(m.kDa), settings.mwLabelSizePt, false, settings.fontFamily)
+        estimateTextWidth(formatMwLabel(m.kDa), settings.mwLabelSizePt, false, settings.fontFamily)
       );
     }
   }
@@ -541,7 +541,6 @@ export function computeFigureLayout(
   let topTableH = 0;
   let topRowHeights: number[] = [];
   let bottomRowHeights: number[] = [];
-  let mwKdaGuardH = 0;
 
   if (hasTopTable) {
     topRowHeights = topRows.map(measureTableRowHeight);
@@ -549,17 +548,6 @@ export function computeFigureLayout(
       topRowHeights.reduce((a, b) => a + b, 0) +
       Math.max(0, topRows.length - 1) * rowGapPt +
       5;
-    // Guard MW "kDa" header from colliding with the bottommost top-docked row header on the same side
-    const lastTop = topRows[topRows.length - 1];
-    const lastTopSide = lastTop.rowLabelSide ?? defaultRowLabelSide;
-    if (
-      settings.showMwHeaderKda &&
-      visibleStrips.length > 0 &&
-      lastTop.rowLabel.trim().length > 0 &&
-      lastTopSide === settings.mwSide
-    ) {
-      mwKdaGuardH = settings.mwLabelSizePt + 3;
-    }
   } else if (nonSpacerLanes.length > 0) {
     let maxLaneTextW = 0;
     for (const l of nonSpacerLanes) {
@@ -606,7 +594,7 @@ export function computeFigureLayout(
 
   const stripsAreaX = Math.max(leftMargin, pad + laneLeftOverhang);
   const stripsAreaY = hasTopTable
-    ? pad + topTableH + mwKdaGuardH
+    ? pad + topTableH
     : pad + topGroupsH + laneLabelsH;
   const canonicalLaneCentersPt = canonicalU.map((u) => stripsAreaX + u * stripW);
 
@@ -764,7 +752,7 @@ export function computeFigureLayout(
       if (settings.mwSide === 'left') {
         mwMarkers.push({
           id: m.id,
-          label: String(m.kDa),
+          label: formatMwLabel(m.kDa),
           kDa: m.kDa,
           y: my,
           tickStartX: sx - tickLen,
@@ -776,7 +764,7 @@ export function computeFigureLayout(
       } else {
         mwMarkers.push({
           id: m.id,
-          label: String(m.kDa),
+          label: formatMwLabel(m.kDa),
           kDa: m.kDa,
           y: my,
           tickStartX: sx + stripW,
@@ -1279,18 +1267,7 @@ export function computeFigureLayout(
     footerH = lines.length * lineH + 8;
   }
 
-  const mwHeader =
-    settings.showMwHeaderKda && visibleStrips.length > 0
-      ? {
-          text: 'kDa',
-          x:
-            settings.mwSide === 'left'
-              ? stripsAreaX - tickLen - 3
-              : stripsAreaX + stripW + tickLen + 3,
-          y: stripsAreaY - 5,
-          anchor: (settings.mwSide === 'left' ? 'end' : 'start') as 'end' | 'start',
-        }
-      : undefined;
+  const mwHeader = undefined;
 
   const totalW = Math.max(
     stripsAreaX + stripW + Math.max(rightMargin, pad + laneRightOverhang),

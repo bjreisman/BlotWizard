@@ -5,7 +5,6 @@ import {
   ArrowLeft,
   ArrowRight,
   ArrowUp,
-  CheckCircle2,
   ChevronDown,
   ChevronRight,
   Eye,
@@ -1156,83 +1155,46 @@ export const FigureComposer: React.FC = () => {
               </label>
             </div>
 
-            {/* Output Resolution (300 / 600 DPI) Card */}
-            {hasStrips && (
-              <div
-                className={`rounded-lg border p-2 space-y-1.5 text-[10.5px] ${
-                  !layout.anyBlotLimited
-                    ? 'bg-[var(--success-bg)] border-[var(--success-border)] text-[var(--success-fg)]'
-                    : 'bg-[var(--warn-bg)] border-[var(--warn-border)] text-[var(--warn-fg)]'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-1">
-                  <span className="flex items-center gap-1 font-medium">
-                    {!layout.anyBlotLimited ? (
-                      <CheckCircle2 className="w-3 h-3 shrink-0" />
-                    ) : (
-                      <AlertTriangle className="w-3 h-3 shrink-0" />
-                    )}
-                    Output DPI
-                  </span>
-                  <div className="flex items-center gap-0.5 bg-[var(--bg-card)]/60 border border-current/20 rounded p-0.5">
-                    {([300, 600] as const).map((val) => (
-                      <button
-                        key={val}
-                        type="button"
-                        onClick={() => updateFigureSettings({ targetDpi: val })}
-                        className={`px-1.5 py-0.25 rounded text-[9.5px] font-semibold tabular-nums transition-colors ${
-                          targetDpi === val
-                            ? 'bg-[var(--bg-card)] text-[var(--fg)] shadow-xs'
-                            : 'opacity-70 hover:opacity-100'
-                        }`}
-                      >
-                        {val}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                {!layout.anyBlotLimited ? (
-                  <div className="space-y-0.5">
-                    <div className="font-bold tabular-nums">{targetDpi} DPI</div>
-                    <div className="text-[9.5px] opacity-85 leading-snug">
-                      Blots adjusted to {targetDpi} DPI on export (no upsampling).
-                    </div>
-                  </div>
-                ) : (
-                  <div className="space-y-1">
-                    <div className="flex items-baseline justify-between gap-1">
-                      <span className="font-bold tabular-nums">
-                        {Math.round(layout.minOutputDpi)} DPI
-                      </span>
-                      <span className="text-[9.5px] opacity-85">Blot resolution limit</span>
-                    </div>
-                    <div className="text-[9.5px] opacity-90 leading-snug">
-                      Native blot pixels preserved (no upsampling); text &amp; vectors stay {targetDpi} DPI.
-                    </div>
-                    {layout.placedStrips.length > 1 && (
-                      <div className="space-y-0.5 text-[9.5px] opacity-90 max-h-20 overflow-y-auto pt-0.5">
-                        {layout.placedStrips.map((ps) => (
-                          <div key={ps.strip.id} className="flex items-center justify-between gap-1">
-                            <span className="truncate">{ps.strip.name}</span>
-                            <span className="tabular-nums shrink-0">
-                              {Math.round(ps.outputDpi)} DPI{ps.isBlotLimited ? ' (native)' : ''}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    )}
+            {/* Output Resolution (300 / 600 DPI) Toggle */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] text-[var(--fg-muted)]">Output DPI</span>
+                <div className="flex items-center bg-[var(--bg-panel-bar)] border border-[var(--border)] rounded p-0.5 text-[10px]">
+                  {([300, 600] as const).map((val) => (
                     <button
+                      key={val}
                       type="button"
-                      onClick={() => applyTargetDimension('width', maxTargetDpiFigureWidthPt)}
-                      className="w-full py-1 px-2 rounded bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--warn-border)] text-[var(--fg)] text-[10px] font-medium tabular-nums"
+                      onClick={() => updateFigureSettings({ targetDpi: val })}
+                      className={`px-2 py-0.5 rounded font-medium tabular-nums transition-colors ${
+                        targetDpi === val
+                          ? 'bg-[var(--bg-card)] text-[var(--accent-text)] shadow-xs'
+                          : 'text-[var(--fg-muted)] hover:text-[var(--fg)]'
+                      }`}
                     >
-                      Fit to {targetDpi} DPI ({formatDimInUnit(maxTargetDpiFigureWidthPt, unit)} {unit})
+                      {val} DPI
                     </button>
-                  </div>
-                )}
+                  ))}
+                </div>
               </div>
-            )}
+              {hasStrips && layout.anyBlotLimited && (
+                <div
+                  title={`Native blot pixels preserved (no upsampling); text & vectors stay ${targetDpi} DPI.`}
+                  className="flex items-center justify-between gap-1.5 px-2 py-1 rounded bg-[var(--warn-bg)] border border-[var(--warn-border)] text-[var(--warn-fg)] text-[10px]"
+                >
+                  <span className="flex items-center gap-1 min-w-0 tabular-nums">
+                    <AlertTriangle className="w-3 h-3 shrink-0" />
+                    <span className="truncate">Native limit: {Math.round(layout.minOutputDpi)} DPI</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => applyTargetDimension('width', maxTargetDpiFigureWidthPt)}
+                    className="shrink-0 underline hover:opacity-80 font-medium tabular-nums"
+                  >
+                    Fit {targetDpi}
+                  </button>
+                </div>
+              )}
+            </div>
 
             {/* Strip Width & Gap (always visible); Padding & Border under Advanced below */}
             <div className="space-y-2 pt-1">
@@ -1337,7 +1299,7 @@ export const FigureComposer: React.FC = () => {
             )}
 
             <label className="flex items-center justify-between text-[11px] text-[var(--fg-secondary)] cursor-pointer">
-              <span>Show "kDa" header</span>
+              <span title="Append 'kDa' next to each molecular weight marker (e.g. 50 kDa)">Show "kDa" on MW labels</span>
               <input type="checkbox" checked={settings.showMwHeaderKda} onChange={(e) => updateFigureSettings({ showMwHeaderKda: e.target.checked })} className="accent-[var(--accent)]" />
             </label>
 

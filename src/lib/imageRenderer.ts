@@ -16,6 +16,52 @@ export interface HistogramData {
   maxCount: number;
 }
 
+export interface LutTransferCurve {
+  xMin: number;
+  xMax: number;
+  yBottom: number;
+  yTop: number;
+  points: { x: number; y: number }[];
+  pathD: string;
+}
+
+/**
+ * Compute SVG curve geometry mapping raw intensity (between min and max)
+ * to normalized display intensity [0..1] using the exact same gamma curve as rendering.
+ */
+export function computeLutTransferCurve(
+  levels: Pick<LevelsSettings, 'min' | 'max' | 'gamma'>,
+  domainMin: number,
+  domainMax: number,
+  width: number,
+  height: number,
+  steps = 48,
+  padY = 2.5
+): LutTransferCurve {
+  const span = Math.max(1e-6, domainMax - domainMin);
+  const xMin = Math.max(0, Math.min(width, ((levels.min - domainMin) / span) * width));
+  const xMax = Math.max(xMin, Math.min(width, ((levels.max - domainMin) / span) * width));
+  const yBottom = height - padY;
+  const yTop = padY;
+  const gamma = Math.max(0.1, Math.min(5, levels.gamma || 1));
+  const invGamma = 1 / gamma;
+  const isLinear = Math.abs(gamma - 1) < 1e-6;
+
+  const points: { x: number; y: number }[] = [];
+  for (let i = 0; i <= steps; i++) {
+    const u = i / steps;
+    const t = isLinear ? u : Math.pow(u, invGamma);
+    const x = xMin + u * (xMax - xMin);
+    const y = yBottom - t * (yBottom - yTop);
+    points.push({ x, y });
+  }
+  const pathD = points
+    .map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${p.x.toFixed(2)} ${p.y.toFixed(2)}`)
+    .join(' ');
+
+  return { xMin, xMax, yBottom, yTop, points, pathD };
+}
+
 /**
  * Compute smart initial display levels for a channel.
  * Fluorescence images (dark background, bright bands) default to inverted black-on-white.

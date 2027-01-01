@@ -1,6 +1,11 @@
 import React, { useMemo } from 'react';
+import { AlertTriangle } from 'lucide-react';
 import type { LevelsSettings, RawChannelBuffer } from '../types/project';
-import { computeHistogram, getDisplayDomain } from '../lib/imageRenderer';
+import {
+  computeHistogram,
+  computeLutTransferCurve,
+  getDisplayDomain,
+} from '../lib/imageRenderer';
 
 interface Props {
   channel: RawChannelBuffer;
@@ -33,6 +38,12 @@ const HistogramControlInner: React.FC<Props> = ({
   const minPct = Math.max(0, Math.min(100, ((levels.min - domainMin) / (domainMax - domainMin)) * 100));
   const maxPct = Math.max(0, Math.min(100, ((levels.max - domainMin) / (domainMax - domainMin)) * 100));
   const barW = w / hist.bins.length;
+  const isNonLinear = Math.abs(levels.gamma - 1) >= 0.01;
+  const curve = useMemo(
+    () => computeLutTransferCurve(levels, domainMin, domainMax, w, height),
+    [levels.min, levels.max, levels.gamma, domainMin, domainMax, w, height]
+  );
+  const curveColor = isNonLinear ? 'var(--warn-fg)' : 'var(--hist-min-line)';
 
   const barColor =
     accent === 'red' ? '#dc2626' : accent === 'green' ? '#16a34a' : '#64748b';
@@ -82,6 +93,63 @@ const HistogramControlInner: React.FC<Props> = ({
         })}
         <line x1={(minPct / 100) * w} y1={0} x2={(minPct / 100) * w} y2={height} stroke="var(--hist-min-line)" strokeWidth={1.25} />
         <line x1={(maxPct / 100) * w} y1={0} x2={(maxPct / 100) * w} y2={height} stroke={barColor} strokeWidth={1.5} />
+        {curve.xMin > 0 && (
+          <line
+            x1={0}
+            y1={curve.yBottom}
+            x2={curve.xMin}
+            y2={curve.yBottom}
+            stroke={curveColor}
+            strokeWidth={1.1}
+            strokeOpacity={0.45}
+            strokeDasharray="2,2"
+          />
+        )}
+        {curve.xMax < w && (
+          <line
+            x1={curve.xMax}
+            y1={curve.yTop}
+            x2={w}
+            y2={curve.yTop}
+            stroke={curveColor}
+            strokeWidth={1.1}
+            strokeOpacity={0.45}
+            strokeDasharray="2,2"
+          />
+        )}
+        <path
+          d={curve.pathD}
+          fill="none"
+          stroke="var(--bg-hist)"
+          strokeWidth={3.2}
+          strokeOpacity={0.75}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        <path
+          d={curve.pathD}
+          fill="none"
+          stroke={curveColor}
+          strokeWidth={1.75}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        <circle
+          cx={curve.xMin}
+          cy={curve.yBottom}
+          r={2.2}
+          fill={curveColor}
+          stroke="var(--bg-hist)"
+          strokeWidth={0.8}
+        />
+        <circle
+          cx={curve.xMax}
+          cy={curve.yTop}
+          r={2.2}
+          fill={curveColor}
+          stroke="var(--bg-hist)"
+          strokeWidth={0.8}
+        />
       </svg>
 
       <div className="space-y-1 text-[10.5px]">
@@ -136,7 +204,10 @@ const HistogramControlInner: React.FC<Props> = ({
         </div>
 
         <div className="flex items-center gap-2">
-          <span className="w-8 text-[var(--fg-muted)] font-medium" title="LI-COR K / Gamma value (1.0 = linear)">
+          <span
+            className={`w-8 font-medium ${isNonLinear ? 'text-[var(--warn-fg)]' : 'text-[var(--fg-muted)]'}`}
+            title="LI-COR K / Gamma value (1.0 = linear)"
+          >
             K (γ)
           </span>
           <input
@@ -151,7 +222,11 @@ const HistogramControlInner: React.FC<Props> = ({
           <input
             type="number"
             step={0.05}
-            className="w-16 bg-[var(--bg-input)] border border-[var(--border)] rounded px-1.5 py-0.5 text-right text-[10.5px] text-[var(--fg)] tabular-nums"
+            className={`w-16 bg-[var(--bg-input)] border rounded px-1.5 py-0.5 text-right text-[10.5px] tabular-nums ${
+              isNonLinear
+                ? 'border-[var(--warn-border)] text-[var(--warn-fg)] font-medium'
+                : 'border-[var(--border)] text-[var(--fg)]'
+            }`}
             value={Number(levels.gamma.toFixed(2))}
             onChange={(e) => {
               const v = Number.parseFloat(e.target.value);
@@ -159,6 +234,21 @@ const HistogramControlInner: React.FC<Props> = ({
             }}
           />
         </div>
+        {isNonLinear && (
+          <div className="flex items-center justify-between gap-1.5 px-2 py-1 rounded bg-[var(--warn-bg)] border border-[var(--warn-border)] text-[var(--warn-fg)] text-[10px]">
+            <span className="flex items-center gap-1 min-w-0">
+              <AlertTriangle className="w-3 h-3 shrink-0" />
+              <span className="truncate">Non-linear display (K ≠ 1.0)</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => onChange({ gamma: 1.0 })}
+              className="shrink-0 underline hover:opacity-80 font-medium"
+            >
+              Reset
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

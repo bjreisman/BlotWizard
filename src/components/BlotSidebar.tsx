@@ -2,7 +2,6 @@ import React from 'react';
 import {
   ArrowDown,
   ArrowUp,
-  CheckCircle2,
   Copy,
   Eye,
   EyeOff,
@@ -10,7 +9,7 @@ import {
   Plus,
   Trash2,
 } from 'lucide-react';
-import { formatStripChannelLabel, isStripLinear } from '../types/project';
+import { formatStripChannelLabel } from '../types/project';
 import { useProjectStore } from '../store/useProjectStore';
 
 export const BlotSidebar: React.FC = () => {
@@ -226,7 +225,6 @@ export const BlotSidebar: React.FC = () => {
           ) : (
             strips.map((strip, idx) => {
               const selected = strip.id === selectedStripId;
-              const linear = isStripLinear(strip);
               const hasTarget = Boolean(strip.antibody.target.trim() || (strip.name && !/^Strip \d+$/.test(strip.name)));
               const hasAb = Boolean(strip.antibody.primaryVendor.trim() || strip.antibody.primaryCatalog.trim());
               const hasMw = strip.mwMarkers.length > 0;
@@ -276,7 +274,6 @@ export const BlotSidebar: React.FC = () => {
                       <span className={`px-1 rounded ${hasAb ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]' : 'bg-[var(--bg-surface)] text-[var(--fg-muted)]'}`}>
                         Ab
                       </span>
-                      {linear && <CheckCircle2 className="w-2.5 h-2.5 text-[var(--success-fg)]" />}
                     </div>
 
                     <div className="flex items-center gap-0.5" onClick={(e) => e.stopPropagation()}>

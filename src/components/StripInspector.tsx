@@ -1,7 +1,5 @@
 import React, { useState } from 'react';
 import {
-  AlertTriangle,
-  CheckCircle2,
   ChevronDown,
   ChevronRight,
   Columns3,
@@ -22,7 +20,6 @@ import {
   LAB_WORKFLOW_SUGGESTIONS,
   LADDER_PRESETS,
   type ReferenceColor,
-  isStripLinear,
 } from '../types/project';
 import { computeAutoLevels } from '../lib/imageRenderer';
 import { resolveStripLaneMarks } from '../lib/laneDetection';
@@ -88,7 +85,6 @@ export const StripInspector: React.FC = () => {
   const ch = blot.channels[strip.channel] ?? Object.values(blot.channels)[0];
   const otherChannels = allChannels.filter((k) => k !== strip.channel);
   const refCh = strip.referenceChannel ? blot.channels[strip.referenceChannel] : undefined;
-  const linear = isStripLinear(strip);
   const preset = LADDER_PRESETS[activeMwPreset] ?? LADDER_PRESETS.biorad_dual;
 
   const isDualMode = strip.displayMode === 'dual' && Boolean(strip.dualChannels);
@@ -151,15 +147,6 @@ export const StripInspector: React.FC = () => {
             </span>
             <span>Channels (Display LUT)</span>
           </h3>
-          {linear ? (
-            <span className="text-[9.5px] px-1.5 py-0.5 rounded bg-[var(--success-bg)] text-[var(--success-fg)] border border-[var(--success-border)] flex items-center gap-1 font-medium">
-              <CheckCircle2 className="w-2.5 h-2.5" /> Linear
-            </span>
-          ) : (
-            <span className="text-[9.5px] px-1.5 py-0.5 rounded bg-[var(--warn-bg)] text-[var(--warn-fg)] border border-[var(--warn-border)] flex items-center gap-1 font-medium">
-              <AlertTriangle className="w-2.5 h-2.5" /> K≠1
-            </span>
-          )}
         </div>
 
         {hasDual && dc ? (
