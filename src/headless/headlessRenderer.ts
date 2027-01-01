@@ -26,7 +26,7 @@ import {
   getBackgroundBorderRects,
   getLaneBandRect,
 } from '../lib/quantification';
-import { sampleRotatedRawBuffer } from '../lib/rawSampler';
+import { projectCropCornersToView, sampleRotatedRawBuffer } from '../lib/rawSampler';
 import { sha256Hex } from '../lib/sha256';
 import { computeChannelStats } from '../lib/tiffDecoder';
 import {
@@ -36,6 +36,7 @@ import {
   createRgbaImage,
   downsampleRgba,
   drawBitmapText,
+  drawDashedPolygon,
   drawDashedRect,
   drawLine,
   drawRectOutline,
@@ -548,19 +549,25 @@ export function renderInspectionImagePng(
     }
   }
 
-  // Optional strip crop box overlays
+  // Optional strip crop box overlays (projected accurately from each strip's rotation/flip into the view frame)
   if (options.overlayStrips) {
     for (const st of options.overlayStrips) {
-      const x1 = toCanvasX(st.crop.x);
-      const y1 = toCanvasY(st.crop.y);
-      const cw = st.crop.width * scale;
-      const ch = st.crop.height * scale;
-      drawDashedRect(canvas, x1, y1, cw, ch, [239, 68, 68, 255], 6, 4, 2);
+      const corners = projectCropCornersToView(
+        st.crop,
+        blot.width,
+        blot.height,
+        { rotationDeg: st.rotationDeg, flipH: st.flipH, flipV: st.flipV },
+        { rotationDeg: rotDeg, flipH, flipV }
+      );
+      const poly = corners.map((c) => ({ x: toCanvasX(c.x), y: toCanvasY(c.y) }));
+      drawDashedPolygon(canvas, poly, [239, 68, 68, 255], 6, 4, 2);
+      const minX = Math.min(...poly.map((p) => p.x));
+      const minY = Math.min(...poly.map((p) => p.y));
       drawBitmapText(
         canvas,
         st.name,
-        Math.max(rulerMarginPx + 2, x1 + 4),
-        Math.max(rulerMarginPx + 2, y1 + 4),
+        Math.max(rulerMarginPx + 2, minX + 4),
+        Math.max(rulerMarginPx + 2, minY + 4),
         [255, 255, 255, 255],
         1,
         [220, 38, 38, 220]

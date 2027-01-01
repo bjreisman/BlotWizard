@@ -176,6 +176,46 @@ export function drawDashedRect(
   }
 }
 
+export function drawDashedLine(
+  img: RgbaImage,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  color: RgbaColor,
+  dash = 6,
+  gap = 4,
+  thickness = 1
+): void {
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  const len = Math.hypot(dx, dy);
+  if (len < 1e-4) return;
+  const step = Math.max(2, dash + gap);
+  const ux = dx / len;
+  const uy = dy / len;
+  for (let d = 0; d < len; d += step) {
+    const end = Math.min(len, d + dash);
+    drawLine(img, x0 + ux * d, y0 + uy * d, x0 + ux * end, y0 + uy * end, color, thickness);
+  }
+}
+
+export function drawDashedPolygon(
+  img: RgbaImage,
+  points: { x: number; y: number }[],
+  color: RgbaColor,
+  dash = 6,
+  gap = 4,
+  thickness = 1
+): void {
+  if (points.length < 2) return;
+  for (let i = 0; i < points.length; i++) {
+    const a = points[i];
+    const b = points[(i + 1) % points.length];
+    drawDashedLine(img, a.x, a.y, b.x, b.y, color, dash, gap, thickness);
+  }
+}
+
 export function blitImage(
   dst: RgbaImage,
   src: RgbaImage,

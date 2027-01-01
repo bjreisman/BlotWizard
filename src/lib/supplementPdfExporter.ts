@@ -8,6 +8,7 @@ import {
 } from '../types/project';
 import { type FontBytesBundle, embedFontSet } from './fontLoader';
 import { canvasToPngBytes, computeAutoLevels, renderRotatedBlotCanvas } from './imageRenderer';
+import { projectCropCornersToView } from './rawSampler';
 
 export interface SupplementPdfOptions {
   renderBlotPng?: (
@@ -303,7 +304,7 @@ export async function exportSupplementPdf(
     let imgH: number;
 
     if (options.renderBlotPng) {
-      const res = await options.renderBlotPng(grp.blot, grp.channel, rep.rotationDeg, rep.flipH, rep.flipV);
+      const res = await options.renderBlotPng(grp.blot, grp.channel, 0, false, false);
       pngBytes = res.pngBytes;
       imgW = res.width;
       imgH = res.height;
@@ -314,7 +315,7 @@ export async function exportSupplementPdf(
             ? { ...rep.dualChannels.levels700, invert: true, colormap: 'grayscale' as const }
             : { ...rep.dualChannels.levels800, invert: true, colormap: 'grayscale' as const }
           : rep.levels ?? computeAutoLevels(ch);
-      const canvas = renderRotatedBlotCanvas(ch, viewLevels, rep.rotationDeg, rep.flipH, rep.flipV);
+      const canvas = renderRotatedBlotCanvas(ch, viewLevels, 0, false, false);
       pngBytes = await canvasToPngBytes(canvas);
       imgW = canvas.width;
       imgH = canvas.height;
@@ -339,34 +340,46 @@ export async function exportSupplementPdf(
       borderWidth: 0.75,
     });
 
-    for (const st of grp.strips) {
-      const cx = drawX + st.crop.x * scale;
-      const cy = drawY + (imgH - (st.crop.y + st.crop.height)) * scale;
-      const cw = st.crop.width * scale;
-      const chPt = st.crop.height * scale;
+    const scaleX = drawW / ch.width;
+    const scaleY = drawH / ch.height;
 
-      page.drawRectangle({
-        x: cx,
-        y: cy,
-        width: cw,
-        height: chPt,
-        borderColor: rgb(0.88, 0.12, 0.12),
-        borderWidth: 1.4,
-        borderDashArray: [5, 3],
+    for (const st of grp.strips) {
+      const corners = projectCropCornersToView(st.crop, ch.width, ch.height, {
+        rotationDeg: st.rotationDeg,
+        flipH: st.flipH,
+        flipV: st.flipV,
       });
+      const pdfCorners = corners.map((c) => ({
+        x: drawX + c.x * scaleX,
+        y: drawY + (ch.height - c.y) * scaleY,
+      }));
+
+      for (let i = 0; i < 4; i++) {
+        page.drawLine({
+          start: pdfCorners[i],
+          end: pdfCorners[(i + 1) % 4],
+          thickness: 1.4,
+          color: rgb(0.88, 0.12, 0.12),
+          dashArray: [5, 3],
+        });
+      }
 
       const label = `${st.name} (${grp.channel} nm)`;
       const lw = fonts.bold.widthOfTextAtSize(label, 8) + 6;
+      const minX = Math.min(...pdfCorners.map((p) => p.x));
+      const maxY = Math.max(...pdfCorners.map((p) => p.y));
+      const labelX = Math.max(drawX, Math.min(drawX + drawW - lw, minX));
+      const labelY = maxY + 1;
       page.drawRectangle({
-        x: cx,
-        y: cy + chPt + 1,
+        x: labelX,
+        y: labelY,
         width: lw,
         height: 11,
         color: rgb(0.88, 0.12, 0.12),
       });
       page.drawText(label, {
-        x: cx + 3,
-        y: cy + chPt + 3.5,
+        x: labelX + 3,
+        y: labelY + 2.5,
         size: 8,
         font: fonts.bold,
         color: rgb(1, 1, 1),
@@ -374,7 +387,7 @@ export async function exportSupplementPdf(
     }
 
     drawText(
-      'Dashed red rectangles indicate the exact non-destructive crop windows used in the final figure.',
+      'Dashed red outlines indicate the exact non-destructive crop windows mapped onto the unrotated raw blot.',
       M,
       M - 6,
       8,

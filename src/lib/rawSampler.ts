@@ -31,7 +31,7 @@ export function clearRawSamplerCache(): void {
   rawPlaneCache.clear();
 }
 
-function computeRotatedDims(width: number, height: number, rotationDeg: number): {
+export function computeRotatedDims(width: number, height: number, rotationDeg: number): {
   width: number;
   height: number;
 } {
@@ -49,6 +49,127 @@ function computeRotatedDims(width: number, height: number, rotationDeg: number):
     width: Math.ceil(width * cos + height * sin),
     height: Math.ceil(width * sin + height * cos),
   };
+}
+
+export interface Point2D {
+  x: number;
+  y: number;
+}
+
+export interface BlotTransform {
+  rotationDeg: number;
+  flipH: boolean;
+  flipV: boolean;
+}
+
+function isIdentityTransform(t: BlotTransform): boolean {
+  return Math.abs(t.rotationDeg) < 1e-4 && !t.flipH && !t.flipV;
+}
+
+/**
+ * Exact inverse of `rotateCanvas` / `sampleRotatedRawBuffer` in continuous edge coordinates:
+ * maps a point `(dx, dy)` in the rotated/flipped padded buffer back into the raw unrotated image.
+ */
+export function rotatedToRawPoint(
+  dx: number,
+  dy: number,
+  srcWidth: number,
+  srcHeight: number,
+  rotationDeg: number,
+  flipH = false,
+  flipV = false
+): Point2D {
+  if (Math.abs(rotationDeg) < 1e-4 && !flipH && !flipV) {
+    return { x: dx, y: dy };
+  }
+  const dstDims = computeRotatedDims(srcWidth, srcHeight, rotationDeg);
+  const rad = (rotationDeg * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const rx = dx - dstDims.width / 2;
+  const ry = dy - dstDims.height / 2;
+  const fx = rx * cos + ry * sin;
+  const fy = -rx * sin + ry * cos;
+  const u = (flipH ? -1 : 1) * fx;
+  const v = (flipV ? -1 : 1) * fy;
+  return { x: u + srcWidth / 2, y: v + srcHeight / 2 };
+}
+
+/**
+ * Exact forward transform matching `rotateCanvas` / `sampleRotatedRawBuffer` in continuous edge coordinates:
+ * maps a point `(sx, sy)` in the raw unrotated image into the rotated/flipped padded buffer.
+ */
+export function rawToRotatedPoint(
+  sx: number,
+  sy: number,
+  srcWidth: number,
+  srcHeight: number,
+  rotationDeg: number,
+  flipH = false,
+  flipV = false
+): Point2D {
+  if (Math.abs(rotationDeg) < 1e-4 && !flipH && !flipV) {
+    return { x: sx, y: sy };
+  }
+  const dstDims = computeRotatedDims(srcWidth, srcHeight, rotationDeg);
+  const rad = (rotationDeg * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const fx = (flipH ? -1 : 1) * (sx - srcWidth / 2);
+  const fy = (flipV ? -1 : 1) * (sy - srcHeight / 2);
+  const rx = fx * cos - fy * sin;
+  const ry = fx * sin + fy * cos;
+  return { x: rx + dstDims.width / 2, y: ry + dstDims.height / 2 };
+}
+
+/**
+ * Project a strip's 4 crop corners from its own rotated/flipped coordinate frame back to raw unrotated
+ * blot coordinates (or onward into an optional `viewTransform` frame).
+ */
+export function projectCropCornersToView(
+  crop: { x: number; y: number; width: number; height: number },
+  srcWidth: number,
+  srcHeight: number,
+  stripTransform: BlotTransform,
+  viewTransform?: BlotTransform
+): [Point2D, Point2D, Point2D, Point2D] {
+  const corners: [Point2D, Point2D, Point2D, Point2D] = [
+    { x: crop.x, y: crop.y },
+    { x: crop.x + crop.width, y: crop.y },
+    { x: crop.x + crop.width, y: crop.y + crop.height },
+    { x: crop.x, y: crop.y + crop.height },
+  ];
+
+  const target: BlotTransform = viewTransform ?? { rotationDeg: 0, flipH: false, flipV: false };
+  if (
+    Math.abs(stripTransform.rotationDeg - target.rotationDeg) < 1e-4 &&
+    stripTransform.flipH === target.flipH &&
+    stripTransform.flipV === target.flipV
+  ) {
+    return corners;
+  }
+
+  return corners.map((c) => {
+    const raw = rotatedToRawPoint(
+      c.x,
+      c.y,
+      srcWidth,
+      srcHeight,
+      stripTransform.rotationDeg,
+      stripTransform.flipH,
+      stripTransform.flipV
+    );
+    if (isIdentityTransform(target)) return raw;
+    return rawToRotatedPoint(
+      raw.x,
+      raw.y,
+      srcWidth,
+      srcHeight,
+      target.rotationDeg,
+      target.flipH,
+      target.flipV
+    );
+  }) as [Point2D, Point2D, Point2D, Point2D];
 }
 
 /**

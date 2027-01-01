@@ -15,6 +15,12 @@ import type { FontBytesBundle } from '../fontLoader';
 import { computeAutoLevels } from '../imageRenderer';
 import { parseLicorZipBytes } from '../licorParser';
 import { exportLayeredVectorPdf } from '../pdfExporter';
+import {
+  projectCropCornersToView,
+  rawToRotatedPoint,
+  rotatedToRawPoint,
+  sampleRotatedRawBuffer,
+} from '../rawSampler';
 import { exportSupplementPdf } from '../supplementPdfExporter';
 import { buildSyntheticLicorZip } from './syntheticLicorFixture';
 
@@ -207,5 +213,171 @@ describe('Layered Vector PDF & Journal Supplement PDF export', () => {
     });
     expect(Buffer.from(suppPdf.slice(0, 5)).toString('ascii')).toBe('%PDF-');
     expect(suppPdf.byteLength).toBeGreaterThan(10_000);
+  });
+
+  it('round-trips rotated/flipped coordinates and maps rotated crop centers onto exact raw pixels', () => {
+    const srcW = 120;
+    const srcH = 90;
+    const cases = [
+      { rotationDeg: 2.0, flipH: false, flipV: false },
+      { rotationDeg: -13.5, flipH: true, flipV: false },
+      { rotationDeg: 90, flipH: false, flipV: true },
+      { rotationDeg: 180, flipH: true, flipV: true },
+    ];
+    for (const t of cases) {
+      const fwd = rawToRotatedPoint(97.25, 31.75, srcW, srcH, t.rotationDeg, t.flipH, t.flipV);
+      const back = rotatedToRawPoint(fwd.x, fwd.y, srcW, srcH, t.rotationDeg, t.flipH, t.flipV);
+      expect(back.x).toBeCloseTo(97.25, 6);
+      expect(back.y).toBeCloseTo(31.75, 6);
+    }
+
+    // Verify directly against sampleRotatedRawBuffer using a single bright marker pixel
+    const data = new Float32Array(srcW * srcH);
+    const markerX = 95;
+    const markerY = 28;
+    data[markerY * srcW + markerX] = 1000;
+    const ch: RawChannelBuffer = {
+      channelName: '800',
+      width: srcW,
+      height: srcH,
+      data,
+      min: 0,
+      max: 1000,
+      p01: 0,
+      p15: 0,
+      p50: 0,
+      p99: 0,
+      p996: 0,
+      p999: 0,
+      bitDepth: 16,
+      sampleFormat: 3,
+      sha256: 'marker_test_sha',
+      originalFileName: 'marker.tif',
+      rawBytes: new Uint8Array(),
+    };
+    const tf = { rotationDeg: 2.0, flipH: false, flipV: false };
+    const rotated = sampleRotatedRawBuffer(ch, tf.rotationDeg, tf.flipH, tf.flipV);
+    let peakIdx = -1;
+    let peakVal = -Infinity;
+    for (let i = 0; i < rotated.data.length; i++) {
+      const v = rotated.data[i];
+      if (Number.isFinite(v) && v > peakVal) {
+        peakVal = v;
+        peakIdx = i;
+      }
+    }
+    expect(peakIdx).toBeGreaterThanOrEqual(0);
+    const peakX = (peakIdx % rotated.width) + 0.5;
+    const peakY = Math.floor(peakIdx / rotated.width) + 0.5;
+
+    const corners = projectCropCornersToView(
+      { x: peakX - 10, y: peakY - 6, width: 20, height: 12 },
+      srcW,
+      srcH,
+      tf
+    );
+    const centerX = (corners[0].x + corners[1].x + corners[2].x + corners[3].x) / 4;
+    const centerY = (corners[0].y + corners[1].y + corners[2].y + corners[3].y) / 4;
+    expect(Math.abs(centerX - (markerX + 0.5))).toBeLessThan(0.75);
+    expect(Math.abs(centerY - (markerY + 0.5))).toBeLessThan(0.75);
+  });
+
+  it('renders unrotated source blot at 0 deg and draws dashed outlines for strips with distinct rotations', async () => {
+    const fonts = loadNodeFonts();
+    const zipBytes = await buildSyntheticLicorZip();
+    const assets = await parseLicorZipBytes(zipBytes, 'mixed_rot.zip');
+    const blot = assets.find((b) => !b.isPreview)!;
+    const ch800 = blot.channels['800'];
+    const lv = computeAutoLevels(ch800);
+
+    const project: ProjectData = {
+      schemaVersion: 1,
+      blots: [blot],
+      strips: [
+        {
+          id: 's1',
+          name: 'pAMPK',
+          blotId: blot.id,
+          channel: '800',
+          displayMode: 'single',
+          dualColorScheme: 'red-green',
+          dualInvertBg: false,
+          showReferenceOverlay: false,
+          referenceOpacity: 0.45,
+          referenceColor: 'red',
+          levels: lv,
+          rotationDeg: 1.0,
+          flipH: false,
+          flipV: false,
+          crop: { x: 10, y: 12, width: 40, height: 20 },
+          mwMarkers: [],
+          visibleInFigure: true,
+          xOffsetPt: 0,
+          antibody: createDefaultAntibody('pAMPK'),
+        },
+        {
+          id: 's2',
+          name: 'AMPK',
+          blotId: blot.id,
+          channel: '800',
+          displayMode: 'single',
+          dualColorScheme: 'red-green',
+          dualInvertBg: false,
+          showReferenceOverlay: false,
+          referenceOpacity: 0.45,
+          referenceColor: 'red',
+          levels: lv,
+          rotationDeg: 2.0,
+          flipH: false,
+          flipV: false,
+          crop: { x: 55, y: 14, width: 40, height: 20 },
+          mwMarkers: [],
+          visibleInFigure: true,
+          xOffsetPt: 0,
+          antibody: createDefaultAntibody('AMPK'),
+        },
+      ],
+      lanes: [
+        { id: 'l1', label: 'Ctrl', isSpacer: false, color: '#000', bold: false, italic: false },
+        { id: 'l2', label: 'Tx', isSpacer: false, color: '#000', bold: false, italic: false },
+      ],
+      groups: [],
+      figureSettings: createDefaultFigureSettings(),
+      metadata: { ...createDefaultMetadata(), title: 'Mixed Rotation Audit' },
+    };
+
+    const calls: { rot: number; flipH: boolean; flipV: boolean }[] = [];
+    const suppPdf = await exportSupplementPdf(project, {
+      fontBytes: fonts,
+      renderBlotPng: async (b, ch, rot, flipH, flipV) => {
+        calls.push({ rot, flipH, flipV });
+        const chan = b.channels[ch];
+        return {
+          pngBytes: encodeChannelToGrayPng(chan, computeAutoLevels(chan)),
+          width: chan.width,
+          height: chan.height,
+        };
+      },
+    });
+
+    expect(calls.length).toBe(1);
+    expect(calls[0]).toEqual({ rot: 0, flipH: false, flipV: false });
+
+    const pdfStr = Buffer.from(suppPdf).toString('latin1');
+    const streamRegex = /stream\r?\n([\s\S]*?)\r?\nendstream/g;
+    let foundDash = false;
+    let m: RegExpExecArray | null;
+    while ((m = streamRegex.exec(pdfStr)) !== null) {
+      try {
+        const inflated = zlib.inflateSync(Buffer.from(m[1], 'latin1')).toString('latin1');
+        if (/\[\s*5\s+3\s*\]\s*0\s+d/.test(inflated)) {
+          foundDash = true;
+          break;
+        }
+      } catch {
+        // non-deflated or image stream
+      }
+    }
+    expect(foundDash).toBe(true);
   });
 });
