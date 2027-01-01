@@ -1,0 +1,23 @@
+cff-version: 1.2.0
+title: BlotWizard
+message: "If you use BlotWizard in a publication, please cite it using the metadata from this file."
+type: software
+authors:
+  - given-names: Benjamin
+    family-names: Reisman
+    affiliation: Johns Hopkins Sidney Kimmel Cancer Center
+    orcid: "https://orcid.org/0000-0001-7847-2612"
+version: 0.2.0
+# date-released: 2027-01-01
+# doi: 10.5281/zenodo.XXXXXXX
+license: MIT
+repository-code: "https://github.com/bjreisman/BlotWizard"
+url: "https://benjaminreisman.com/BlotWizard/"
+abstract: "A reproducible Western blot workflow for humans and AI agents."
+keywords:
+  - western-blot
+  - reproducibility
+  - densitometry
+  - image-analysis
+  - scientific-figures
+  - mcp
