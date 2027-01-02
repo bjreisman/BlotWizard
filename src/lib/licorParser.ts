@@ -328,7 +328,7 @@ export async function parseLicorZipBytes(
         sha256,
         originalFileName: entryPath,
         rawBytes,
-        defaultLevels: channelDefaultLevels[chName],
+        ...(channelDefaultLevels[chName] ? { defaultLevels: channelDefaultLevels[chName] } : {}),
       };
     }
 
@@ -417,7 +417,6 @@ export async function parseRasterImageFile(file: File): Promise<BlotAsset> {
       data[i] = 0.2126 * idata.data[o] + 0.7152 * idata.data[o + 1] + 0.0722 * idata.data[o + 2];
     }
     const stats = computeChannelStats(data);
-    const isBrightBg = stats.p50 > (stats.min + stats.max) * 0.5;
     const channel: RawChannelBuffer = {
       channelName: 'gray',
       width: canvas.width,
@@ -429,12 +428,6 @@ export async function parseRasterImageFile(file: File): Promise<BlotAsset> {
       sha256,
       originalFileName: file.name,
       rawBytes,
-      defaultLevels: {
-        min: isBrightBg ? stats.p01 : stats.p15,
-        max: isBrightBg ? stats.p999 : stats.p996,
-        gamma: 1.0,
-        invert: !isBrightBg,
-      },
     };
     return {
       id: makeId('blot'),

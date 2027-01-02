@@ -96,6 +96,7 @@ export interface RawChannelBuffer {
   sha256: string;
   originalFileName: string;
   rawBytes: Uint8Array;
+  /** Imager-embedded display levels parsed from scanner metadata (e.g. LI-COR _acq.txt or Bio-Rad .scn transform). Omitted when no levels are embedded. */
   defaultLevels?: DefaultLevels;
   rawEncoding?: { format: 'uint8' | 'uint16_le' | 'uint16_be' };
   tiffPageIndex?: number;

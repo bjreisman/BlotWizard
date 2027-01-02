@@ -338,7 +338,7 @@ describe('Bio-Rad ChemiDoc .scn / .mscn parser', () => {
     expect(assetLe.channels.chemi.defaultLevels?.invert).toBe(true);
     expect(assetLe.channels.chemi.rawEncoding?.format).toBe('uint16_le');
 
-    // 16-bit big-endian + flat single layout
+    // 16-bit big-endian + flat single layout (no embedded display transform)
     const scnBe = buildSyntheticScn({
       channels: [{ pixels: pix16, width: w, height: h, endian: 'big', zeroIs: 'white' }],
       flatSingle: true,
@@ -346,8 +346,9 @@ describe('Bio-Rad ChemiDoc .scn / .mscn parser', () => {
     const [assetBe] = await parseBioRadScnBytes(scnBe, 'chemi_be.scn');
     expect(assetBe.channels.chemi.rawEncoding?.format).toBe('uint16_be');
     expect(assetBe.channels.chemi.data[10]).toBe(500 + 10 * 20);
+    expect(assetBe.channels.chemi.defaultLevels).toBeUndefined();
 
-    // 8-bit flat
+    // 8-bit flat (no embedded display transform)
     const pix8 = new Uint8Array(w * h);
     for (let i = 0; i < pix8.length; i++) pix8[i] = i * 4;
     const scn8 = buildSyntheticScn({
@@ -357,6 +358,7 @@ describe('Bio-Rad ChemiDoc .scn / .mscn parser', () => {
     expect(Object.keys(asset8.channels)).toEqual(['stain-free']);
     expect(asset8.channels['stain-free'].rawEncoding?.format).toBe('uint8');
     expect(asset8.channels['stain-free'].data[5]).toBe(20);
+    expect(asset8.channels['stain-free'].defaultLevels).toBeUndefined();
   });
 
   it('decodes multi-channel .mscn with bright colorimetric ladder and dark chemi, and round-trips .bwz.zip', async () => {
@@ -574,6 +576,8 @@ describe('Multi-channel TIFF grouping & multi-page TIFF support', () => {
     expect(Object.keys(asset.channels).sort()).toEqual(['chemi', 'colorimetric']);
     expect(asset.channels.chemi.tiffPageIndex).toBe(0);
     expect(asset.channels.colorimetric.tiffPageIndex).toBe(1);
+    expect(asset.channels.chemi.defaultLevels).toBeUndefined();
+    expect(asset.channels.colorimetric.defaultLevels).toBeUndefined();
 
     const project: ProjectData = {
       schemaVersion: 1,

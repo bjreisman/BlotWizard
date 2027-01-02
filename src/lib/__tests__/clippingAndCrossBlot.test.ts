@@ -3,6 +3,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { HistogramControl } from '../../components/HistogramControl';
 import { QuantificationView } from '../../components/QuantificationView';
+import { StripInspector } from '../../components/StripInspector';
 import { summarizeProject } from '../../headless/projectEngine';
 import { useProjectStore } from '../../store/useProjectStore';
 import {
@@ -201,8 +202,33 @@ describe('Tier 1.3 cross-blot normalization warnings & multi-blot audit trail', 
     expect(tB.crossBlotWarning).toMatch(/Cross-blot normalization/i);
     expect(tB.crossBlotWarning).toContain('Membrane A');
     expect(tB.crossBlotWarning).toContain('Membrane B');
+    expect(tB.crossBlotWarning).not.toContain('Journals (Nature, Cell Press, JBC)');
     expect(res.crossBlotTargetKeys).toEqual([makeQuantTargetKey('sB', '800')]);
     expect(res.crossBlotWarning).toBe(tB.crossBlotWarning);
+
+    // Multi-target cross-blot project produces concise count-based warning
+    const twoCrossProject: ProjectData = {
+      ...project,
+      blots: [
+        ...project.blots,
+        makeBlot('blotC', 'Membrane C', {
+          '800': makeChannel('800', 60, 30, new Float32Array(60 * 30).fill(50)),
+        }),
+      ],
+      strips: [
+        ...project.strips,
+        makeStrip('sC', 'Target C', 'blotC', '800', 60, 30),
+      ],
+    };
+    const resTwo = computeProjectQuantification(twoCrossProject);
+    expect(resTwo.crossBlotTargetKeys).toEqual([
+      makeQuantTargetKey('sB', '800'),
+      makeQuantTargetKey('sC', '800'),
+    ]);
+    expect(resTwo.crossBlotWarning).toBe(
+      'Cross-blot normalization: 2 targets normalized to "GAPDH (700 nm)" (Membrane A). Use a same-membrane control or disclose parallel gels.'
+    );
+    expect(resTwo.crossBlotWarning).not.toContain('Journals (Nature, Cell Press, JBC)');
 
     // Disable cross-blot target -> project-level warning clears
     const disabledCross: ProjectData = {
@@ -278,7 +304,12 @@ describe('Tier 1.3 cross-blot normalization warnings & multi-blot audit trail', 
 
       const text = container.textContent ?? '';
       expect(text).toContain('Diff. blot');
-      expect(text).toContain('Cross-blot normalization:');
+      expect(text).toContain('1 target uses a loading control from another blot.');
+      expect(text).not.toContain('Journals (Nature, Cell Press, JBC)');
+      const titledWarning = container.querySelector('[title^="Cross-blot normalization:"]');
+      expect(titledWarning).not.toBeNull();
+      expect(titledWarning?.getAttribute('title')).toContain('Membrane A');
+      expect(titledWarning?.getAttribute('title')).toContain('Membrane B');
     } finally {
       (globalThis as unknown as { ImageData: unknown }).ImageData = origImageData;
       HTMLCanvasElement.prototype.getContext = origGetContext;
@@ -1055,5 +1086,69 @@ describe('Tier 1.2 three-state saturation and background-clipping diagnostics', 
     const f32Plane = sampleRotatedRawBuffer(f32, 3.5, false, false);
     expect(f32Plane.saturationCeiling).toBe(Infinity);
     expect(countSaturatedPixelsInRect(f32Plane, 0, 0, f32Plane.width, f32Plane.height)).toBe(0);
+  });
+
+  it('shows Imager Default button in StripInspector only when defaultLevels is embedded', () => {
+    const data = new Float32Array(60 * 30).fill(500);
+    const chEmbedded = makeChannel('chemi', 60, 30, data, { sha256: 'embedded_levels_sha' });
+    chEmbedded.defaultLevels = { min: 100, max: 5000, gamma: 1.0, invert: true };
+    const chPlain = makeChannel('chemi', 60, 30, data, { sha256: 'plain_levels_sha' });
+
+    const blotEmbedded: BlotAsset = {
+      ...makeBlot('bEmb', 'ChemiScan', { chemi: chEmbedded }),
+      acquisition: { instrumentModel: 'ChemiDoc MP' },
+    };
+    const blotPlain: BlotAsset = {
+      ...makeBlot('bPlain', 'PlainTiff', { chemi: chPlain }),
+      acquisition: {},
+    };
+    const stripEmb = makeStrip('sEmb', 'Embedded Target', 'bEmb', 'chemi', 60, 30);
+    const stripPlain = makeStrip('sPlain', 'Plain Target', 'bPlain', 'chemi', 60, 30);
+
+    const baseState = {
+      blots: [blotEmbedded, blotPlain],
+      strips: [stripEmb, stripPlain],
+      lanes: [
+        { id: 'l1', label: 'Ctrl', isSpacer: false, color: '#000000', bold: false, italic: false },
+      ],
+      groups: [],
+      annotationRows: [],
+      figureSettings: createDefaultFigureSettings(),
+      metadata: createDefaultMetadata(),
+      selectedStripId: 'sEmb',
+    };
+
+    useProjectStore.setState(baseState);
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    act(() => {
+      root!.render(React.createElement(StripInspector));
+    });
+
+    const embeddedButtons = Array.from(container.querySelectorAll('button')).map((b) => ({
+      text: b.textContent?.trim(),
+      title: b.getAttribute('title'),
+    }));
+    expect(embeddedButtons.some((b) => b.text === 'Auto Levels')).toBe(true);
+    const imagerBtn = embeddedButtons.find((b) => b.text === 'Imager Default');
+    expect(imagerBtn).toBeDefined();
+    expect(imagerBtn?.title).toContain('ChemiDoc MP');
+    expect(container.textContent).not.toContain('LI-COR Default');
+    const gammaSpan = container.querySelector('[title="Gamma / K display curve (1.0 = linear)"]');
+    expect(gammaSpan).not.toBeNull();
+
+    // Switch to plain strip without embedded defaultLevels -> button omitted
+    act(() => {
+      useProjectStore.setState({ selectedStripId: 'sPlain' });
+    });
+
+    const plainButtonTexts = Array.from(container.querySelectorAll('button')).map((b) =>
+      b.textContent?.trim()
+    );
+    expect(plainButtonTexts).toContain('Auto Levels');
+    expect(plainButtonTexts).not.toContain('Imager Default');
+    expect(plainButtonTexts).not.toContain('LI-COR Default');
   });
 });

@@ -797,9 +797,16 @@ export const QuantificationView: React.FC = () => {
                   </div>
                 )}
                 {!quantResult.loadingControlMissing && quantResult.crossBlotWarning && (
-                  <div className="flex items-start gap-1.5 rounded border border-[var(--warn-border)] bg-[var(--warn-bg)] px-2 py-1.5 text-[10px] leading-snug text-[var(--warn-fg)]">
+                  <div
+                    title={quantResult.crossBlotWarning}
+                    className="flex items-start gap-1.5 rounded border border-[var(--warn-border)] bg-[var(--warn-bg)] px-2 py-1.5 text-[10px] leading-snug text-[var(--warn-fg)]"
+                  >
                     <AlertTriangle className="w-3 h-3 shrink-0 mt-0.5" />
-                    <span>{quantResult.crossBlotWarning}</span>
+                    <span>
+                      {(quantResult.crossBlotTargetKeys?.length ?? 0) === 1
+                        ? '1 target uses a loading control from another blot. Use a same-membrane control or disclose parallel gels.'
+                        : `${quantResult.crossBlotTargetKeys?.length ?? 0} targets use a loading control from another blot. Use a same-membrane control or disclose parallel gels.`}
+                    </span>
                   </div>
                 )}
               </label>

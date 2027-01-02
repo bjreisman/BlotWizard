@@ -1179,7 +1179,7 @@ export function computeProjectQuantification(project: ProjectData): Quantificati
       info.blotId !== ctrlInfo!.blotId;
     const crossBlotWarning =
       crossBlotControl && ctrlInfo
-        ? `Cross-blot normalization: "${info.label}" (${blotMap.get(info.blotId)?.name || info.blotId}) is normalized to loading control "${ctrlInfo.label}" on a different source blot (${blotMap.get(ctrlInfo.blotId)?.name || ctrlInfo.blotId}). Journals (Nature, Cell Press, JBC) require same-membrane loading controls or explicit disclosure of parallel gels / sample-processing controls.`
+        ? `Cross-blot normalization: "${info.label}" (${blotMap.get(info.blotId)?.name || info.blotId}) vs. "${ctrlInfo.label}" (${blotMap.get(ctrlInfo.blotId)?.name || ctrlInfo.blotId}). Use a same-membrane control or disclose parallel gels.`
         : null;
 
     targets.push({
@@ -1208,7 +1208,7 @@ export function computeProjectQuantification(project: ProjectData): Quantificati
     crossBlotWarning = crossBlotEnabled[0].crossBlotWarning ?? null;
   } else if (crossBlotEnabled.length > 1 && ctrlInfo) {
     const ctrlBlotName = blotMap.get(ctrlInfo.blotId)?.name || ctrlInfo.blotId;
-    crossBlotWarning = `Cross-blot normalization: ${crossBlotEnabled.length} quantified targets (${crossBlotEnabled.map((t) => t.target.label).join(', ')}) are normalized to loading control "${ctrlInfo.label}" on a different source blot (${ctrlBlotName}). Journals (Nature, Cell Press, JBC) require same-membrane loading controls or explicit disclosure of parallel gels / sample-processing controls.`;
+    crossBlotWarning = `Cross-blot normalization: ${crossBlotEnabled.length} targets normalized to "${ctrlInfo.label}" (${ctrlBlotName}). Use a same-membrane control or disclose parallel gels.`;
   }
 
   return {

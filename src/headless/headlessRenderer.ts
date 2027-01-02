@@ -145,7 +145,6 @@ export async function parseBlotFileNode(filePath: string): Promise<BlotAsset[]> 
         0.0722 * decoded.rgba[o + 2];
     }
     const stats = computeChannelStats(data);
-    const isBrightBg = stats.p50 > (stats.min + stats.max) * 0.5;
     const sha256 = await sha256Hex(rawBytes);
     const channel: RawChannelBuffer = {
       channelName: 'gray',
@@ -158,12 +157,6 @@ export async function parseBlotFileNode(filePath: string): Promise<BlotAsset[]> 
       sha256,
       originalFileName: baseName,
       rawBytes,
-      defaultLevels: {
-        min: isBrightBg ? stats.p01 : stats.p15,
-        max: isBrightBg ? stats.p999 : stats.p996,
-        gamma: 1.0,
-        invert: !isBrightBg,
-      },
     };
     return [
       {

@@ -311,9 +311,14 @@ export const StripInspector: React.FC = () => {
               {ch.defaultLevels && (
                 <button
                   onClick={() => updateStripLevels(strip.id, { ...ch.defaultLevels!, colormap: strip.levels.colormap }, true)}
+                  title={
+                    blot.acquisition?.instrumentModel
+                      ? `Reset to ${blot.acquisition.instrumentModel} embedded display levels`
+                      : 'Reset to imager-embedded display levels'
+                  }
                   className="flex-1 py-1 rounded bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] text-[10.5px] text-[var(--fg)]"
                 >
-                  LI-COR Default
+                  Imager Default
                 </button>
               )}
             </div>

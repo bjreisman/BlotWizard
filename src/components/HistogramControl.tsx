@@ -227,7 +227,7 @@ export const HistogramControl: React.FC<Props> = ({
         <div className="flex items-center gap-2">
           <span
             className={`w-8 font-medium ${isNonLinear ? 'text-[var(--warn-fg)]' : 'text-[var(--fg-muted)]'}`}
-            title="LI-COR K / Gamma value (1.0 = linear)"
+            title="Gamma / K display curve (1.0 = linear)"
           >
             K (γ)
           </span>
