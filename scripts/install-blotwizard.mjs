@@ -285,7 +285,7 @@ function runMcpSmokeCheck() {
         params: {
           protocolVersion: '2024-11-05',
           capabilities: {},
-          clientInfo: { name: 'blotwizard-installer', version: '0.2.0' },
+          clientInfo: { name: 'blotwizard-installer', version: '0.3.0' },
         },
       }) + '\n'
     );

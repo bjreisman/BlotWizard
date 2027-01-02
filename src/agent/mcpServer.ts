@@ -359,7 +359,7 @@ export class BlotWizardMcpServer {
           id,
           result: {
             protocolVersion: clientVersion,
-            serverInfo: { name: 'blotwizard', version: '0.2.0' },
+            serverInfo: { name: 'blotwizard', version: '0.3.0' },
             capabilities: { tools: {} },
           },
         };

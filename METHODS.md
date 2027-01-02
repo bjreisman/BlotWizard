@@ -90,4 +90,4 @@ Saturated pixel counts are evaluated against the original unrotated sensor pixel
 
 You can copy and adapt the sentence below for a manuscript Methods section:
 
-> Western blots were processed directly from raw [imager] files in BlotWizard (v0.2.0; https://github.com/bjreisman/BlotWizard) using uniform linear contrast adjustments ($K = 1.0$), with uncropped source blots provided in the Source Data.
+> Western blots were processed directly from raw [imager] files in BlotWizard (v0.3.0; https://github.com/bjreisman/BlotWizard) using uniform linear contrast adjustments ($K = 1.0$), with uncropped source blots provided in the Source Data.

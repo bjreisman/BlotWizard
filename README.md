@@ -10,7 +10,7 @@ BlotWizard is a free, open-source Western blot figure builder that runs locally 
 
 **[Open BlotWizard in your browser](https://benjaminreisman.com/BlotWizard/)** (runs locally in your browser tab).
 
-> **Early release (v0.2.0):** BlotWizard is in active beta development. Always review exported figures, quantification, and source-data supplements before publication.
+> **Early release (v0.3.0):** BlotWizard is in active beta development. Always review exported figures, quantification, and source-data supplements before publication.
 
 ## Why BlotWizard?
 

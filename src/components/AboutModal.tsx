@@ -41,7 +41,7 @@ export const AboutModal: React.FC = () => {
                   BlotWizard
                 </h2>
                 <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-[var(--accent-soft)] text-[var(--accent-text)] border border-[var(--accent-border)]">
-                  v0.2.0
+                  v0.3.0
                 </span>
               </div>
             </div>

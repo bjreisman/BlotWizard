@@ -1,7 +1,7 @@
 {
   "name": "blotwizard",
   "private": true,
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "A reproducible Western blot workflow for humans and agents",
   "type": "module",
   "license": "MIT",
