@@ -1088,26 +1088,53 @@ describe('Tier 1.2 three-state saturation and background-clipping diagnostics', 
     expect(countSaturatedPixelsInRect(f32Plane, 0, 0, f32Plane.width, f32Plane.height)).toBe(0);
   });
 
-  it('shows Imager Default button in StripInspector only when defaultLevels is embedded', () => {
+  it('shows Imager Default button in StripInspector only for verified imager provenance with accurate tooltip', () => {
     const data = new Float32Array(60 * 30).fill(500);
-    const chEmbedded = makeChannel('chemi', 60, 30, data, { sha256: 'embedded_levels_sha' });
-    chEmbedded.defaultLevels = { min: 100, max: 5000, gamma: 1.0, invert: true };
+    const chBioRad = makeChannel('chemi', 60, 30, data, { sha256: 'biorad_levels_sha' });
+    chBioRad.defaultLevels = {
+      min: 100,
+      max: 5000,
+      gamma: 1.0,
+      invert: true,
+      source: 'imager',
+      linearGammaEnforced: true,
+    };
+    const chLicor = makeChannel('700', 60, 30, data, { sha256: 'licor_levels_sha' });
+    chLicor.defaultLevels = {
+      min: 10,
+      max: 250,
+      gamma: 1.25,
+      invert: true,
+      source: 'imager',
+    };
+    const chLegacyUnverified = makeChannel('chemi', 60, 30, data, { sha256: 'legacy_levels_sha' });
+    chLegacyUnverified.defaultLevels = { min: 100, max: 5000, gamma: 1.0, invert: true };
     const chPlain = makeChannel('chemi', 60, 30, data, { sha256: 'plain_levels_sha' });
 
-    const blotEmbedded: BlotAsset = {
-      ...makeBlot('bEmb', 'ChemiScan', { chemi: chEmbedded }),
+    const blotBioRad: BlotAsset = {
+      ...makeBlot('bBio', 'ChemiScan', { chemi: chBioRad }),
       acquisition: { instrumentModel: 'ChemiDoc MP' },
+    };
+    const blotLicor: BlotAsset = {
+      ...makeBlot('bLic', 'LicorScan', { '700': chLicor }),
+      acquisition: { instrumentModel: 'Odyssey CLx' },
+    };
+    const blotLegacy: BlotAsset = {
+      ...makeBlot('bLeg', 'LegacyTiff', { chemi: chLegacyUnverified }),
+      acquisition: {},
     };
     const blotPlain: BlotAsset = {
       ...makeBlot('bPlain', 'PlainTiff', { chemi: chPlain }),
       acquisition: {},
     };
-    const stripEmb = makeStrip('sEmb', 'Embedded Target', 'bEmb', 'chemi', 60, 30);
+    const stripBio = makeStrip('sBio', 'BioRad Target', 'bBio', 'chemi', 60, 30);
+    const stripLic = makeStrip('sLic', 'Licor Target', 'bLic', '700', 60, 30);
+    const stripLeg = makeStrip('sLeg', 'Legacy Target', 'bLeg', 'chemi', 60, 30);
     const stripPlain = makeStrip('sPlain', 'Plain Target', 'bPlain', 'chemi', 60, 30);
 
-    const baseState = {
-      blots: [blotEmbedded, blotPlain],
-      strips: [stripEmb, stripPlain],
+    useProjectStore.setState({
+      blots: [blotBioRad, blotLicor, blotLegacy, blotPlain],
+      strips: [stripBio, stripLic, stripLeg, stripPlain],
       lanes: [
         { id: 'l1', label: 'Ctrl', isSpacer: false, color: '#000000', bold: false, italic: false },
       ],
@@ -1115,10 +1142,9 @@ describe('Tier 1.2 three-state saturation and background-clipping diagnostics', 
       annotationRows: [],
       figureSettings: createDefaultFigureSettings(),
       metadata: createDefaultMetadata(),
-      selectedStripId: 'sEmb',
-    };
+      selectedStripId: 'sBio',
+    });
 
-    useProjectStore.setState(baseState);
     container = document.createElement('div');
     document.body.appendChild(container);
     root = createRoot(container);
@@ -1127,26 +1153,61 @@ describe('Tier 1.2 three-state saturation and background-clipping diagnostics', 
       root!.render(React.createElement(StripInspector));
     });
 
-    const embeddedButtons = Array.from(container.querySelectorAll('button')).map((b) => ({
-      text: b.textContent?.trim(),
-      title: b.getAttribute('title'),
-    }));
-    expect(embeddedButtons.some((b) => b.text === 'Auto Levels')).toBe(true);
-    const imagerBtn = embeddedButtons.find((b) => b.text === 'Imager Default');
-    expect(imagerBtn).toBeDefined();
-    expect(imagerBtn?.title).toContain('ChemiDoc MP');
-    expect(container.textContent).not.toContain('LI-COR Default');
-    const gammaSpan = container.querySelector('[title="Gamma / K display curve (1.0 = linear)"]');
-    expect(gammaSpan).not.toBeNull();
+    const getButtons = () =>
+      Array.from(container!.querySelectorAll('button')).map((b) => ({
+        el: b,
+        text: b.textContent?.trim(),
+        title: b.getAttribute('title'),
+      }));
 
-    // Switch to plain strip without embedded defaultLevels -> button omitted
+    // 1. Bio-Rad verified embedded defaults with linear gamma enforced
+    const bioButtons = getButtons();
+    expect(bioButtons.some((b) => b.text === 'Auto Levels')).toBe(true);
+    const bioImagerBtn = bioButtons.find((b) => b.text === 'Imager Default');
+    expect(bioImagerBtn).toBeDefined();
+    expect(bioImagerBtn?.title).toBe(
+      'Reset to ChemiDoc MP embedded min/max with linear γ = 1.0'
+    );
+    expect(container.textContent).not.toContain('LI-COR Default');
+    expect(container.querySelector('[title="Gamma / K display curve (1.0 = linear)"]')).not.toBeNull();
+
+    // Clicking Imager Default must not leak provenance fields onto strip.levels
+    act(() => {
+      bioImagerBtn!.el.click();
+    });
+    const updatedBioLevels = useProjectStore.getState().strips.find((s) => s.id === 'sBio')!.levels;
+    expect(updatedBioLevels).toEqual({
+      min: 100,
+      max: 5000,
+      gamma: 1.0,
+      invert: true,
+      colormap: stripBio.levels.colormap,
+    });
+    expect('source' in updatedBioLevels).toBe(false);
+    expect('linearGammaEnforced' in updatedBioLevels).toBe(false);
+
+    // 2. LI-COR verified embedded defaults preserve standard tooltip
+    act(() => {
+      useProjectStore.setState({ selectedStripId: 'sLic' });
+    });
+    const licorImagerBtn = getButtons().find((b) => b.text === 'Imager Default');
+    expect(licorImagerBtn).toBeDefined();
+    expect(licorImagerBtn?.title).toBe('Reset to Odyssey CLx embedded display levels');
+
+    // 3. Legacy unverified defaultLevels without source: 'imager' -> button omitted
+    act(() => {
+      useProjectStore.setState({ selectedStripId: 'sLeg' });
+    });
+    const legacyButtonTexts = getButtons().map((b) => b.text);
+    expect(legacyButtonTexts).toContain('Auto Levels');
+    expect(legacyButtonTexts).not.toContain('Imager Default');
+    expect(legacyButtonTexts).not.toContain('LI-COR Default');
+
+    // 4. Plain strip without defaultLevels -> button omitted
     act(() => {
       useProjectStore.setState({ selectedStripId: 'sPlain' });
     });
-
-    const plainButtonTexts = Array.from(container.querySelectorAll('button')).map((b) =>
-      b.textContent?.trim()
-    );
+    const plainButtonTexts = getButtons().map((b) => b.text);
     expect(plainButtonTexts).toContain('Auto Levels');
     expect(plainButtonTexts).not.toContain('Imager Default');
     expect(plainButtonTexts).not.toContain('LI-COR Default');

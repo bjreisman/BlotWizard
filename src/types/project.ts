@@ -76,6 +76,10 @@ export interface DefaultLevels {
   max: number;
   gamma: number;
   invert: boolean;
+  /** Verified provenance: `'imager'` when parsed directly from scanner metadata (vs. legacy computed defaults). */
+  source?: 'imager';
+  /** True when the parser intentionally enforces linear gamma = 1.0 instead of applying an embedded curve. */
+  linearGammaEnforced?: boolean;
 }
 
 export interface RawChannelBuffer {

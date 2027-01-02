@@ -336,6 +336,8 @@ describe('Bio-Rad ChemiDoc .scn / .mscn parser', () => {
     expect(assetLe.channels.chemi.data[47]).toBe(500 + 47 * 20);
     expect(assetLe.channels.chemi.defaultLevels?.gamma).toBe(1.0);
     expect(assetLe.channels.chemi.defaultLevels?.invert).toBe(true);
+    expect(assetLe.channels.chemi.defaultLevels?.source).toBe('imager');
+    expect(assetLe.channels.chemi.defaultLevels?.linearGammaEnforced).toBe(true);
     expect(assetLe.channels.chemi.rawEncoding?.format).toBe('uint16_le');
 
     // 16-bit big-endian + flat single layout (no embedded display transform)
@@ -452,6 +454,10 @@ describe('Bio-Rad ChemiDoc .scn / .mscn parser', () => {
     expect(restored.blots[0].channels.chemi.data).toEqual(asset.channels.chemi.data);
     expect(restored.blots[0].channels.colorimetric.data).toEqual(asset.channels.colorimetric.data);
     expect(restored.blots[0].channels.chemi.sha256).toBe(asset.channels.chemi.sha256);
+    expect(restored.blots[0].channels.chemi.defaultLevels?.source).toBe('imager');
+    expect(restored.blots[0].channels.chemi.defaultLevels?.linearGammaEnforced).toBe(true);
+    expect(restored.blots[0].channels.colorimetric.defaultLevels?.source).toBe('imager');
+    expect(restored.blots[0].channels.colorimetric.defaultLevels?.linearGammaEnforced).toBe(true);
 
     // Tamper check must reject
     const z = await JSZip.loadAsync(bundleBytes);
@@ -591,6 +597,78 @@ describe('Multi-channel TIFF grouping & multi-page TIFF support', () => {
     const restored = await importProjectBundle(await exportProjectBundle(project));
     expect(restored.blots[0].channels.chemi.data[10]).toBe(12000);
     expect(restored.blots[0].channels.colorimetric.data[12]).toBe(4000);
+  });
+
+  it('drops unverified legacy defaultLevels on plain TIFF bundles and upgrades verified LI-COR bundles', async () => {
+    const w = 8;
+    const h = 8;
+    const pixels = new Uint16Array(w * h).fill(600);
+    pixels[10] = 12000;
+    const tiff = encodeMultiPageGray16Tiff([{ pixels, width: w, height: h, pageName: '700' }]);
+    const asset = await parseTiffBytesToBlotAsset(tiff, 'legacy.tif');
+    const customLevels = { min: 250, max: 9000, gamma: 1.0, invert: true, colormap: 'grayscale' as const };
+
+    const project: ProjectData = {
+      schemaVersion: 1,
+      blots: [asset],
+      strips: [
+        {
+          id: 's_leg',
+          name: 'Saved Strip',
+          blotId: asset.id,
+          channel: '700',
+          displayMode: 'single',
+          dualColorScheme: 'magenta-green',
+          dualInvertBg: false,
+          showReferenceOverlay: false,
+          referenceOpacity: 0.45,
+          referenceColor: 'red',
+          levels: customLevels,
+          rotationDeg: 0,
+          flipH: false,
+          flipV: false,
+          crop: { x: 0, y: 0, width: w, height: h },
+          mwMarkers: [],
+          visibleInFigure: true,
+          xOffsetPt: 0,
+          antibody: createDefaultAntibody('Saved Strip'),
+        },
+      ],
+      lanes: [{ id: 'l1', label: 'A', isSpacer: false, color: '#000000', bold: false, italic: false }],
+      groups: [],
+      figureSettings: createDefaultFigureSettings(),
+      metadata: createDefaultMetadata(),
+    };
+
+    const baseZipBytes = await exportProjectBundle(project);
+
+    // 1. Legacy generic TIFF bundle carrying synthetic pre-c1d89b7 defaultLevels (no source)
+    const legacyTiffZip = await JSZip.loadAsync(baseZipBytes);
+    const tiffJson = JSON.parse(await legacyTiffZip.file('project.json')!.async('string'));
+    tiffJson.blots[0].channels['700'].defaultLevels = { min: 100, max: 8000, gamma: 1.0, invert: true };
+    legacyTiffZip.file('project.json', JSON.stringify(tiffJson));
+    const restoredTiff = await importProjectBundle(await legacyTiffZip.generateAsync({ type: 'uint8array' }));
+    expect(restoredTiff.blots[0].channels['700'].defaultLevels).toBeUndefined();
+    expect(restoredTiff.strips[0].levels).toEqual(customLevels);
+
+    // 2. Legacy LI-COR bundle carrying un-tagged defaultLevels + verifiable rawAcqText
+    const legacyLicorZip = await JSZip.loadAsync(baseZipBytes);
+    const licorJson = JSON.parse(await legacyLicorZip.file('project.json')!.async('string'));
+    licorJson.blots[0].acquisition = {
+      instrumentModel: 'Odyssey CLx',
+      rawAcqText: 'ChannelNames=700\n700_ChannelSettings=504,15360,16384,10000,0,0,0\n',
+    };
+    licorJson.blots[0].channels['700'].defaultLevels = { min: 1, max: 2, gamma: 1.0, invert: true };
+    legacyLicorZip.file('project.json', JSON.stringify(licorJson));
+    const restoredLicor = await importProjectBundle(await legacyLicorZip.generateAsync({ type: 'uint8array' }));
+    expect(restoredLicor.blots[0].channels['700'].defaultLevels).toEqual({
+      min: 1,
+      max: 2,
+      gamma: 1.0,
+      invert: true,
+      source: 'imager',
+    });
+    expect(restoredLicor.strips[0].levels).toEqual(customLevels);
   });
 });
 

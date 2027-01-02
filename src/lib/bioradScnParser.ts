@@ -624,6 +624,8 @@ export async function parseBioRadScnBytes(
         max: Number((transform.highFrac * maxScale).toPrecision(5)),
         gamma: 1.0, // Keep linear K=1.0 default
         invert,
+        source: 'imager',
+        linearGammaEnforced: true,
       };
     }
 

@@ -66,7 +66,13 @@ export function parseLicorAcqText(text: string): {
       const gamma = kScaled > 0 ? Math.min(4, Math.max(0.2, 504 / kScaled)) : 1.0;
       const invert = nums[3] === 10000 || (nums[4] === 0 && nums[5] === 0 && nums[6] === 0);
       if (Number.isFinite(minVal) && Number.isFinite(maxVal) && maxVal > minVal) {
-        channelDefaultLevels[ch] = { min: minVal, max: maxVal, gamma: Math.round(gamma * 100) / 100, invert };
+        channelDefaultLevels[ch] = {
+          min: minVal,
+          max: maxVal,
+          gamma: Math.round(gamma * 100) / 100,
+          invert,
+          source: 'imager',
+        };
       }
     }
   }

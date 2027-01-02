@@ -308,19 +308,30 @@ export const StripInspector: React.FC = () => {
               <button onClick={() => updateStripLevels(strip.id, computeAutoLevels(ch), true)} className="flex-1 py-1 rounded bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] text-[10.5px] text-[var(--fg)]">
                 Auto Levels
               </button>
-              {ch.defaultLevels && (
-                <button
-                  onClick={() => updateStripLevels(strip.id, { ...ch.defaultLevels!, colormap: strip.levels.colormap }, true)}
-                  title={
-                    blot.acquisition?.instrumentModel
-                      ? `Reset to ${blot.acquisition.instrumentModel} embedded display levels`
-                      : 'Reset to imager-embedded display levels'
-                  }
-                  className="flex-1 py-1 rounded bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] text-[10.5px] text-[var(--fg)]"
-                >
-                  Imager Default
-                </button>
-              )}
+              {(() => {
+                const imagerDefaults = ch.defaultLevels?.source === 'imager' ? ch.defaultLevels : undefined;
+                if (!imagerDefaults) return null;
+                const { min, max, gamma, invert } = imagerDefaults;
+                const model = blot.acquisition?.instrumentModel;
+                const title = imagerDefaults.linearGammaEnforced
+                  ? model
+                    ? `Reset to ${model} embedded min/max with linear γ = 1.0`
+                    : 'Reset to imager-embedded min/max with linear γ = 1.0'
+                  : model
+                    ? `Reset to ${model} embedded display levels`
+                    : 'Reset to imager-embedded display levels';
+                return (
+                  <button
+                    onClick={() =>
+                      updateStripLevels(strip.id, { min, max, gamma, invert, colormap: strip.levels.colormap }, true)
+                    }
+                    title={title}
+                    className="flex-1 py-1 rounded bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] text-[10.5px] text-[var(--fg)]"
+                  >
+                    Imager Default
+                  </button>
+                );
+              })()}
             </div>
           </div>
         )}
