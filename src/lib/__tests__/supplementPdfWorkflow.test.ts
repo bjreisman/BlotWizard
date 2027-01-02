@@ -14,7 +14,7 @@ import {
 } from '../../types/project';
 import { parseBioRadScnBytes } from '../bioradScnParser';
 import { generateExcelTemplateBytes, importExcelMetadataBytes } from '../excelMetadata';
-import { computeAutoLevels } from '../imageRenderer';
+import { clearRenderCache, computeAutoLevels, renderRotatedBlotCanvas } from '../imageRenderer';
 import { parseLicorZipBytes } from '../licorParser';
 import { parseTiffBytesToBlotAsset } from '../multiChannelTiffParser';
 import {
@@ -545,6 +545,72 @@ describe('Supplement PDF actual-size wrapping layout, reference ladder, and per-
       },
     });
     expect(renderedMaxes).toEqual([100.00001, 100.00002]);
+  });
+
+  it('does not collide distinct small-magnitude contrast windows in the browser canvas cache (grayscale 191 vs 64)', () => {
+    clearRenderCache();
+    const origDocument = globalThis.document;
+    const origImageData = globalThis.ImageData;
+    const storedPixels = new WeakMap<object, Uint8ClampedArray>();
+
+    class FakeImageData {
+      data: Uint8ClampedArray;
+      width: number;
+      height: number;
+      constructor(data: Uint8ClampedArray, width: number, height: number) {
+        this.data = data;
+        this.width = width;
+        this.height = height;
+      }
+    }
+
+    (globalThis as unknown as { ImageData: typeof FakeImageData }).ImageData = FakeImageData;
+    (globalThis as unknown as { document: unknown }).document = {
+      createElement: () => {
+        const canvas = {
+          width: 0,
+          height: 0,
+          getContext: () => ({
+            putImageData: (imgData: FakeImageData) => {
+              storedPixels.set(canvas, new Uint8ClampedArray(imgData.data));
+            },
+          }),
+        };
+        return canvas;
+      },
+    };
+
+    try {
+      const ch = makeChannel('800', 2, 2, 'shabrowsercache1');
+      ch.data.fill(0.000003);
+
+      // Both min and max values previously rounded to '0.00000' under toFixed(5)
+      const lv191: LevelsSettings = {
+        min: 0,
+        max: 0.000004,
+        gamma: 1,
+        invert: false,
+        colormap: 'grayscale',
+      };
+      const lv64: LevelsSettings = {
+        min: 0.0000025,
+        max: 0.0000045,
+        gamma: 1,
+        invert: false,
+        colormap: 'grayscale',
+      };
+
+      const c1 = renderRotatedBlotCanvas(ch, lv191, 0, false, false);
+      const c2 = renderRotatedBlotCanvas(ch, lv64, 0, false, false);
+
+      expect(c1).not.toBe(c2);
+      expect(storedPixels.get(c1)?.[0]).toBe(191);
+      expect(storedPixels.get(c2)?.[0]).toBe(64);
+    } finally {
+      clearRenderCache();
+      (globalThis as unknown as { document: unknown }).document = origDocument;
+      (globalThis as unknown as { ImageData: unknown }).ImageData = origImageData;
+    }
   });
 });
 
