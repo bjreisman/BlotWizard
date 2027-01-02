@@ -423,6 +423,7 @@ export function normalizeFigureSettingsPatch<
 
 export interface ExperimentMetadata {
   title: string;
+  figurePanel?: string;
   notebookId: string;
   date: string;
   researcher: string;
@@ -573,6 +574,7 @@ export function createDefaultFigureSettings(): FigureSettings {
 export function createDefaultMetadata(): ExperimentMetadata {
   return {
     title: '',
+    figurePanel: '',
     notebookId: '',
     date: '',
     researcher: '',

@@ -347,12 +347,13 @@ function parseImageHeaderXml(xml: string): ScnImageHeader {
   const height = Number.parseInt(sizePix?.height ?? '0', 10);
   const zeroRaw = imageAttrs?.zero_is?.toLowerCase();
 
+  const sizeMmKnown = sizeMm?.known?.toLowerCase() !== 'false';
   return {
     endian: endianRaw === 'big' ? 'big' : 'little',
     width: Number.isFinite(width) ? width : 0,
     height: Number.isFinite(height) ? height : 0,
-    widthMm: parseFiniteNum(sizeMm?.width),
-    heightMm: parseFiniteNum(sizeMm?.height),
+    widthMm: sizeMmKnown ? parseFiniteNum(sizeMm?.width) : undefined,
+    heightMm: sizeMmKnown ? parseFiniteNum(sizeMm?.height) : undefined,
     maxValue: parseFiniteNum(scanner?.max_value),
     dataCeiling: parseFiniteNum(scanner?.data_ceiling),
     zeroIs: zeroRaw === 'white' ? 'white' : zeroRaw === 'black' ? 'black' : undefined,

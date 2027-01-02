@@ -771,3 +771,44 @@ export function decodeTiffAllPages(bytes: Uint8Array): DecodedTiff[] {
   }
   return pages;
 }
+
+/**
+ * Derive physical dimensions in millimeters from TIFF XResolution/YResolution/ResolutionUnit tags.
+ * Returns undefined when no absolute physical unit is present or when tags look like an uncalibrated
+ * screen DPI default (e.g. 72/96 dpi producing an implausibly large blot > 260 mm).
+ */
+export function computeTiffPhysicalSizeMm(
+  decoded: Pick<DecodedTiff, 'width' | 'height' | 'xResolution' | 'yResolution' | 'resolutionUnit'>
+): { widthMm: number; heightMm: number } | undefined {
+  const xRes = decoded.xResolution;
+  const yRes = decoded.yResolution ?? xRes;
+  if (!xRes || !Number.isFinite(xRes) || xRes <= 0 || !yRes || !Number.isFinite(yRes) || yRes <= 0) {
+    return undefined;
+  }
+  // TIFF 6.0 ResolutionUnit: 1 = none, 2 = inch (default), 3 = centimeter
+  const unit = decoded.resolutionUnit ?? 2;
+  if (unit !== 2 && unit !== 3) return undefined;
+
+  const mmPerUnit = unit === 3 ? 10 : 25.4;
+  const widthMm = (decoded.width / xRes) * mmPerUnit;
+  const heightMm = (decoded.height / yRes) * mmPerUnit;
+  if (!Number.isFinite(widthMm) || !Number.isFinite(heightMm)) return undefined;
+
+  // Guard against uncalibrated default screen DPI (72 / 96 dpi) written by generic exporters
+  const isLikelyScreenDpi =
+    unit === 2 && (Math.abs(xRes - 72) < 0.5 || Math.abs(xRes - 96) < 0.5);
+  if (isLikelyScreenDpi && Math.max(widthMm, heightMm) > 260) {
+    return undefined;
+  }
+
+  // Reject clearly non-physical dimensions (< 2 mm or > 400 mm)
+  if (Math.min(widthMm, heightMm) < 2 || Math.max(widthMm, heightMm) > 400) {
+    return undefined;
+  }
+
+  return {
+    widthMm: Math.round(widthMm * 10) / 10,
+    heightMm: Math.round(heightMm * 10) / 10,
+  };
+}
+

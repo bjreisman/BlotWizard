@@ -934,9 +934,9 @@ export async function exportWorkspaceHeadless(
   // 4. Source-Data & Audit Supplement PDF
   const suppBytes = await exportSupplementPdf(project, {
     fontBytes: fonts,
-    renderBlotPng: async (blot, chName, rotationDeg, flipH, flipV) => {
+    renderBlotPng: async (blot, chName, rotationDeg, flipH, flipV, levels) => {
       const ch = blot.channels[chName];
-      const lv = computeAutoLevels(ch);
+      const lv = levels ?? computeAutoLevels(ch);
       const fullImg = renderStripFullBlotRgba(
         {
           id: 'supp',

@@ -139,7 +139,7 @@ export const NotebookAndExportView: React.FC = () => {
       <input
         type="text"
         list={listId}
-        value={metadata[key]}
+        value={metadata[key] ?? ''}
         onChange={(e) => updateMetadata({ [key]: e.target.value })}
         onBlur={
           rememberField ? (e) => rememberDropdownOption(rememberField, e.target.value) : undefined
@@ -367,8 +367,9 @@ export const NotebookAndExportView: React.FC = () => {
             </div>
           )}
 
-          <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+          <div className="grid grid-cols-1 md:grid-cols-5 gap-3">
             {field('Figure / Experiment Title', 'title', 'e.g. Target KO screen')}
+            {field('Figure / Panel', 'figurePanel', 'e.g. Fig. 2C')}
             {field('Notebook Page / ID', 'notebookId', 'e.g. NB-042')}
             {field('Experiment Date', 'date', 'YYYY-MM-DD')}
             {field('Researcher', 'researcher', 'Name / Initials')}

@@ -343,9 +343,10 @@ export const ImportSetupView: React.FC = () => {
             </div>
           )}
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
             {[
               { label: 'Title', key: 'title' as const, placeholder: 'Optional experiment title' },
+              { label: 'Figure / Panel', key: 'figurePanel' as const, placeholder: 'e.g. Fig. 2C' },
               { label: 'Notebook Page / ID', key: 'notebookId' as const, placeholder: 'e.g. NB-042' },
               { label: 'Date', key: 'date' as const, placeholder: 'YYYY-MM-DD' },
             ].map((f) => (
@@ -353,7 +354,7 @@ export const ImportSetupView: React.FC = () => {
                 <span className="text-[11px] text-[var(--fg-muted)]">{f.label}</span>
                 <input
                   type="text"
-                  value={metadata[f.key]}
+                  value={metadata[f.key] ?? ''}
                   onChange={(e) => updateMetadata({ [f.key]: e.target.value })}
                   placeholder={f.placeholder}
                   className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded px-2.5 py-1.5 text-xs text-[var(--fg)] placeholder:text-[var(--fg-muted)] placeholder:opacity-60 focus:outline-none focus:border-[var(--accent)]"

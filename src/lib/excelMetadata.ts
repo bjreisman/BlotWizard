@@ -70,6 +70,7 @@ export interface AppliedExcelImportResult {
 
 const EXP_FIELD_MAP: { key: keyof ExperimentMetadata; label: string; hint: string }[] = [
   { key: 'title', label: 'title', hint: 'Experiment / figure title' },
+  { key: 'figurePanel', label: 'figure_panel', hint: 'e.g. Fig. 2C, Extended Data Fig. 4a' },
   { key: 'notebookId', label: 'notebook_id', hint: 'e.g. NB-042' },
   { key: 'date', label: 'date', hint: 'YYYY-MM-DD' },
   { key: 'researcher', label: 'researcher', hint: 'Researcher name or initials' },
