@@ -976,4 +976,55 @@ describe('Tier 1.2 three-state saturation and background-clipping diagnostics', 
       (globalThis as unknown as { ImageData: unknown }).ImageData = origImageData;
     }
   });
+
+  it('does not inflate one saturated corner pixel at 30 deg rotation on a 6x6 scan (P2)', () => {
+    const w = 6;
+    const h = 6;
+    const data = new Float32Array(w * h).fill(10);
+    data[0] = 65535;
+    const ch = makeChannel('800', w, h, data, {
+      bitDepth: 16,
+      sampleFormat: 1,
+      sha256: 'corner_6x6_30deg',
+    });
+
+    const stats = computeChannelClippingStats(
+      ch,
+      { min: 50000, max: 60000 },
+      undefined,
+      { rotationDeg: 30, flipH: false, flipV: false }
+    );
+    expect(stats.rawSaturatedPx).toBe(1);
+    expect(stats.rawSaturatedPct).toBe(2.78);
+    expect(stats.displayHighlightClippedPx).toBe(0);
+    expect(
+      stats.rawSaturatedPct + stats.displayHighlightClippedPct + stats.backgroundClippedPct
+    ).toBeLessThanOrEqual(100);
+  });
+
+  it('guards rounded clipping percentages against exceeding 100.00% (P2)', () => {
+    // 7 pixels: 1 raw saturated (14.29%), 3 highlight (42.86%), 3 background (42.86%) -> 100.01% raw sum
+    const d7 = new Float32Array([65535, 600, 600, 600, 10, 10, 10]);
+    const ch7 = makeChannel('800', 7, 1, d7, {
+      bitDepth: 16,
+      sampleFormat: 1,
+      sha256: 'round_7px',
+    });
+    const s7 = computeChannelClippingStats(ch7, { min: 50, max: 500 });
+    expect(s7.rawSaturatedPct + s7.displayHighlightClippedPct + s7.backgroundClippedPct).toBeLessThanOrEqual(100);
+
+    // 20,000 pixels: 1 raw saturated (0.01%) + 19,999 background (100.00%) -> 100.01% raw sum
+    const d20k = new Float32Array(200 * 100).fill(10);
+    d20k[0] = 65535;
+    const ch20k = makeChannel('800', 200, 100, d20k, {
+      bitDepth: 16,
+      sampleFormat: 1,
+      sha256: 'round_20kpx',
+    });
+    const s20k = computeChannelClippingStats(ch20k, { min: 50, max: 500 });
+    expect(s20k.rawSaturatedPct).toBe(0.01);
+    expect(
+      s20k.rawSaturatedPct + s20k.displayHighlightClippedPct + s20k.backgroundClippedPct
+    ).toBeLessThanOrEqual(100);
+  });
 });

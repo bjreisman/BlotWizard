@@ -370,26 +370,19 @@ export function sampleRotatedRawBuffer(
   };
 }
 
-/**
- * Count saturated pixels inside the half-open rotated integer ROI `[x0, x1) x [y0, y1)`.
- * When `plane.source` is attached with a non-identity transform, saturation is evaluated on the
- * original unmodified sensor pixels whose forward-mapped centers fall inside the ROI so bilinear
- * interpolation during leveling never hides clipped pixels.
- */
-export function countSaturatedPixelsInRect(
+function countSourcePixelsAndSaturationInRect(
   plane: SampledRawPlane,
   x0: number,
   y0: number,
   x1: number,
   y1: number,
   invertSignal?: boolean
-): number {
+): { totalPx: number; saturatedPx: number } {
   const effectiveInvert = invertSignal ?? plane.isBrightBg;
   const checkLow = effectiveInvert;
   const checkHigh = !effectiveInvert;
 
   const isSat = (v: number): boolean => {
-    if (!Number.isFinite(v)) return false;
     if (checkHigh && v >= plane.saturationCeiling) return true;
     if (checkLow && v <= 0) return true;
     return false;
@@ -401,7 +394,8 @@ export function countSaturatedPixelsInRect(
     (Math.abs(src.rotationDeg) < 1e-4 && !src.flipH && !src.flipV);
 
   if (isIdentity) {
-    let count = 0;
+    let totalPx = 0;
+    let saturatedPx = 0;
     const bx0 = Math.max(0, x0);
     const by0 = Math.max(0, y0);
     const bx1 = Math.min(plane.width, x1);
@@ -409,10 +403,13 @@ export function countSaturatedPixelsInRect(
     for (let y = by0; y < by1; y++) {
       const rowOff = y * plane.width;
       for (let x = bx0; x < bx1; x++) {
-        if (isSat(plane.data[rowOff + x])) count++;
+        const v = plane.data[rowOff + x];
+        if (!Number.isFinite(v)) continue;
+        totalPx++;
+        if (isSat(v)) saturatedPx++;
       }
     }
-    return count;
+    return { totalPx, saturatedPx };
   }
 
   // Inverse-project the 4 ROI corners into raw source coordinates to bound the scan tightly
@@ -438,11 +435,13 @@ export function countSaturatedPixelsInRect(
   const sy0 = Math.max(0, Math.floor(minY) - 1);
   const sy1 = Math.min(src.height, Math.ceil(maxY) + 1);
 
-  let count = 0;
+  let totalPx = 0;
+  let saturatedPx = 0;
   for (let sy = sy0; sy < sy1; sy++) {
     const rowOff = sy * src.width;
     for (let sx = sx0; sx < sx1; sx++) {
-      if (!isSat(src.data[rowOff + sx])) continue;
+      const v = src.data[rowOff + sx];
+      if (!Number.isFinite(v)) continue;
       const mapped = rawToRotatedPoint(
         sx + 0.5,
         sy + 0.5,
@@ -453,11 +452,29 @@ export function countSaturatedPixelsInRect(
         src.flipV
       );
       if (mapped.x >= x0 && mapped.x < x1 && mapped.y >= y0 && mapped.y < y1) {
-        count++;
+        totalPx++;
+        if (isSat(v)) saturatedPx++;
       }
     }
   }
-  return count;
+  return { totalPx, saturatedPx };
+}
+
+/**
+ * Count saturated pixels inside the half-open rotated integer ROI `[x0, x1) x [y0, y1)`.
+ * When `plane.source` is attached with a non-identity transform, saturation is evaluated on the
+ * original unmodified sensor pixels whose forward-mapped centers fall inside the ROI so bilinear
+ * interpolation during leveling never hides clipped pixels.
+ */
+export function countSaturatedPixelsInRect(
+  plane: SampledRawPlane,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  invertSignal?: boolean
+): number {
+  return countSourcePixelsAndSaturationInRect(plane, x0, y0, x1, y1, invertSignal).saturatedPx;
 }
 
 /**
@@ -725,12 +742,17 @@ export function computeChannelClippingStats(
     }
   }
 
-  // Always retain authoritative raw-source saturation count (including edge pixels whose
-  // forward-mapped center lands in a padded NaN output pixel), while display-clipping buckets
-  // exclude finite pixels already painted red by the overlay.
-  const rawSaturatedPx = hasTransform
-    ? Math.max(rotatedRawSatPx, countSaturatedPixelsInRect(plane, x0, y0, x1, y1))
-    : rotatedRawSatPx;
+  // Always report raw sensor saturation strictly from unmodified source pixels so bilinear
+  // clamping at rotated corners never inflates a single source pixel into multiple saturated
+  // counts. Display-clipping buckets stay on rendered pixels while skipping finite pixels
+  // already painted red by the overlay.
+  let rawSaturatedPx = rotatedRawSatPx;
+  let rawSatDenom = totalPixels;
+  if (hasTransform) {
+    const srcCounts = countSourcePixelsAndSaturationInRect(plane, x0, y0, x1, y1);
+    rawSaturatedPx = srcCounts.saturatedPx;
+    rawSatDenom = Math.max(srcCounts.totalPx, rawSaturatedPx);
+  }
 
   let preserveBackgroundLevel: number | null = null;
   if (samples.length > 0) {
@@ -759,12 +781,31 @@ export function computeChannelClippingStats(
     }
   }
 
-  const rawSaturatedPct = Math.min(
-    100,
-    roundPct(rawSaturatedPx, Math.max(totalPixels, rawSaturatedPx))
-  );
-  const displayHighlightClippedPct = roundPct(displayHighlightClippedPx, totalPixels);
-  const backgroundClippedPct = roundPct(backgroundClippedPx, totalPixels);
+  let rawSaturatedPct = Math.min(100, roundPct(rawSaturatedPx, rawSatDenom));
+  let displayHighlightClippedPct = roundPct(displayHighlightClippedPx, totalPixels);
+  let backgroundClippedPct = roundPct(backgroundClippedPx, totalPixels);
+
+  // Guard against .5 half-up rounding overshoot (e.g. 100.01%)
+  if (displayHighlightClippedPct + backgroundClippedPct > 100) {
+    const excess = Math.round((displayHighlightClippedPct + backgroundClippedPct - 100) * 100) / 100;
+    if (backgroundClippedPct >= displayHighlightClippedPct) {
+      backgroundClippedPct = Math.round((backgroundClippedPct - excess) * 100) / 100;
+    } else {
+      displayHighlightClippedPct = Math.round((displayHighlightClippedPct - excess) * 100) / 100;
+    }
+  }
+  if (!hasTransform && rawSaturatedPct + displayHighlightClippedPct + backgroundClippedPct > 100) {
+    const excess =
+      Math.round((rawSaturatedPct + displayHighlightClippedPct + backgroundClippedPct - 100) * 100) /
+      100;
+    if (backgroundClippedPct >= displayHighlightClippedPct && backgroundClippedPct >= rawSaturatedPct) {
+      backgroundClippedPct = Math.round((backgroundClippedPct - excess) * 100) / 100;
+    } else if (displayHighlightClippedPct >= rawSaturatedPct) {
+      displayHighlightClippedPct = Math.round((displayHighlightClippedPct - excess) * 100) / 100;
+    } else {
+      rawSaturatedPct = Math.round((rawSaturatedPct - excess) * 100) / 100;
+    }
+  }
 
   return {
     totalPixels,
