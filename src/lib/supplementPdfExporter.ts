@@ -15,8 +15,10 @@ import {
 import { computeFigureLayout } from './figureLayout';
 import { type FontBytesBundle, embedFontSet } from './fontLoader';
 import { canvasToPngBytes, computeAutoLevels, renderRotatedBlotCanvas } from './imageRenderer';
+import { composeLaneDisplayLabel } from './laneAnnotations';
 import { resolveStripLaneMarks } from './laneDetection';
 import { projectCropCornersToView, rotatedToRawPoint } from './rawSampler';
+import { stripRichTextMarkup } from './richText';
 
 export const SUPPLEMENT_PAGE_W = 612; // US Letter Portrait width (8.5 in)
 export const SUPPLEMENT_PAGE_H = 792; // US Letter Portrait height (11 in)
@@ -103,9 +105,9 @@ function levelsCacheKey(blotId: string, channel: string, levels: LevelsSettings)
   return [
     blotId,
     channel,
-    levels.min.toPrecision(6),
-    levels.max.toPrecision(6),
-    levels.gamma.toFixed(4),
+    String(levels.min),
+    String(levels.max),
+    String(levels.gamma),
     levels.invert ? '1' : '0',
     levels.colormap,
   ].join('|');
@@ -136,6 +138,25 @@ function truncateTextToWidth(
 }
 
 /**
+ * Resolve numbered Lane Key strings for non-spacer lanes using the same active annotation-row
+ * composer as Figure Composer and quantification (excluding quant-bound ratio rows and stripping rich text).
+ */
+export function resolveSupplementLaneKeyEntries(
+  lanes: ProjectData['lanes'],
+  annotationRows?: ProjectData['annotationRows']
+): string[] {
+  const nonSpacerLanes = lanes
+    .map((lane, idx) => ({ lane, origIdx: idx }))
+    .filter(({ lane }) => !lane.isSpacer);
+  const labelAnnotationRows = annotationRows?.filter((r) => !r.quantBinding?.targetKey);
+  return nonSpacerLanes.map(({ origIdx }, i) => {
+    const rawLabel = composeLaneDisplayLabel(origIdx, lanes, labelAnnotationRows);
+    const cleanLabel = stripRichTextMarkup(rawLabel).trim();
+    return `${i + 1}: ${cleanLabel || `Lane ${i + 1}`}`;
+  });
+}
+
+/**
  * Resolve the drawn PDF point dimensions for an uncropped source blot panel.
  * Uses true 1:1 physical size (mm -> pt) when valid physical metadata is available,
  * scaling down only if a single blot itself exceeds the available page box.
@@ -153,14 +174,11 @@ export function resolveUncroppedPanelSizePt(
 
   const rawW = blot.acquisition?.widthMm;
   const rawH = blot.acquisition?.heightMm;
-  if (rawW !== undefined && Number.isFinite(rawW) && rawW > 0) {
-    let widthMm = rawW;
-    let heightMm = rawH !== undefined && Number.isFinite(rawH) && rawH > 0 ? rawH : rawW * aspect;
-    // Preserve pixel aspect ratio if stored heightMm diverges materially from pixel proportions
-    const physAspect = heightMm / widthMm;
-    if (Math.abs(physAspect - aspect) / Math.max(1e-4, aspect) > 0.08) {
-      heightMm = widthMm * aspect;
-    }
+  const hasW = rawW !== undefined && Number.isFinite(rawW) && rawW > 0;
+  const hasH = rawH !== undefined && Number.isFinite(rawH) && rawH > 0;
+  if (hasW || hasH) {
+    const widthMm = hasW ? rawW : rawH! / Math.max(1e-4, aspect);
+    const heightMm = hasH ? rawH : rawW! * aspect;
     const naturalW = widthMm * MM_TO_PT;
     const naturalH = heightMm * MM_TO_PT;
     const scale = Math.min(1, maxImgW / Math.max(1e-4, naturalW), maxImgH / Math.max(1e-4, naturalH));
@@ -282,20 +300,47 @@ export function buildSupplementBlotPlans(
       }
     }
 
-    // Auto-include any reference / ladder channel (e.g. colorimetric or 700 nm ladder)
-    // not already shown as a primary strip channel on this blot.
+    // Auto-include reference / ladder channels so every strip that relies on a separate ladder
+    // channel retains its crop box and MW marker link on that channel — even when another strip
+    // on the same blot already displays that channel at its own target contrast.
+    const LIKELY_LADDER_CHANNELS = new Set([
+      '700',
+      '680',
+      'colorimetric',
+      'marker',
+      'ladder',
+      'mw',
+      'visible',
+      'white',
+      'brightfield',
+    ]);
     const refChannelStrips = new Map<string, BlotStrip[]>();
-    const addRefChannel = (refCh: string | undefined, strip: BlotStrip) => {
-      if (!refCh || !blot.channels[refCh] || primaryChannelsShown.has(refCh)) return;
+    const addRefChannel = (
+      refCh: string | undefined,
+      strip: BlotStrip,
+      explicitLink: boolean
+    ) => {
+      if (!refCh || !blot.channels[refCh]) return;
+      // Skip if this strip already renders refCh itself (single or dual mode)
+      const ownChannels = getStripContributingChannels(strip);
+      if (ownChannels.includes(refCh)) return;
+      // If another strip already displays refCh as a primary channel, only add a reference
+      // link when this strip actively uses refCh as its ladder/overlay (avoiding spurious
+      // reference panels from BlotWizard's auto-populated opposite channel on 2-channel scans).
+      if (primaryChannelsShown.has(refCh)) {
+        const isKnownLadder = LIKELY_LADDER_CHANNELS.has(refCh.toLowerCase());
+        const hasVisibleMw = strip.mwMarkers.some((m) => m.visible);
+        if (!explicitLink && !(isKnownLadder && hasVisibleMw)) return;
+      }
       if (!refChannelStrips.has(refCh)) refChannelStrips.set(refCh, []);
       const list = refChannelStrips.get(refCh)!;
       if (!list.includes(strip)) list.push(strip);
     };
     for (const strip of strips) {
-      addRefChannel(strip.referenceChannel, strip);
+      addRefChannel(strip.referenceChannel, strip, Boolean(strip.showReferenceOverlay));
       for (const m of strip.mwMarkers) {
         if (m.visible && m.sourceChannel) {
-          addRefChannel(m.sourceChannel, strip);
+          addRefChannel(m.sourceChannel, strip, true);
         }
       }
     }
@@ -624,13 +669,11 @@ export async function exportSupplementPdf(
 
   // --- Pages 2+: Uncropped Full Source Blots (Portrait US Letter, actual 1:1 size with row wrapping) ---
 
-  // Pre-wrap compact Lane Key lines so we know exact footer height on uncropped blot pages
+  // Pre-wrap compact Lane Key lines using the same annotation-row resolver as Figure Composer & quantification
   const nonSpacerLanes = project.lanes
     .map((lane, idx) => ({ lane, origIdx: idx }))
     .filter(({ lane }) => !lane.isSpacer);
-  const laneKeyEntries = nonSpacerLanes.map(
-    ({ lane }, i) => `${i + 1}: ${lane.label?.trim() || `Lane ${i + 1}`}`
-  );
+  const laneKeyEntries = resolveSupplementLaneKeyEntries(project.lanes, project.annotationRows);
   const laneKeyLines: string[] = [];
   if (laneKeyEntries.length > 0) {
     const maxKeyW = CONTENT_W - 12;

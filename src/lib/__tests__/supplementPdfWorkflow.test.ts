@@ -24,6 +24,7 @@ import {
   SUPPLEMENT_PAGE_W,
   buildSupplementBlotPlans,
   exportSupplementPdf,
+  resolveSupplementLaneKeyEntries,
   resolveUncroppedPanelSizePt,
 } from '../supplementPdfExporter';
 import { computeTiffPhysicalSizeMm } from '../tiffDecoder';
@@ -419,4 +420,131 @@ describe('Supplement PDF actual-size wrapping layout, reference ladder, and per-
     expect(parsed.experiment.title).toBe('Signal Transduction');
     expect(parsed.experiment.notebookId).toBe('NB-77');
   });
+
+  it('uses active annotationRows instead of stale legacy lane.label for the Lane Key and ignores quant-bound ratio rows (P1)', () => {
+    const lanes: ProjectData['lanes'] = [
+      { id: 'l1', label: 'Legacy Placeholder 1', isSpacer: false, color: '#000', bold: false, italic: false },
+      { id: 'l2', label: 'Spacer', isSpacer: true, color: '#000', bold: false, italic: false },
+      { id: 'l3', label: 'Legacy Placeholder 2', isSpacer: false, color: '#000', bold: false, italic: false },
+    ];
+    const annotationRows: NonNullable<ProjectData['annotationRows']> = [
+      {
+        id: 'row_tx',
+        type: 'text',
+        dock: 'top',
+        visible: true,
+        rowLabel: 'Treatment',
+        cells: ['Vehicle', '', '**Drug A** 1 μM'],
+        color: '#000',
+        bold: false,
+        italic: false,
+      },
+      {
+        id: 'row_quant',
+        type: 'text',
+        dock: 'bottom',
+        visible: true,
+        rowLabel: 'pAMPK/AMPK',
+        quantBinding: { targetKey: 's1::800', metric: 'foldChange', decimals: 1 },
+        cells: ['1.0', '', '6.4'],
+        color: '#000',
+        bold: false,
+        italic: false,
+      },
+    ];
+
+    const entries = resolveSupplementLaneKeyEntries(lanes, annotationRows);
+    expect(entries).toEqual(['1: Vehicle', '2: Drug A 1 μM']);
+    expect(entries.join(' ')).not.toContain('Legacy Placeholder');
+    expect(entries.join(' ')).not.toContain('6.4');
+  });
+
+  it('retains a shared 700 nm ladder reference panel for 800 nm strips even when another strip already renders 700 nm, and deduplicates identical PNGs (P1)', async () => {
+    const fonts = loadFonts();
+    const ch700 = makeChannel('700', 850, 650, 'sha700shared1111');
+    const ch800 = makeChannel('800', 850, 650, 'sha800shared2222');
+    const blot = makeBlot('b1', 850, 650, { '700': ch700, '800': ch800 }, 85, 65);
+    const auto700 = computeAutoLevels(ch700);
+    const lv800: LevelsSettings = { min: 2, max: 120, gamma: 1, invert: true, colormap: 'grayscale' };
+
+    const project: ProjectData = {
+      schemaVersion: 1,
+      blots: [blot],
+      strips: [
+        makeStrip('pAMPK', 'b1', '800', lv800, { referenceChannel: '700' }),
+        // Primary 700 nm strip with auto-populated opposite referenceChannel='800' (not a ladder link)
+        makeStrip('Actin', 'b1', '700', { ...auto700 }, { referenceChannel: '800' }),
+      ],
+      lanes: [],
+      groups: [],
+      figureSettings: createDefaultFigureSettings(),
+      metadata: createDefaultMetadata(),
+    };
+
+    const plans = buildSupplementBlotPlans(project);
+    const panels = plans[0].pages.flatMap((pg) => pg.panels);
+    expect(panels.map((p) => `${p.spec.kind}:${p.spec.channel}`)).toEqual([
+      'strip:800',
+      'strip:700',
+      'reference:700',
+    ]);
+    // The 700 nm reference panel retains pAMPK's crop/markers and does not emit a spurious 800 nm reference panel
+    expect(panels[2].spec.strips.map((s) => s.id)).toEqual(['pAMPK']);
+
+    // Because Actin (700) and Ladder/Reference (700) share exact identical auto700 levels, PNG rendering is deduplicated
+    const calls: string[] = [];
+    await exportSupplementPdf(project, {
+      fontBytes: fonts,
+      renderBlotPng: async (_b, ch) => {
+        calls.push(ch);
+        return { pngBytes: PNG_1X1, width: 1, height: 1 };
+      },
+    });
+    expect(calls).toEqual(['800', '700']);
+  });
+
+  it('honors anisotropic calibrated widthMm and heightMm on both axes without silently rewriting heightMm (P2)', () => {
+    const ch = makeChannel('800', 850, 650);
+    const anisoBlot = makeBlot('aniso', 850, 650, { '800': ch }, 85, 50);
+    const size = resolveUncroppedPanelSizePt(anisoBlot, '800', 516, 560);
+    expect(size.hasPhysicalSize).toBe(true);
+    expect(size.scale).toBeCloseTo(1, 4);
+    expect(size.widthMm).toBe(85);
+    expect(size.heightMm).toBe(50);
+    expect(size.imgW).toBeCloseTo(85 * MM_TO_PT, 2);
+    expect(size.imgH).toBeCloseTo(50 * MM_TO_PT, 2);
+  });
+
+  it('does not collide distinct contrast windows in the PNG cache due to precision rounding (P2)', async () => {
+    const fonts = loadFonts();
+    const ch800 = makeChannel('800', 400, 300, 'shacache12345678');
+    const blot = makeBlot('b1', 400, 300, { '800': ch800 }, 70, 52.5);
+
+    const lv1: LevelsSettings = { min: 1.0000001, max: 100.00001, gamma: 1.00001, invert: true, colormap: 'grayscale' };
+    const lv2: LevelsSettings = { min: 1.0000002, max: 100.00002, gamma: 1.00002, invert: true, colormap: 'grayscale' };
+
+    const project: ProjectData = {
+      schemaVersion: 1,
+      blots: [blot],
+      strips: [
+        makeStrip('S1', 'b1', '800', lv1),
+        makeStrip('S2', 'b1', '800', lv2),
+      ],
+      lanes: [],
+      groups: [],
+      figureSettings: createDefaultFigureSettings(),
+      metadata: createDefaultMetadata(),
+    };
+
+    const renderedMaxes: number[] = [];
+    await exportSupplementPdf(project, {
+      fontBytes: fonts,
+      renderBlotPng: async (_b, _ch, _r, _fh, _fv, lv) => {
+        renderedMaxes.push(lv!.max);
+        return { pngBytes: PNG_1X1, width: 1, height: 1 };
+      },
+    });
+    expect(renderedMaxes).toEqual([100.00001, 100.00002]);
+  });
 });
+
