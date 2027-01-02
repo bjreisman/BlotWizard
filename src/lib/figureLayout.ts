@@ -10,6 +10,7 @@ import {
   type LaneItem,
   type QuantificationSettings,
   createDefaultMetadata,
+  resolveMwUnitMode,
 } from '../types/project';
 import { computeRowSpans, normalizeBinaryCell } from './laneAnnotations';
 import { resolveStripLaneMarks } from './laneDetection';
@@ -393,10 +394,12 @@ export function computeFigureLayout(
   const rowGapPt = settings.annotationRowGapPt ?? 3.5;
 
   // Measure left and right margins dynamically from MW labels, protein names, and table row headers
+  const mwUnitMode = resolveMwUnitMode(settings);
   const formatMwLabel = (kDa: number) =>
-    settings.showMwHeaderKda ? `${kDa} kDa` : String(kDa);
+    mwUnitMode === 'inline' ? `${kDa} kDa` : String(kDa);
   let maxMwLabelW = 0;
   let maxProteinLabelW = 0;
+  let hasVisibleMwMarkers = false;
 
   for (const s of visibleStrips) {
     maxProteinLabelW = Math.max(
@@ -405,11 +408,19 @@ export function computeFigureLayout(
     );
     for (const m of s.mwMarkers) {
       if (!m.visible) continue;
+      if (m.yPx < s.crop.y - 6 || m.yPx > s.crop.y + s.crop.height + 6) continue;
+      hasVisibleMwMarkers = true;
       maxMwLabelW = Math.max(
         maxMwLabelW,
         estimateTextWidth(formatMwLabel(m.kDa), settings.mwLabelSizePt, false, settings.fontFamily)
       );
     }
+  }
+  if (hasVisibleMwMarkers && mwUnitMode === 'header') {
+    maxMwLabelW = Math.max(
+      maxMwLabelW,
+      estimateTextWidth('kDa', settings.mwLabelSizePt, false, settings.fontFamily)
+    );
   }
 
   let leftRowHeaderW = 0;
@@ -621,9 +632,22 @@ export function computeFigureLayout(
   }
 
   const stripsAreaX = Math.max(leftMargin, pad + laneLeftOverhang);
-  const stripsAreaY = hasTopTable
-    ? pad + topTableH
-    : pad + topGroupsH + laneLabelsH;
+  const mwHeaderReserve =
+    hasVisibleMwMarkers && mwUnitMode === 'header' ? settings.mwLabelSizePt + 5 : 0;
+  const bottomTopRowHasSameSideLabel =
+    hasTopTable &&
+    (() => {
+      const last = topRows[topRows.length - 1];
+      return (
+        Boolean(last?.rowLabel.trim()) &&
+        (last.rowLabelSide ?? defaultRowLabelSide) === settings.mwSide
+      );
+    })();
+  const baseTopH = hasTopTable ? topTableH : topGroupsH + laneLabelsH;
+  const effectiveTopH = bottomTopRowHasSameSideLabel
+    ? baseTopH + mwHeaderReserve
+    : Math.max(baseTopH, mwHeaderReserve);
+  const stripsAreaY = pad + effectiveTopH;
   const canonicalLaneCentersPt = canonicalU.map((u) => stripsAreaX + u * stripW);
 
   // Compute smart horizontal pad for group brackets using canonical spacing
@@ -1337,7 +1361,23 @@ export function computeFigureLayout(
     footerH = lines.length * lineH + 8;
   }
 
-  const mwHeader = undefined;
+  const hasPlacedMwMarkers = placedStrips.some((ps) => ps.mwMarkers.length > 0);
+  const mwHeader =
+    mwUnitMode === 'header' && hasPlacedMwMarkers
+      ? settings.mwSide === 'left'
+        ? {
+            text: 'kDa',
+            x: stripsAreaX - tickLen - 3,
+            y: stripsAreaY - 4,
+            anchor: 'end' as const,
+          }
+        : {
+            text: 'kDa',
+            x: stripsAreaX + stripW + tickLen + 3,
+            y: stripsAreaY - 4,
+            anchor: 'start' as const,
+          }
+      : undefined;
 
   const totalW = Math.max(
     stripsAreaX + stripW + Math.max(rightMargin, pad + laneRightOverhang),

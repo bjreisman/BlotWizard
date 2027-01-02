@@ -14,7 +14,12 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import { formatStripChannelLabel, isStripLinear } from '../types/project';
+import {
+  formatStripChannelHashes,
+  formatStripChannelLabel,
+  getStripChannelHashes,
+  isStripLinear,
+} from '../types/project';
 import { exportAuditExcelBytes, generateExcelTemplateBytes } from '../lib/excelMetadata';
 import {
   computeFigureLayout,
@@ -134,7 +139,7 @@ export const NotebookAndExportView: React.FC = () => {
       <input
         type="text"
         list={listId}
-        value={metadata[key]}
+        value={metadata[key] ?? ''}
         onChange={(e) => updateMetadata({ [key]: e.target.value })}
         onBlur={
           rememberField ? (e) => rememberDropdownOption(rememberField, e.target.value) : undefined
@@ -362,8 +367,9 @@ export const NotebookAndExportView: React.FC = () => {
             </div>
           )}
 
-          <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+          <div className="grid grid-cols-1 md:grid-cols-5 gap-3">
             {field('Figure / Experiment Title', 'title', 'e.g. Target KO screen')}
+            {field('Figure / Panel', 'figurePanel', 'e.g. Fig. 2C')}
             {field('Notebook Page / ID', 'notebookId', 'e.g. NB-042')}
             {field('Experiment Date', 'date', 'YYYY-MM-DD')}
             {field('Researcher', 'researcher', 'Name / Initials')}
@@ -681,7 +687,10 @@ export const NotebookAndExportView: React.FC = () => {
                 <tbody className="divide-y divide-[var(--border)] font-mono text-[10.5px]">
                   {strips.map((st) => {
                     const blot = blotMap.get(st.blotId);
-                    const ch = blot?.channels[st.channel];
+                    const chHashes = getStripChannelHashes(st, blot);
+                    const fullHashTitle = formatStripChannelHashes(chHashes);
+                    const shortHashLabel = formatStripChannelHashes(chHashes, 12);
+                    const hashCount = Object.keys(chHashes).length;
                     const linear = isStripLinear(st);
                     const isDual = st.displayMode === 'dual' && Boolean(st.dualChannels);
                     const kLabel = isDual && st.dualChannels
@@ -712,7 +721,9 @@ export const NotebookAndExportView: React.FC = () => {
                             </span>
                           )}
                         </td>
-                        <td className="py-2 pl-2 text-[var(--code-fg)]" title={ch?.sha256}>{ch ? ch.sha256.slice(0, 12) + '…' : '—'}</td>
+                        <td className="py-2 pl-2 text-[var(--code-fg)]" title={fullHashTitle || undefined}>
+                          {shortHashLabel ? (hashCount > 1 ? shortHashLabel : `${shortHashLabel}…`) : '—'}
+                        </td>
                       </tr>
                     );
                   })}

@@ -362,27 +362,74 @@ describe('figure size control and target DPI behavior', () => {
     expect(dark.points[20].y).toBeCloseTo(48 - Math.pow(0.5, 2) * 46, 4);
   });
 
-  it('appends kDa directly to MW marker labels when showMwHeaderKda is enabled', () => {
+  it('shows kDa header by default and supports inline and none MW unit modes', () => {
     const ch = makeRawChannel(600, 200, 'sha_kda');
     const blot = makeBlot('b1', ch);
     const strip = makeStrip('s1', 'b1', { x: 0, y: 0, width: 600, height: 100 });
     const lanes = makeLanes(['L1', 'L2', 'L3', 'L4']);
     const baseSettings = { ...createDefaultFigureSettings(), mwSide: 'left' as const };
 
-    const layoutOff = computeFigureLayout([blot], [strip], lanes, [], {
-      ...baseSettings,
-      showMwHeaderKda: false,
-    });
-    expect(layoutOff.mwHeader).toBeUndefined();
-    expect(layoutOff.placedStrips[0].mwMarkers[0].label).toBe('50');
+    // Default (header mode): bare numeric ticks + 'kDa' column header above top strip
+    const layoutHeader = computeFigureLayout([blot], [strip], lanes, [], baseSettings);
+    expect(layoutHeader.mwHeader).toBeDefined();
+    expect(layoutHeader.mwHeader?.text).toBe('kDa');
+    expect(layoutHeader.mwHeader?.anchor).toBe('end');
+    expect(layoutHeader.mwHeader?.y).toBeCloseTo(layoutHeader.stripsAreaY - 4, 4);
+    expect(layoutHeader.placedStrips[0].mwMarkers[0].label).toBe('50');
 
-    const layoutOn = computeFigureLayout([blot], [strip], lanes, [], {
+    // Backwards-compatible legacy showMwHeaderKda: true -> inline mode
+    const layoutInline = computeFigureLayout([blot], [strip], lanes, [], {
       ...baseSettings,
       showMwHeaderKda: true,
     });
-    expect(layoutOn.mwHeader).toBeUndefined();
-    expect(layoutOn.placedStrips[0].mwMarkers[0].label).toBe('50 kDa');
-    expect(layoutOn.stripsAreaX).toBeGreaterThan(layoutOff.stripsAreaX);
+    expect(layoutInline.mwHeader).toBeUndefined();
+    expect(layoutInline.placedStrips[0].mwMarkers[0].label).toBe('50 kDa');
+    expect(layoutInline.stripsAreaX).toBeGreaterThan(layoutHeader.stripsAreaX);
+
+    // Explicit mwUnitMode: 'none' -> bare numbers with no header
+    const layoutNone = computeFigureLayout([blot], [strip], lanes, [], {
+      ...baseSettings,
+      mwUnitMode: 'none',
+    });
+    expect(layoutNone.mwHeader).toBeUndefined();
+    expect(layoutNone.placedStrips[0].mwMarkers[0].label).toBe('50');
+
+    // Legacy saved project (mwUnitMode omitted, showMwHeaderKda: false) preserves bare numbers with no header
+    const { mwUnitMode: _omitted, ...legacySettings } = baseSettings;
+    const layoutLegacy = computeFigureLayout([blot], [strip], lanes, [], legacySettings);
+    expect(layoutLegacy.mwHeader).toBeUndefined();
+    expect(layoutLegacy.placedStrips[0].mwMarkers[0].label).toBe('50');
+    expect(layoutLegacy.stripsAreaY).toBe(layoutNone.stripsAreaY);
+
+    // Reserves top space when there are no lane labels so 'kDa' never clips the top edge
+    const noLanesLayout = computeFigureLayout([blot], [strip], [], [], baseSettings);
+    expect(noLanesLayout.mwHeader).toBeDefined();
+    expect(noLanesLayout.mwHeader!.y).toBeGreaterThanOrEqual(baseSettings.paddingPt + baseSettings.mwLabelSizePt);
+
+    // Adds clearance below a same-side top annotation row label to prevent overlap
+    const topRow = {
+      id: 'row_1',
+      type: 'binary' as const,
+      dock: 'top' as const,
+      rowLabel: 'Drug',
+      rowLabelSide: 'left' as const,
+      cells: ['-', '+', '-', '+'],
+      color: '#000000',
+      bold: false,
+      italic: false,
+      visible: true,
+    };
+    const withTopLabelHeader = computeFigureLayout([blot], [strip], lanes, [], baseSettings, [topRow]);
+    const withTopLabelNone = computeFigureLayout(
+      [blot],
+      [strip],
+      lanes,
+      [],
+      { ...baseSettings, mwUnitMode: 'none' },
+      [topRow]
+    );
+    expect(withTopLabelHeader.mwHeader).toBeDefined();
+    expect(withTopLabelHeader.stripsAreaY).toBeGreaterThan(withTopLabelNone.stripsAreaY);
   });
 
   it('detects overlapping angled lane labels at Fit 300 width and resolves them without widening when possible (P1)', () => {

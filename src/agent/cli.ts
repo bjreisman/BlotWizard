@@ -274,11 +274,13 @@ async function main(): Promise<void> {
       includePreviews: args.booleans.has('include-previews'),
     });
     const title = getFlag(args, 'title');
+    const figurePanel = getFlag(args, 'figure-panel');
     const notebookId = getFlag(args, 'notebook-id');
-    if (title || notebookId) {
+    if (title || figurePanel || notebookId) {
       configureFigureAndMetadata(project, {
         metadata: {
           ...(title ? { title } : {}),
+          ...(figurePanel ? { figurePanel } : {}),
           ...(notebookId ? { notebookId } : {}),
         },
       });

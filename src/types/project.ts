@@ -4,6 +4,7 @@ export type StripDisplayMode = 'single' | 'dual';
 export type DualColorScheme = 'red-green' | 'magenta-green' | 'cyan-magenta';
 export type DisplayUnit = 'mm' | 'in' | 'pt';
 export type TargetOutputDpi = 300 | 600;
+export type MwUnitMode = 'header' | 'inline' | 'none';
 export type FigureFontFamily =
   | 'liberation-sans'
   | 'arial'
@@ -366,6 +367,8 @@ export interface FigureSettings {
   proteinLabelSide: 'right' | 'left';
   mwSide: 'left' | 'right';
   showMwHeaderKda: boolean;
+  /** Controls how 'kDa' units are displayed on MW markers: 'header' (default top label), 'inline' ('50 kDa'), or 'none'. */
+  mwUnitMode?: MwUnitMode;
   mwTickLengthPt: number;
   showStripBorders: boolean;
   alignStripsToLanes?: boolean;
@@ -380,8 +383,47 @@ export interface FigureSettings {
   backgroundColor: string;
 }
 
+/**
+ * Resolve effective MW unit display mode while preserving older saved projects:
+ * - New projects set `mwUnitMode: 'header'` explicitly.
+ * - Legacy saved projects (where `mwUnitMode` is omitted) map `showMwHeaderKda: true -> 'inline'`
+ *   and `showMwHeaderKda: false -> 'none'` so reopening an older figure never shifts its layout.
+ */
+export function resolveMwUnitMode(
+  settings: Pick<FigureSettings, 'mwUnitMode' | 'showMwHeaderKda'>
+): MwUnitMode {
+  if (settings.mwUnitMode) {
+    // Guard against callers that clone createDefaultFigureSettings() and only flip legacy showMwHeaderKda: true
+    if (settings.mwUnitMode === 'header' && settings.showMwHeaderKda) return 'inline';
+    return settings.mwUnitMode;
+  }
+  return settings.showMwHeaderKda ? 'inline' : 'none';
+}
+
+/**
+ * Keep `mwUnitMode` and legacy `showMwHeaderKda` synchronized on partial FigureSettings patches.
+ */
+export function normalizeFigureSettingsPatch<
+  T extends Partial<Pick<FigureSettings, 'mwUnitMode' | 'showMwHeaderKda'>>,
+>(patch: T): T {
+  if (patch.mwUnitMode !== undefined) {
+    return {
+      ...patch,
+      showMwHeaderKda: patch.mwUnitMode === 'inline',
+    };
+  }
+  if (patch.showMwHeaderKda !== undefined) {
+    return {
+      ...patch,
+      mwUnitMode: patch.showMwHeaderKda ? 'inline' : 'none',
+    };
+  }
+  return patch;
+}
+
 export interface ExperimentMetadata {
   title: string;
+  figurePanel?: string;
   notebookId: string;
   date: string;
   researcher: string;
@@ -509,6 +551,7 @@ export function createDefaultFigureSettings(): FigureSettings {
     proteinLabelSide: 'right',
     mwSide: 'left',
     showMwHeaderKda: false,
+    mwUnitMode: 'header',
     mwTickLengthPt: 3.5,
     showStripBorders: true,
     alignStripsToLanes: true,
@@ -531,6 +574,7 @@ export function createDefaultFigureSettings(): FigureSettings {
 export function createDefaultMetadata(): ExperimentMetadata {
   return {
     title: '',
+    figurePanel: '',
     notebookId: '',
     date: '',
     researcher: '',

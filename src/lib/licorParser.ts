@@ -14,7 +14,7 @@ import {
   parseTiffBytesToBlotAsset,
 } from './multiChannelTiffParser';
 import { sha256Hex } from './sha256';
-import { computeChannelStats, decodeTiff } from './tiffDecoder';
+import { computeChannelStats, computeTiffPhysicalSizeMm, decodeTiff } from './tiffDecoder';
 
 /**
  * Parse Java-properties style LI-COR *_acq.txt metadata files.
@@ -287,6 +287,7 @@ export async function parseLicorZipBytes(
     const channels: Record<string, RawChannelBuffer> = {};
     let width = 0;
     let height = 0;
+    let firstTiffPhys: { widthMm: number; heightMm: number } | undefined;
 
     const sortedChannels = Array.from(rec.tifs.entries()).sort((a, b) =>
       a[0].localeCompare(b[0])
@@ -296,6 +297,9 @@ export async function parseLicorZipBytes(
       const rawBytes = await zip.file(entryPath)!.async('uint8array');
       const decoded = decodeTiff(rawBytes);
       const sha256 = await sha256Hex(rawBytes);
+      if (!firstTiffPhys) {
+        firstTiffPhys = computeTiffPhysicalSizeMm(decoded);
+      }
 
       if (width === 0 && height === 0) {
         width = decoded.width;
@@ -325,6 +329,27 @@ export async function parseLicorZipBytes(
         originalFileName: entryPath,
         rawBytes,
         defaultLevels: channelDefaultLevels[chName],
+      };
+    }
+
+    // Derive or cross-check physical dimensions (mm) from LI-COR AcqResolution (e.g. 169um) or TIFF tags
+    const resMatch = acqMeta.resolution?.trim().match(/^(\d+(?:\.\d+)?)\s*(?:u|µ|μ)m$/i);
+    const umPerPx = resMatch ? Number.parseFloat(resMatch[1]) : undefined;
+    if (umPerPx && Number.isFinite(umPerPx) && umPerPx > 0 && width > 0 && height > 0) {
+      const calcW = Math.round(((width * umPerPx) / 1000) * 10) / 10;
+      const calcH = Math.round(((height * umPerPx) / 1000) * 10) / 10;
+      const rawLooksLikeCm =
+        acqMeta.widthMm !== undefined &&
+        calcW > 0 &&
+        Math.abs(acqMeta.widthMm * 10 - calcW) / calcW < 0.15;
+      if (acqMeta.widthMm === undefined || acqMeta.heightMm === undefined || rawLooksLikeCm) {
+        acqMeta = { ...acqMeta, widthMm: calcW, heightMm: calcH };
+      }
+    } else if ((acqMeta.widthMm === undefined || acqMeta.heightMm === undefined) && firstTiffPhys) {
+      acqMeta = {
+        ...acqMeta,
+        widthMm: acqMeta.widthMm ?? firstTiffPhys.widthMm,
+        heightMm: acqMeta.heightMm ?? firstTiffPhys.heightMm,
       };
     }
 

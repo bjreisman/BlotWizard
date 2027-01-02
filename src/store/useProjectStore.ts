@@ -31,6 +31,7 @@ import {
   formatChannelDisplayName,
   makeId,
   makeQuantBandTargetKey,
+  normalizeFigureSettingsPatch,
   parseFilenameSuggestions,
   parseQuantTargetKey,
   pickPreferredLadderChannel,
@@ -674,18 +675,19 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
   },
 
   updateFigureStyleDefaults: (patch, applyToCurrent = false) => {
+    const normalizedPatch = normalizeFigureSettingsPatch(patch);
     const nextPrefs: UserPreferences = {
       ...get().userPreferences,
       figureStyle: {
         ...get().userPreferences.figureStyle,
-        ...patch,
+        ...normalizedPatch,
       },
     };
     saveUserPreferences(nextPrefs);
     if (applyToCurrent) {
       set((s) => ({
         userPreferences: nextPrefs,
-        figureSettings: { ...s.figureSettings, ...patch },
+        figureSettings: { ...s.figureSettings, ...normalizedPatch },
       }));
     } else {
       set({ userPreferences: nextPrefs });
@@ -1608,7 +1610,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
       blotId,
       channel: chKey,
       displayMode,
-      dualColorScheme: 'red-green',
+      dualColorScheme: 'magenta-green',
       dualInvertBg: false,
       dualChannels,
       referenceChannel: refChannel,
@@ -2724,7 +2726,8 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
   },
 
   updateFigureSettings: (patch) => {
-    set((s) => ({ figureSettings: { ...s.figureSettings, ...patch } }));
+    const normalizedPatch = normalizeFigureSettingsPatch(patch);
+    set((s) => ({ figureSettings: { ...s.figureSettings, ...normalizedPatch } }));
   },
 
   updateMetadata: (patch) => {

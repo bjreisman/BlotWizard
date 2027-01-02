@@ -25,9 +25,11 @@ import {
   type DisplayUnit,
   FIGURE_FONT_OPTIONS,
   type FigureFontFamily,
+  type MwUnitMode,
   type TargetOutputDpi,
   createDefaultFigureSettings,
   getFigureFontCssStack,
+  resolveMwUnitMode,
 } from '../types/project';
 
 type PrefTab = 'figure' | 'workflow';
@@ -358,17 +360,37 @@ export const PreferencesModal: React.FC = () => {
                   </div>
 
                   <div className="space-y-2 bg-[var(--bg-surface)] border border-[var(--border)] rounded-lg p-2.5">
-                    <label className="flex items-center justify-between text-[11px] text-[var(--fg)] cursor-pointer">
-                      <span>Show &quot;kDa&quot; on MW labels</span>
-                      <input
-                        type="checkbox"
-                        checked={effectiveFigure.showMwHeaderKda}
-                        onChange={(e) =>
-                          updateFigureStyleDefaults({ showMwHeaderKda: e.target.checked })
-                        }
-                        className="accent-[var(--accent)]"
-                      />
-                    </label>
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <span className="text-[var(--fg)]">MW units (kDa)</span>
+                      <div className="flex items-center gap-1">
+                        {(
+                          [
+                            { id: 'header', label: 'Header', title: 'Show a single "kDa" header above the MW marker column' },
+                            { id: 'inline', label: 'Inline', title: 'Append "kDa" next to each MW marker (e.g. 50 kDa)' },
+                            { id: 'none', label: 'None', title: 'Show bare numeric MW values without "kDa"' },
+                          ] as { id: MwUnitMode; label: string; title: string }[]
+                        ).map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            title={opt.title}
+                            onClick={() =>
+                              updateFigureStyleDefaults({
+                                mwUnitMode: opt.id,
+                                showMwHeaderKda: opt.id === 'inline',
+                              })
+                            }
+                            className={`px-1.5 py-0.5 rounded text-[10.5px] border ${
+                              resolveMwUnitMode(effectiveFigure) === opt.id
+                                ? 'bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--accent-text)] font-medium'
+                                : 'bg-[var(--bg-card)] border-[var(--border)] text-[var(--fg-secondary)]'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
                     <div className="flex items-center justify-between gap-2 text-[11px]">
                       <span className="text-[var(--fg-muted)]">Lane label angle</span>
                       <div className="flex items-center gap-1">

@@ -372,13 +372,21 @@ export function clearRenderCache(): void {
   canvasCache.clear();
 }
 
+function channelCacheId(channel: RawChannelBuffer): string {
+  return `${channel.sha256}:p${channel.tiffPageIndex ?? 0}:${channel.channelName}:${channel.width}x${channel.height}`;
+}
+
+function exactLevelsCachePart(levels: LevelsSettings): string {
+  return `${String(levels.min)}:${String(levels.max)}:${String(levels.gamma)}:${levels.invert ? 1 : 0}:${levels.colormap}`;
+}
+
 export function renderChannelToCanvas(
   channel: RawChannelBuffer,
   levels: LevelsSettings,
   options?: { showSaturation?: boolean }
 ): HTMLCanvasElement {
   const showSat = Boolean(options?.showSaturation);
-  const key = `base:${channel.sha256}:${levels.min.toFixed(5)}:${levels.max.toFixed(5)}:${levels.gamma.toFixed(3)}:${levels.invert ? 1 : 0}:${levels.colormap}:${showSat ? 1 : 0}`;
+  const key = `base:${channelCacheId(channel)}:${exactLevelsCachePart(levels)}:${showSat ? 1 : 0}`;
   const cached = cacheGet(key);
   if (cached) return cached;
 
@@ -501,7 +509,7 @@ export function renderRotatedBlotCanvas(
   options?: { showSaturation?: boolean }
 ): HTMLCanvasElement {
   const showSat = Boolean(options?.showSaturation);
-  const key = `rot:${channel.sha256}:${levels.min.toFixed(5)}:${levels.max.toFixed(5)}:${levels.gamma.toFixed(3)}:${levels.invert ? 1 : 0}:${levels.colormap}:${showSat ? 1 : 0}:${rotationDeg.toFixed(2)}:${flipH ? 1 : 0}:${flipV ? 1 : 0}`;
+  const key = `rot:${channelCacheId(channel)}:${exactLevelsCachePart(levels)}:${showSat ? 1 : 0}:${String(rotationDeg)}:${flipH ? 1 : 0}:${flipV ? 1 : 0}`;
   const cached = cacheGet(key);
   if (cached) return cached;
 
@@ -538,7 +546,7 @@ export function renderStripFullBlotCanvas(
     const ch700 = blot.channels[dc.ch700Key];
     const ch800 = blot.channels[dc.ch800Key];
     if (ch700 && ch800) {
-      const key = `dual:${ch700.sha256}:${ch800.sha256}:${dc.show700 ? 1 : 0}:${dc.show800 ? 1 : 0}:${dc.levels700.min.toFixed(4)}:${dc.levels700.max.toFixed(4)}:${dc.levels700.gamma.toFixed(2)}:${dc.levels800.min.toFixed(4)}:${dc.levels800.max.toFixed(4)}:${dc.levels800.gamma.toFixed(2)}:${strip.dualColorScheme}:${strip.dualInvertBg ? 1 : 0}:${showSat ? 1 : 0}:${strip.rotationDeg.toFixed(2)}:${strip.flipH ? 1 : 0}:${strip.flipV ? 1 : 0}`;
+      const key = `dual:${channelCacheId(ch700)}:${channelCacheId(ch800)}:${dc.show700 ? 1 : 0}:${dc.show800 ? 1 : 0}:${exactLevelsCachePart(dc.levels700)}:${exactLevelsCachePart(dc.levels800)}:${strip.dualColorScheme}:${strip.dualInvertBg ? 1 : 0}:${showSat ? 1 : 0}:${String(strip.rotationDeg)}:${strip.flipH ? 1 : 0}:${strip.flipV ? 1 : 0}`;
       const cached = cacheGet(key);
       if (cached) return cached;
 

@@ -242,7 +242,7 @@ export function sampleRotatedRawBuffer(
     };
   }
 
-  const key = `raw:${channel.sha256}:${channel.width}x${channel.height}:${rotationDeg.toFixed(3)}:${flipH ? 1 : 0}:${flipV ? 1 : 0}`;
+  const key = `raw:${channel.sha256}:p${channel.tiffPageIndex ?? 0}:${channel.channelName}:${channel.width}x${channel.height}:${String(rotationDeg)}:${flipH ? 1 : 0}:${flipV ? 1 : 0}`;
   const cached = cacheGet(key);
   if (cached) return cached;
 

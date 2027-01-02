@@ -2,11 +2,13 @@ import {
   type DisplayUnit,
   type FigureFontFamily,
   type FigureSettings,
+  type MwUnitMode,
   type TargetOutputDpi,
   FIGURE_FONT_OPTIONS,
   LAB_WORKFLOW_SUGGESTIONS,
   LADDER_PRESETS,
   createDefaultFigureSettings,
+  resolveMwUnitMode,
 } from '../types/project';
 
 export const USER_PREFERENCES_STORAGE_KEY = 'blotwizard_preferences_v1';
@@ -40,6 +42,7 @@ export interface SavedFigureStyleDefaults {
   proteinLabelSide: 'left' | 'right';
   mwSide: 'left' | 'right';
   showMwHeaderKda: boolean;
+  mwUnitMode: MwUnitMode;
   displayUnit: DisplayUnit;
   targetDpi: TargetOutputDpi;
 }
@@ -92,6 +95,7 @@ export interface UserPreferences {
 const VALID_FONT_FAMILIES = new Set<string>(FIGURE_FONT_OPTIONS.map((f) => f.id));
 const VALID_UNITS = new Set<string>(['mm', 'in', 'pt']);
 const VALID_SIDES = new Set<string>(['left', 'right']);
+const VALID_MW_UNIT_MODES = new Set<string>(['header', 'inline', 'none']);
 
 export function createEmptyCustomOptions(): Record<DropdownOptionField, string[]> {
   return {
@@ -275,8 +279,16 @@ function sanitizeFigureStyle(raw: unknown): Partial<SavedFigureStyleDefaults> {
   if (hasOwn(rec, 'mwSide') && typeof rec.mwSide === 'string' && VALID_SIDES.has(rec.mwSide)) {
     out.mwSide = rec.mwSide as 'left' | 'right';
   }
-  if (hasOwn(rec, 'showMwHeaderKda') && typeof rec.showMwHeaderKda === 'boolean') {
+  if (
+    hasOwn(rec, 'mwUnitMode') &&
+    typeof rec.mwUnitMode === 'string' &&
+    VALID_MW_UNIT_MODES.has(rec.mwUnitMode)
+  ) {
+    out.mwUnitMode = rec.mwUnitMode as MwUnitMode;
+    out.showMwHeaderKda = out.mwUnitMode === 'inline';
+  } else if (hasOwn(rec, 'showMwHeaderKda') && typeof rec.showMwHeaderKda === 'boolean') {
     out.showMwHeaderKda = rec.showMwHeaderKda;
+    out.mwUnitMode = rec.showMwHeaderKda ? 'inline' : 'none';
   }
   if (
     hasOwn(rec, 'displayUnit') &&
@@ -377,6 +389,7 @@ export function clearUserPreferences(): void {
  */
 export function extractFigureStyleDefaults(settings: FigureSettings): SavedFigureStyleDefaults {
   const factory = createDefaultFigureSettings();
+  const mwUnitMode = resolveMwUnitMode(settings);
   return {
     fontFamily: settings.fontFamily ?? factory.fontFamily ?? 'liberation-sans',
     proteinLabelSizePt: settings.proteinLabelSizePt,
@@ -389,7 +402,8 @@ export function extractFigureStyleDefaults(settings: FigureSettings): SavedFigur
     laneLabelAngleDeg: settings.laneLabelAngleDeg,
     proteinLabelSide: settings.proteinLabelSide,
     mwSide: settings.mwSide,
-    showMwHeaderKda: settings.showMwHeaderKda,
+    showMwHeaderKda: mwUnitMode === 'inline',
+    mwUnitMode,
     displayUnit: settings.displayUnit ?? factory.displayUnit ?? 'mm',
     targetDpi: settings.targetDpi ?? factory.targetDpi ?? 300,
   };
@@ -402,10 +416,18 @@ export function applyFigureStyleDefaults(
   base: FigureSettings,
   saved: Partial<SavedFigureStyleDefaults>
 ): FigureSettings {
-  return {
+  const merged: FigureSettings = {
     ...base,
     ...saved,
   };
+  if (saved.mwUnitMode !== undefined) {
+    merged.mwUnitMode = saved.mwUnitMode;
+    merged.showMwHeaderKda = saved.mwUnitMode === 'inline';
+  } else if (saved.showMwHeaderKda !== undefined) {
+    merged.showMwHeaderKda = saved.showMwHeaderKda;
+    merged.mwUnitMode = saved.showMwHeaderKda ? 'inline' : 'none';
+  }
+  return merged;
 }
 
 /**

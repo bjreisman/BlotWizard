@@ -5,7 +5,7 @@ import {
   makeId,
 } from '../types/project';
 import { sha256Hex } from './sha256';
-import { type DecodedTiff, decodeTiffAllPages } from './tiffDecoder';
+import { type DecodedTiff, computeTiffPhysicalSizeMm, decodeTiffAllPages } from './tiffDecoder';
 
 const RECOGNIZED_CHANNEL_RULES: { pattern: RegExp; key: string }[] = [
   // Wavelengths (optional nm suffix)
@@ -203,10 +203,20 @@ function formatTiffDateTime(raw: string | undefined): string | undefined {
 }
 
 function buildTiffAcquisition(decoded: DecodedTiff, remarks?: string): AcquisitionMetadata {
+  const phys = computeTiffPhysicalSizeMm(decoded);
+  let resolution: string | undefined;
+  if (decoded.xResolution && decoded.xResolution > 0) {
+    if (decoded.resolutionUnit === 3) {
+      resolution = `${Math.round(decoded.xResolution)} px/cm`;
+    } else if (decoded.resolutionUnit === 2 || decoded.resolutionUnit === undefined) {
+      resolution = `${Math.round(decoded.xResolution)} dpi`;
+    }
+  }
   return {
     instrumentModel: decoded.software || undefined,
-    resolution: decoded.xResolution ? `${Math.round(decoded.xResolution)} dpi` : undefined,
+    resolution,
     timestamp: formatTiffDateTime(decoded.dateTime),
+    ...(phys ? { widthMm: phys.widthMm, heightMm: phys.heightMm } : {}),
     remarks,
   };
 }

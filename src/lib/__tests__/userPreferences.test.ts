@@ -448,4 +448,68 @@ describe('userPreferences persistence, defaults, custom ladders, and dropdown or
       useProjectStore.setState({ preferencesModalOpen: false, past: [], future: [] });
     }
   });
+
+  it('preserves all three mwUnitMode values (header, inline, none) across capture, apply, and JSON export/import', () => {
+    // 1. Capture 'none' from current figure -> Apply to a fresh figure keeps 'none' (does NOT revert to 'header')
+    useProjectStore.getState().updateFigureSettings({ mwUnitMode: 'none' });
+    expect(useProjectStore.getState().figureSettings.mwUnitMode).toBe('none');
+    expect(useProjectStore.getState().figureSettings.showMwHeaderKda).toBe(false);
+
+    useProjectStore.getState().saveCurrentFigureAsDefault();
+    expect(loadUserPreferences().figureStyle.mwUnitMode).toBe('none');
+    expect(loadUserPreferences().figureStyle.showMwHeaderKda).toBe(false);
+
+    // Simulate a fresh session seeded from saved preferences
+    const seededNone = applyFigureStyleDefaults(
+      createDefaultFigureSettings(),
+      loadUserPreferences().figureStyle
+    );
+    expect(seededNone.mwUnitMode).toBe('none');
+    expect(seededNone.showMwHeaderKda).toBe(false);
+
+    // Reset current figure to header, then Apply saved 'none' defaults -> becomes 'none'
+    useProjectStore.setState({ figureSettings: createDefaultFigureSettings() });
+    expect(useProjectStore.getState().figureSettings.mwUnitMode).toBe('header');
+    useProjectStore.getState().applySavedFigureStyleDefaults();
+    expect(useProjectStore.getState().figureSettings.mwUnitMode).toBe('none');
+    expect(useProjectStore.getState().figureSettings.showMwHeaderKda).toBe(false);
+
+    // 2. Export & re-import JSON preserves 'none', 'inline', and 'header' distinctly
+    const exportedNone = serializeUserPreferences(loadUserPreferences());
+    expect(JSON.parse(exportedNone).figureStyle.mwUnitMode).toBe('none');
+
+    // Switch to 'inline' and verify partial import of an unrelated field keeps 'inline'
+    useProjectStore.getState().updateFigureStyleDefaults({ mwUnitMode: 'inline' }, true);
+    expect(useProjectStore.getState().figureSettings.mwUnitMode).toBe('inline');
+    expect(useProjectStore.getState().figureSettings.showMwHeaderKda).toBe(true);
+    const partialRes = useProjectStore
+      .getState()
+      .importUserPreferencesJson(JSON.stringify({ figureStyle: { fontFamily: 'arial' } }));
+    expect(partialRes.ok).toBe(true);
+    expect(loadUserPreferences().figureStyle.mwUnitMode).toBe('inline');
+    expect(loadUserPreferences().figureStyle.showMwHeaderKda).toBe(true);
+
+    // Re-importing the 'none' backup restores 'none'
+    const reimportNone = useProjectStore.getState().importUserPreferencesJson(exportedNone);
+    expect(reimportNone.ok).toBe(true);
+    expect(loadUserPreferences().figureStyle.mwUnitMode).toBe('none');
+    expect(loadUserPreferences().figureStyle.showMwHeaderKda).toBe(false);
+
+    // 3. Importing a legacy preferences JSON that only specifies showMwHeaderKda: false maps to 'none'
+    useProjectStore.getState().updateFigureStyleDefaults({ mwUnitMode: 'header' }, true);
+    const legacyFalseRes = useProjectStore
+      .getState()
+      .importUserPreferencesJson(JSON.stringify({ figureStyle: { showMwHeaderKda: false } }));
+    expect(legacyFalseRes.ok).toBe(true);
+    expect(loadUserPreferences().figureStyle.mwUnitMode).toBe('none');
+    expect(loadUserPreferences().figureStyle.showMwHeaderKda).toBe(false);
+
+    // 4. Factory backup serializes explicit mwUnitMode: 'header'
+    const factoryJson = serializeUserPreferences(createFactoryUserPreferences());
+    expect(JSON.parse(factoryJson).figureStyle.mwUnitMode).toBe('header');
+    const reimportHeader = useProjectStore.getState().importUserPreferencesJson(factoryJson);
+    expect(reimportHeader.ok).toBe(true);
+    expect(loadUserPreferences().figureStyle.mwUnitMode).toBe('header');
+    expect(loadUserPreferences().figureStyle.showMwHeaderKda).toBe(false);
+  });
 });

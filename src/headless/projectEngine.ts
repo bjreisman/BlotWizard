@@ -22,11 +22,10 @@ import {
   createDefaultFigureSettings,
   createDefaultMetadata,
   createDefaultQuantificationSettings,
-  formatStripChannelHashes,
   formatStripChannelLabel,
-  getStripChannelHashes,
   isStripLinear,
   makeId,
+  normalizeFigureSettingsPatch,
   parseFilenameSuggestions,
   resolveDualChannelPair,
   seedStripChannelAntibodies,
@@ -36,6 +35,7 @@ import {
   type AtomicWorkspaceCommitOptions,
   commitWorkspaceFilesAtomic,
 } from '../lib/atomicWorkspaceWriter';
+import { buildAuditTrail } from '../lib/auditTrail';
 import {
   applyImportedExcelToProject,
   exportAuditExcelBytes,
@@ -450,7 +450,7 @@ export function upsertStripInProject(
     blotId: blot.id,
     channel: chKey,
     displayMode,
-    dualColorScheme: input.dualColorScheme ?? existing?.dualColorScheme ?? 'red-green',
+    dualColorScheme: input.dualColorScheme ?? existing?.dualColorScheme ?? 'magenta-green',
     dualInvertBg: input.dualInvertBg ?? existing?.dualInvertBg ?? false,
     dualChannels,
     referenceChannel: refChannel,
@@ -619,7 +619,10 @@ export function configureFigureAndMetadata(
   }
 ): { figureSettings: FigureSettings; metadata: ExperimentMetadata } {
   if (input.figureSettings) {
-    project.figureSettings = { ...project.figureSettings, ...input.figureSettings };
+    project.figureSettings = {
+      ...project.figureSettings,
+      ...normalizeFigureSettingsPatch(input.figureSettings),
+    };
   }
   if (input.metadata) {
     project.metadata = { ...project.metadata, ...input.metadata };
@@ -931,9 +934,9 @@ export async function exportWorkspaceHeadless(
   // 4. Source-Data & Audit Supplement PDF
   const suppBytes = await exportSupplementPdf(project, {
     fontBytes: fonts,
-    renderBlotPng: async (blot, chName, rotationDeg, flipH, flipV) => {
+    renderBlotPng: async (blot, chName, rotationDeg, flipH, flipV, levels) => {
       const ch = blot.channels[chName];
-      const lv = computeAutoLevels(ch);
+      const lv = levels ?? computeAutoLevels(ch);
       const fullImg = renderStripFullBlotRgba(
         {
           id: 'supp',
@@ -981,88 +984,13 @@ export async function exportWorkspaceHeadless(
   const excelRel = 'metadata_and_audit.xlsx';
   filesToCommit.push({ relPath: excelRel, bytes: xlsxBytes });
 
-  // 7. JSON Audit Trail
-  const auditTrail = {
-    generatedAt: new Date().toISOString(),
-    blotwizardSchemaVersion: 1,
-    createdBy: options?.createdBy ?? 'blotwizard-headless',
-    allLinearCompliant: project.strips.every((s) => isStripLinear(s)),
+  // 7. JSON Audit Trail (shared schema with GUI workspace exports)
+  const auditTrail = buildAuditTrail(project, {
     outputFolder: baseDir,
-    targetDpi,
-    labelCollisions: {
-      count: layout.labelCollisions.length,
-      pairs: layout.labelCollisions.map((c) => ({
-        source: c.source,
-        rowId: c.rowId,
-        rowLabel: c.rowLabel,
-        leftLabel: c.leftLabel,
-        rightLabel: c.rightLabel,
-        overlapPt: Math.round(c.overlapPt * 10) / 10,
-        angleDeg: c.angleDeg,
-        fontSizePt: c.fontSizePt,
-      })),
-    },
-    experiment: project.metadata,
-    strips: project.strips.map((st, idx) => {
-      const blot = blotMap.get(st.blotId);
-      const ps = placedMap.get(st.id);
-      const chHashes = getStripChannelHashes(st, blot);
-      const visCrop = ps?.visibleCropPx ?? st.crop;
-      return {
-        order: idx + 1,
-        id: st.id,
-        name: st.name,
-        sourceFile: blot?.sourceFullPath || blot?.sourceFileName || '',
-        acquisition: blot ? { ...blot.acquisition, rawAcqText: undefined } : {},
-        displayMode: st.displayMode,
-        channel: formatStripChannelLabel(st),
-        dualColorScheme: st.displayMode === 'dual' ? st.dualColorScheme : undefined,
-        rotationDeg: st.rotationDeg,
-        flipH: st.flipH,
-        flipV: st.flipV,
-        cropPx: visCrop,
-        visibleCropPx: visCrop,
-        requestedCropPx: st.crop,
-        revealsOutsideRequestedCrop: ps?.revealsOutsideRequestedCrop ?? false,
-        excludesRequestedCrop: ps?.excludesRequestedCrop ?? false,
-        hasIncompleteImageCoverage: ps?.hasIncompleteImageCoverage ?? false,
-        cropWindowChanged: ps?.cropWindowChanged ?? false,
-        levels: st.displayMode === 'dual' && st.dualChannels ? st.dualChannels : st.levels,
-        linearCompliant: isStripLinear(st),
-        nativePpi: ps ? Math.round(ps.effectivePpi * 10) / 10 : undefined,
-        outputDpi: ps ? Math.round(ps.outputDpi * 10) / 10 : undefined,
-        mwMarkers: st.mwMarkers,
-        laneMarks: st.laneMarks,
-        channelSha256: chHashes,
-        rawSha256: formatStripChannelHashes(chHashes),
-        linkedTiff: linkedTiffPaths[st.id] || '',
-        antibody: st.antibody,
-        antibodySecondaryChannel: st.antibodySecondaryChannel,
-        channelAntibodies: st.channelAntibodies,
-      };
-    }),
-    quantification: project.quantification
-      ? (() => {
-          const qr = computeProjectQuantification(project);
-          const warnings = [
-            qr.loadingControlWarning,
-            qr.referenceWarning,
-            ...qr.targets.flatMap((t) => [t.roiWarning, t.foldChangeWarning]),
-          ].filter((w): w is string => Boolean(w));
-          return {
-            backgroundMethod: qr.config.backgroundMethod,
-            borderSides: qr.config.borderSides,
-            borderWidthPx: qr.config.borderWidthPx,
-            normalizationMode: qr.config.normalizationMode,
-            loadingControl: qr.loadingControlTarget?.label ?? null,
-            loadingControlMissing: Boolean(qr.loadingControlMissing),
-            referenceBaseline: qr.referenceBaselineLabel,
-            warnings,
-            rowCount: buildQuantificationExportRows(qr).length,
-          };
-        })()
-      : undefined,
-  };
+    linkedTiffPaths,
+    layout,
+    createdBy: options?.createdBy ?? 'blotwizard-headless',
+  });
   const auditTrailRel = 'audit_trail.json';
   filesToCommit.push({ relPath: auditTrailRel, bytes: encoder.encode(JSON.stringify(auditTrail, null, 2)) });
 
