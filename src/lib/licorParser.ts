@@ -66,7 +66,13 @@ export function parseLicorAcqText(text: string): {
       const gamma = kScaled > 0 ? Math.min(4, Math.max(0.2, 504 / kScaled)) : 1.0;
       const invert = nums[3] === 10000 || (nums[4] === 0 && nums[5] === 0 && nums[6] === 0);
       if (Number.isFinite(minVal) && Number.isFinite(maxVal) && maxVal > minVal) {
-        channelDefaultLevels[ch] = { min: minVal, max: maxVal, gamma: Math.round(gamma * 100) / 100, invert };
+        channelDefaultLevels[ch] = {
+          min: minVal,
+          max: maxVal,
+          gamma: Math.round(gamma * 100) / 100,
+          invert,
+          source: 'imager',
+        };
       }
     }
   }
@@ -328,7 +334,7 @@ export async function parseLicorZipBytes(
         sha256,
         originalFileName: entryPath,
         rawBytes,
-        defaultLevels: channelDefaultLevels[chName],
+        ...(channelDefaultLevels[chName] ? { defaultLevels: channelDefaultLevels[chName] } : {}),
       };
     }
 
@@ -417,7 +423,6 @@ export async function parseRasterImageFile(file: File): Promise<BlotAsset> {
       data[i] = 0.2126 * idata.data[o] + 0.7152 * idata.data[o + 1] + 0.0722 * idata.data[o + 2];
     }
     const stats = computeChannelStats(data);
-    const isBrightBg = stats.p50 > (stats.min + stats.max) * 0.5;
     const channel: RawChannelBuffer = {
       channelName: 'gray',
       width: canvas.width,
@@ -429,12 +434,6 @@ export async function parseRasterImageFile(file: File): Promise<BlotAsset> {
       sha256,
       originalFileName: file.name,
       rawBytes,
-      defaultLevels: {
-        min: isBrightBg ? stats.p01 : stats.p15,
-        max: isBrightBg ? stats.p999 : stats.p996,
-        gamma: 1.0,
-        invert: !isBrightBg,
-      },
     };
     return {
       id: makeId('blot'),

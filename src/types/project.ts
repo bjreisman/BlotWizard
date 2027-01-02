@@ -76,6 +76,10 @@ export interface DefaultLevels {
   max: number;
   gamma: number;
   invert: boolean;
+  /** Verified provenance: `'imager'` when parsed directly from scanner metadata (vs. legacy computed defaults). */
+  source?: 'imager';
+  /** True when the parser intentionally enforces linear gamma = 1.0 instead of applying an embedded curve. */
+  linearGammaEnforced?: boolean;
 }
 
 export interface RawChannelBuffer {
@@ -96,9 +100,12 @@ export interface RawChannelBuffer {
   sha256: string;
   originalFileName: string;
   rawBytes: Uint8Array;
+  /** Imager-embedded display levels parsed from scanner metadata (e.g. LI-COR _acq.txt or Bio-Rad .scn transform). Omitted when no levels are embedded. */
   defaultLevels?: DefaultLevels;
   rawEncoding?: { format: 'uint8' | 'uint16_le' | 'uint16_be' };
   tiffPageIndex?: number;
+  /** Optional explicit instrument saturation ceiling for floating-point channels. */
+  saturationCeiling?: number;
 }
 
 export interface AcquisitionMetadata {

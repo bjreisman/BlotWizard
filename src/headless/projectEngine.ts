@@ -54,6 +54,7 @@ import {
   computeProjectQuantification,
   listQuantTargets,
 } from '../lib/quantification';
+import { computeStripClippingStats, serializeStripClippingStats } from '../lib/rawSampler';
 import { exportSupplementPdf } from '../lib/supplementPdfExporter';
 import { exportLinkedSvg, stripSafeFileName } from '../lib/svgLinkedExporter';
 import { encodeTiffFromRgba } from '../lib/tiffEncoder';
@@ -721,12 +722,19 @@ export function summarizeProject(project: ProjectData) {
     project.quantification
   );
   const blotMap = new Map(project.blots.map((b) => [b.id, b]));
+  const figureStrips = project.strips.filter((s) => s.visibleInFigure !== false);
+  const sourceBlotIds = Array.from(new Set(figureStrips.map((s) => s.blotId)));
   const warnings: string[] = [];
 
   const strips = project.strips.map((st, idx) => {
     const blot = blotMap.get(st.blotId);
     const ps = layout.placedStrips.find((p) => p.strip.id === st.id);
     const quality = blot ? evaluateStripLevelsQuality(st, blot) : null;
+    const clippingStats = blot
+      ? serializeStripClippingStats(
+          computeStripClippingStats(st, blot, ps?.visibleCropPx ?? st.crop)
+        )
+      : null;
     if (quality && !quality.linearCompliant) {
       warnings.push(`Strip "${st.name}" uses non-linear gamma (K != 1.0).`);
     }
@@ -747,6 +755,16 @@ export function summarizeProject(project: ProjectData) {
         }
       }
     }
+    if (clippingStats?.hasRawSaturation) {
+      warnings.push(
+        `Strip "${st.name}" has ${clippingStats.totalRawSaturatedPx} raw sensor-saturated pixel(s) in crop.`
+      );
+    }
+    if (clippingStats?.hasExcessiveBackgroundClipping) {
+      warnings.push(
+        `Strip "${st.name}" clips ${clippingStats.maxBackgroundClippedPct}% of background pixels in crop.`
+      );
+    }
     return {
       order: idx + 1,
       id: st.id,
@@ -766,9 +784,17 @@ export function summarizeProject(project: ProjectData) {
       nativePpi: ps ? Math.round(ps.effectivePpi * 10) / 10 : null,
       outputDpi: ps ? Math.round(ps.outputDpi * 10) / 10 : null,
       levelsQuality: quality,
+      clippingStats,
       antibody: st.antibody,
     };
   });
+
+  if (project.quantification) {
+    const qr = computeProjectQuantification(project);
+    if (qr.crossBlotWarning) {
+      warnings.push(qr.crossBlotWarning);
+    }
+  }
 
   return {
     metadata: project.metadata,
@@ -815,6 +841,8 @@ export function summarizeProject(project: ProjectData) {
       anyBlotLimited: layout.anyBlotLimited,
       hasLaneAlignment: layout.hasLaneAlignment,
     },
+    sourceBlotCount: sourceBlotIds.length,
+    multiBlotFigure: sourceBlotIds.length > 1,
     allLinearCompliant: project.strips.every((s) => isStripLinear(s)),
     warnings,
   };

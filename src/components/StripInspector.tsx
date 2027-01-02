@@ -268,45 +268,70 @@ export const StripInspector: React.FC = () => {
           <div className="space-y-2.5">
             <div className="bg-[var(--bg-card)] border border-[var(--ch700-border)] rounded-lg p-2">
               <HistogramControl
+                key={`${strip.id}:${dc.ch700Key}`}
                 title={`${dc.ch700Key} nm (${strip.dualColorScheme === 'red-green' ? 'Red' : 'Magenta'})`}
                 accent="red"
                 height={44}
                 channel={blot.channels[dc.ch700Key]}
                 levels={dc.levels700}
-                onChange={(patch) => updateStripDualLevels(strip.id, '700', patch)}
+                crop={strip.crop}
+                transform={{ rotationDeg: strip.rotationDeg, flipH: strip.flipH, flipV: strip.flipV }}
+                onChange={(patch, recordUndo) => updateStripDualLevels(strip.id, '700', patch, recordUndo)}
               />
             </div>
             <div className="bg-[var(--bg-card)] border border-[var(--ch800-border)] rounded-lg p-2">
               <HistogramControl
+                key={`${strip.id}:${dc.ch800Key}`}
                 title={`${dc.ch800Key} nm (${strip.dualColorScheme === 'cyan-magenta' ? 'Cyan' : 'Green'})`}
                 accent="green"
                 height={44}
                 channel={blot.channels[dc.ch800Key]}
                 levels={dc.levels800}
-                onChange={(patch) => updateStripDualLevels(strip.id, '800', patch)}
+                crop={strip.crop}
+                transform={{ rotationDeg: strip.rotationDeg, flipH: strip.flipH, flipV: strip.flipV }}
+                onChange={(patch, recordUndo) => updateStripDualLevels(strip.id, '800', patch, recordUndo)}
               />
             </div>
           </div>
         ) : (
           <div className="space-y-2">
             <HistogramControl
+              key={`${strip.id}:${strip.channel}`}
               channel={ch}
               levels={strip.levels}
+              crop={strip.crop}
+              transform={{ rotationDeg: strip.rotationDeg, flipH: strip.flipH, flipV: strip.flipV }}
               accent={strip.channel === '700' ? 'red' : strip.channel === '800' ? 'green' : 'neutral'}
-              onChange={(patch) => updateStripLevels(strip.id, patch)}
+              onChange={(patch, recordUndo) => updateStripLevels(strip.id, patch, recordUndo)}
             />
             <div className="flex gap-1.5">
               <button onClick={() => updateStripLevels(strip.id, computeAutoLevels(ch), true)} className="flex-1 py-1 rounded bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] text-[10.5px] text-[var(--fg)]">
                 Auto Levels
               </button>
-              {ch.defaultLevels && (
-                <button
-                  onClick={() => updateStripLevels(strip.id, { ...ch.defaultLevels!, colormap: strip.levels.colormap }, true)}
-                  className="flex-1 py-1 rounded bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] text-[10.5px] text-[var(--fg)]"
-                >
-                  LI-COR Default
-                </button>
-              )}
+              {(() => {
+                const imagerDefaults = ch.defaultLevels?.source === 'imager' ? ch.defaultLevels : undefined;
+                if (!imagerDefaults) return null;
+                const { min, max, gamma, invert } = imagerDefaults;
+                const model = blot.acquisition?.instrumentModel;
+                const title = imagerDefaults.linearGammaEnforced
+                  ? model
+                    ? `Reset to ${model} embedded min/max with linear γ = 1.0`
+                    : 'Reset to imager-embedded min/max with linear γ = 1.0'
+                  : model
+                    ? `Reset to ${model} embedded display levels`
+                    : 'Reset to imager-embedded display levels';
+                return (
+                  <button
+                    onClick={() =>
+                      updateStripLevels(strip.id, { min, max, gamma, invert, colormap: strip.levels.colormap }, true)
+                    }
+                    title={title}
+                    className="flex-1 py-1 rounded bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] text-[10.5px] text-[var(--fg)]"
+                  >
+                    Imager Default
+                  </button>
+                );
+              })()}
             </div>
           </div>
         )}

@@ -1,6 +1,7 @@
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import type { CropRect, ProjectData } from '../types/project';
+import { computeStripClippingStats, serializeStripClippingStats } from '../lib/rawSampler';
 import {
   detectLadderPeaks,
   estimateTiltFromPairedLadders,
@@ -358,7 +359,7 @@ export class BlotWizardMcpServer {
           id,
           result: {
             protocolVersion: clientVersion,
-            serverInfo: { name: 'blotwizard', version: '0.2.0' },
+            serverInfo: { name: 'blotwizard', version: '0.3.0' },
             capabilities: { tools: {} },
           },
         };
@@ -566,11 +567,19 @@ export class BlotWizardMcpServer {
         showLadderPeek: Boolean(args.showLadderPeek),
       });
 
+      const clippingStats = serializeStripClippingStats(computeStripClippingStats(res.strip, blot));
+
       return [
         {
           type: 'text',
           text: JSON.stringify(
-            { ok: true, created: res.created, strip: res.strip, levelsQuality: res.levelsQuality },
+            {
+              ok: true,
+              created: res.created,
+              strip: res.strip,
+              levelsQuality: res.levelsQuality,
+              clippingStats,
+            },
             null,
             2
           ),
@@ -680,6 +689,14 @@ export class BlotWizardMcpServer {
               ok: true,
               loadingControl: result.loadingControlTarget?.label ?? null,
               referenceBaseline: result.referenceBaselineLabel,
+              crossBlotTargetKeys: result.crossBlotTargetKeys ?? [],
+              crossBlotWarning: result.crossBlotWarning ?? null,
+              warnings: [
+                result.loadingControlWarning,
+                result.referenceWarning,
+                result.crossBlotWarning,
+                ...result.targets.flatMap((t) => [t.roiWarning, t.foldChangeWarning]),
+              ].filter((w): w is string => Boolean(w)),
               rowCount: rows.length,
               rows,
             },

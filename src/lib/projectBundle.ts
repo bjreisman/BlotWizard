@@ -1,5 +1,6 @@
 import JSZip from 'jszip';
-import type { BlotAsset, ProjectData, RawChannelBuffer } from '../types/project';
+import type { BlotAsset, DefaultLevels, ProjectData, RawChannelBuffer } from '../types/project';
+import { parseLicorAcqText } from './licorParser';
 import { sha256Hex } from './sha256';
 import { computeChannelStats, decodeTiff } from './tiffDecoder';
 
@@ -167,6 +168,9 @@ export async function importProjectBundle(
 
   const blots: BlotAsset[] = [];
   for (const sb of serialized.blots) {
+    const verifiedLicorDefaults = sb.acquisition?.rawAcqText
+      ? parseLicorAcqText(sb.acquisition.rawAcqText).channelDefaultLevels
+      : undefined;
     const channels: Record<string, RawChannelBuffer> = {};
     for (const [chName, sc] of Object.entries(sb.channels)) {
       const rawEntry = zip.file(sc.rawPath);
@@ -174,8 +178,11 @@ export async function importProjectBundle(
         throw new Error(`Missing raw channel file in bundle: ${sc.rawPath}`);
       }
       const rawBytes = await rawEntry.async('uint8array');
-      const { rawPath: _rp, isPngOrJpg, ...restMeta } = sc;
+      const { rawPath: _rp, isPngOrJpg, defaultLevels: rawDefaultLevels, ...restMeta } = sc;
       void _rp;
+      const verifiedDefaultLevels: DefaultLevels | undefined =
+        verifiedLicorDefaults?.[chName] ??
+        (rawDefaultLevels?.source === 'imager' ? rawDefaultLevels : undefined);
       const actualSha256 = await sha256Hex(rawBytes);
       if (restMeta.sha256 && restMeta.sha256.toLowerCase() !== actualSha256.toLowerCase()) {
         throw new Error(
@@ -193,6 +200,7 @@ export async function importProjectBundle(
         const stats = computeChannelStats(data);
         channels[chName] = {
           ...restMeta,
+          ...(verifiedDefaultLevels ? { defaultLevels: verifiedDefaultLevels } : {}),
           data,
           ...stats,
           rawBytes,
@@ -211,6 +219,7 @@ export async function importProjectBundle(
         }
         channels[chName] = {
           ...restMeta,
+          ...(verifiedDefaultLevels ? { defaultLevels: verifiedDefaultLevels } : {}),
           width: decoded.width,
           height: decoded.height,
           data: decoded.data,
@@ -241,6 +250,7 @@ export async function importProjectBundle(
         const stats = computeChannelStats(decoded.data);
         channels[chName] = {
           ...restMeta,
+          ...(verifiedDefaultLevels ? { defaultLevels: verifiedDefaultLevels } : {}),
           width: decoded.width,
           height: decoded.height,
           data: decoded.data,
@@ -262,6 +272,7 @@ export async function importProjectBundle(
         const stats = computeChannelStats(decoded.data);
         channels[chName] = {
           ...restMeta,
+          ...(verifiedDefaultLevels ? { defaultLevels: verifiedDefaultLevels } : {}),
           width: decoded.width,
           height: decoded.height,
           data: decoded.data,

@@ -65,7 +65,7 @@ interface ParsedScnChannel {
   data: Float32Array;
   stats: ReturnType<typeof computeChannelStats>;
   sha256: string;
-  defaultLevels: DefaultLevels;
+  defaultLevels?: DefaultLevels;
 }
 
 const latin1Decoder = typeof TextDecoder !== 'undefined' ? new TextDecoder('latin1') : null;
@@ -611,7 +611,7 @@ export async function parseBioRadScnBytes(
         ? (header.zeroIs === 'white') !== (transform?.invert === true)
         : !isBrightBg;
 
-    let defaultLevels: DefaultLevels;
+    let defaultLevels: DefaultLevels | undefined;
     if (
       transform?.lowFrac !== undefined &&
       transform?.highFrac !== undefined &&
@@ -624,13 +624,8 @@ export async function parseBioRadScnBytes(
         max: Number((transform.highFrac * maxScale).toPrecision(5)),
         gamma: 1.0, // Keep linear K=1.0 default
         invert,
-      };
-    } else {
-      defaultLevels = {
-        min: Number((isBrightBg ? stats.p01 : stats.p15).toPrecision(5)),
-        max: Number((isBrightBg ? stats.p999 : stats.p996).toPrecision(5)),
-        gamma: 1.0,
-        invert,
+        source: 'imager',
+        linearGammaEnforced: true,
       };
     }
 
@@ -693,7 +688,7 @@ export async function parseBioRadScnBytes(
         sha256: ch.sha256,
         originalFileName: `${sourceFileName}#${key}`,
         rawBytes: ch.rawBytes,
-        defaultLevels: ch.defaultLevels,
+        ...(ch.defaultLevels ? { defaultLevels: ch.defaultLevels } : {}),
         rawEncoding: {
           format:
             ch.bytesPerSample === 1

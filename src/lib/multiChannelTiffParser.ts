@@ -163,11 +163,6 @@ function buildChannelBuffer(
   originalFileName: string,
   tiffPageIndex?: number
 ): RawChannelBuffer {
-  const isBrightBg =
-    decoded.sampleFormat === 1 &&
-    (decoded.bitDepth === 8 || decoded.bitDepth === 16) &&
-    decoded.p50 > (decoded.min + decoded.max) * 0.5;
-
   return {
     channelName: chName,
     width: decoded.width,
@@ -186,12 +181,6 @@ function buildChannelBuffer(
     sha256,
     originalFileName,
     rawBytes,
-    defaultLevels: {
-      min: isBrightBg ? decoded.p01 : decoded.p15,
-      max: isBrightBg ? decoded.p999 : decoded.p996,
-      gamma: 1.0,
-      invert: !isBrightBg,
-    },
     ...(tiffPageIndex !== undefined ? { tiffPageIndex } : {}),
   };
 }
