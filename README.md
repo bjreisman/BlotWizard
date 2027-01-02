@@ -4,7 +4,7 @@
 
 # BlotWizard
 
-**A reproducible Western blot workflow for humans and AI agents.**
+**A reproducible Western blot workflow for humans and agents**
 
 BlotWizard is a free, open-source Western blot figure builder that runs locally on your computer. The interactive app requires no account and never uploads data to the cloud; it takes raw imager scans to editable figures with uncropped source data and an audit trail. If you enable optional AI agent mode, your AI host app may send rendered blot previews and project metadata to its configured LLM provider (see [PRIVACY.md](PRIVACY.md)).
 
