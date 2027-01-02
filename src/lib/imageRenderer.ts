@@ -11,9 +11,9 @@ import { computeResampledStripDimensions } from './figureLayout';
 import {
   type PixelClipState,
   classifyPixelClipState,
+  collectRotatedRawSaturatedIndices,
   detectIsBrightBg,
   detectSaturationCeiling,
-  rawToRotatedPoint,
   sampleRotatedRawBuffer,
 } from './rawSampler';
 
@@ -48,6 +48,7 @@ function writeClipOverlayRgb(out: Uint8ClampedArray, offset: number, state: Pixe
 
 function overlayRotatedRawSatPixels(
   out: Uint8ClampedArray,
+  planeData: Float32Array,
   width: number,
   height: number,
   channel: RawChannelBuffer,
@@ -57,24 +58,19 @@ function overlayRotatedRawSatPixels(
   isBrightBg: boolean,
   satCeiling: number
 ): void {
-  if (Math.abs(rotationDeg) < 1e-4 && !flipH && !flipV) return;
-  if (isBrightBg ? channel.min > 0 : channel.max < satCeiling) return;
-
-  const srcW = channel.width;
-  const srcH = channel.height;
-  const src = channel.data;
-  for (let sy = 0; sy < srcH; sy++) {
-    const rowOff = sy * srcW;
-    for (let sx = 0; sx < srcW; sx++) {
-      const v = src[rowOff + sx];
-      if (!Number.isFinite(v)) continue;
-      if (isBrightBg ? v > 0 : v < satCeiling) continue;
-      const mapped = rawToRotatedPoint(sx + 0.5, sy + 0.5, srcW, srcH, rotationDeg, flipH, flipV);
-      const dx = Math.floor(mapped.x);
-      const dy = Math.floor(mapped.y);
-      if (dx >= 0 && dx < width && dy >= 0 && dy < height) {
-        writeClipOverlayRgb(out, (dy * width + dx) * 4, 'raw_saturated');
-      }
+  const satIndices = collectRotatedRawSaturatedIndices(
+    channel,
+    width,
+    height,
+    rotationDeg,
+    flipH,
+    flipV,
+    isBrightBg,
+    satCeiling
+  );
+  for (const idx of satIndices) {
+    if (Number.isFinite(planeData[idx])) {
+      writeClipOverlayRgb(out, idx * 4, 'raw_saturated');
     }
   }
 }
@@ -559,6 +555,7 @@ export function renderChannelRotatedRgba(
   if (showSat) {
     overlayRotatedRawSatPixels(
       out,
+      data,
       width,
       height,
       channel,
@@ -615,6 +612,7 @@ export function renderDualChannelRotatedRgba(
     if (show700) {
       overlayRotatedRawSatPixels(
         out,
+        p700.data,
         p700.width,
         p700.height,
         ch700,
@@ -628,6 +626,7 @@ export function renderDualChannelRotatedRgba(
     if (show800) {
       overlayRotatedRawSatPixels(
         out,
+        p800.data,
         p700.width,
         p700.height,
         ch800,

@@ -99,6 +99,8 @@ export interface RawChannelBuffer {
   defaultLevels?: DefaultLevels;
   rawEncoding?: { format: 'uint8' | 'uint16_le' | 'uint16_be' };
   tiffPageIndex?: number;
+  /** Optional explicit instrument saturation ceiling for floating-point channels. */
+  saturationCeiling?: number;
 }
 
 export interface AcquisitionMetadata {

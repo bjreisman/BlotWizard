@@ -318,6 +318,7 @@ const HistogramControlInner: React.FC<Props> = ({
 export const HistogramControl = React.memo(
   HistogramControlInner,
   (prev, next) =>
+    prev.onChange === next.onChange &&
     prev.channel.sha256 === next.channel.sha256 &&
     (prev.channel.tiffPageIndex ?? 0) === (next.channel.tiffPageIndex ?? 0) &&
     prev.channel.channelName === next.channel.channelName &&

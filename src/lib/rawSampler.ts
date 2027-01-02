@@ -203,15 +203,23 @@ export function detectIsBrightBg(channel: RawChannelBuffer): boolean {
  * Determine the sensor saturation ceiling for a raw channel buffer.
  */
 export function detectSaturationCeiling(channel: RawChannelBuffer): number {
+  if (
+    typeof channel.saturationCeiling === 'number' &&
+    Number.isFinite(channel.saturationCeiling) &&
+    channel.saturationCeiling > 0
+  ) {
+    return channel.saturationCeiling;
+  }
   if (channel.sampleFormat === 1) {
     if (channel.bitDepth <= 8) return 255;
     if (channel.bitDepth <= 16) return 65535;
     return 4294967295;
   }
-  // IEEE float16 (max finite = 65504) or float32 scans with LI-COR-like range
-  if (channel.bitDepth === 16 || channel.max >= 65000) {
+  // IEEE float16 (max finite = 65504), used by LI-COR Odyssey scans
+  if (channel.sampleFormat === 3 && channel.bitDepth === 16) {
     return 65500;
   }
+  // Generic float32 scans have no universal 65k sensor ceiling unless explicitly supplied
   return Infinity;
 }
 
@@ -516,6 +524,81 @@ function roundPct(count: number, total: number): number {
 }
 
 /**
+ * Forward-map raw-saturated unmodified source pixels into rotated destination linear indices
+ * (`dy * dstWidth + dx`). Shared by `computeChannelClippingStats` and the 3-state pixel overlay
+ * so counts and rendered pixels always agree 1:1 without double-counting.
+ */
+export function collectRotatedRawSaturatedIndices(
+  channel: RawChannelBuffer,
+  dstWidth: number,
+  dstHeight: number,
+  rotationDeg: number,
+  flipH: boolean,
+  flipV: boolean,
+  isBrightBg: boolean,
+  satCeiling: number,
+  bounds?: { x0: number; y0: number; x1: number; y1: number }
+): Set<number> {
+  const result = new Set<number>();
+  if (Math.abs(rotationDeg) < 1e-4 && !flipH && !flipV) return result;
+  if (isBrightBg ? channel.min > 0 : channel.max < satCeiling) return result;
+
+  const srcW = channel.width;
+  const srcH = channel.height;
+  const src = channel.data;
+
+  const bx0 = bounds ? Math.max(0, bounds.x0) : 0;
+  const by0 = bounds ? Math.max(0, bounds.y0) : 0;
+  const bx1 = bounds ? Math.min(dstWidth, bounds.x1) : dstWidth;
+  const by1 = bounds ? Math.min(dstHeight, bounds.y1) : dstHeight;
+  if (bx1 <= bx0 || by1 <= by0) return result;
+
+  let sx0 = 0;
+  let sy0 = 0;
+  let sx1 = srcW;
+  let sy1 = srcH;
+
+  if (bounds) {
+    const corners = [
+      rotatedToRawPoint(bx0, by0, srcW, srcH, rotationDeg, flipH, flipV),
+      rotatedToRawPoint(bx1, by0, srcW, srcH, rotationDeg, flipH, flipV),
+      rotatedToRawPoint(bx1, by1, srcW, srcH, rotationDeg, flipH, flipV),
+      rotatedToRawPoint(bx0, by1, srcW, srcH, rotationDeg, flipH, flipV),
+    ];
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (const c of corners) {
+      if (c.x < minX) minX = c.x;
+      if (c.x > maxX) maxX = c.x;
+      if (c.y < minY) minY = c.y;
+      if (c.y > maxY) maxY = c.y;
+    }
+    sx0 = Math.max(0, Math.floor(minX) - 1);
+    sx1 = Math.min(srcW, Math.ceil(maxX) + 1);
+    sy0 = Math.max(0, Math.floor(minY) - 1);
+    sy1 = Math.min(srcH, Math.ceil(maxY) + 1);
+  }
+
+  for (let sy = sy0; sy < sy1; sy++) {
+    const rowOff = sy * srcW;
+    for (let sx = sx0; sx < sx1; sx++) {
+      const v = src[rowOff + sx];
+      if (!Number.isFinite(v)) continue;
+      if (isBrightBg ? v > 0 : v < satCeiling) continue;
+      const mapped = rawToRotatedPoint(sx + 0.5, sy + 0.5, srcW, srcH, rotationDeg, flipH, flipV);
+      const dx = Math.floor(mapped.x);
+      const dy = Math.floor(mapped.y);
+      if (dx >= bx0 && dx < bx1 && dy >= by0 && dy < by1) {
+        result.add(dy * dstWidth + dx);
+      }
+    }
+  }
+  return result;
+}
+
+/**
  * Compute three-state saturation and background-clipping statistics inside a crop region
  * (or the full rotated plane when `crop` is omitted). Under non-identity transforms, raw sensor
  * saturation is cross-checked against unmodified source pixels so bilinear interpolation never
@@ -546,18 +629,37 @@ export function computeChannelClippingStats(
   const stride = Math.max(1, Math.floor(boxArea / 20000));
   const samples: number[] = [];
 
+  const rawSatIdxSet = hasTransform
+    ? collectRotatedRawSaturatedIndices(
+        channel,
+        plane.width,
+        plane.height,
+        rot,
+        flipH,
+        flipV,
+        plane.isBrightBg,
+        plane.saturationCeiling,
+        { x0, y0, x1, y1 }
+      )
+    : null;
+
   let totalPixels = 0;
-  let rotatedRawSatPx = 0;
+  let rawSaturatedPx = 0;
   let displayHighlightClippedPx = 0;
   let backgroundClippedPx = 0;
 
   for (let y = y0; y < y1; y++) {
     const rowOff = y * plane.width;
     for (let x = x0; x < x1; x++) {
-      const v = plane.data[rowOff + x];
+      const idx = rowOff + x;
+      const v = plane.data[idx];
       if (!Number.isFinite(v)) continue;
       if (totalPixels % stride === 0) samples.push(v);
       totalPixels++;
+      if (rawSatIdxSet && rawSatIdxSet.size > 0 && rawSatIdxSet.has(idx)) {
+        rawSaturatedPx++;
+        continue;
+      }
       const state = classifyPixelClipState(
         v,
         levels.min,
@@ -565,18 +667,10 @@ export function computeChannelClippingStats(
         plane.isBrightBg,
         plane.saturationCeiling
       );
-      if (state === 'raw_saturated') rotatedRawSatPx++;
+      if (state === 'raw_saturated') rawSaturatedPx++;
       else if (state === 'display_highlight') displayHighlightClippedPx++;
       else if (state === 'background') backgroundClippedPx++;
     }
-  }
-
-  let rawSaturatedPx = rotatedRawSatPx;
-  if (hasTransform && totalPixels > 0) {
-    const exactRawSatPx = countSaturatedPixelsInRect(plane, x0, y0, x1, y1);
-    rawSaturatedPx = Math.min(totalPixels, Math.max(rotatedRawSatPx, exactRawSatPx));
-    const newlyRecovered = Math.max(0, rawSaturatedPx - rotatedRawSatPx);
-    displayHighlightClippedPx = Math.max(0, displayHighlightClippedPx - newlyRecovered);
   }
 
   let preserveBackgroundLevel: number | null = null;

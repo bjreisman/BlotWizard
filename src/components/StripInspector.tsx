@@ -268,6 +268,7 @@ export const StripInspector: React.FC = () => {
           <div className="space-y-2.5">
             <div className="bg-[var(--bg-card)] border border-[var(--ch700-border)] rounded-lg p-2">
               <HistogramControl
+                key={`${strip.id}:${dc.ch700Key}`}
                 title={`${dc.ch700Key} nm (${strip.dualColorScheme === 'red-green' ? 'Red' : 'Magenta'})`}
                 accent="red"
                 height={44}
@@ -280,6 +281,7 @@ export const StripInspector: React.FC = () => {
             </div>
             <div className="bg-[var(--bg-card)] border border-[var(--ch800-border)] rounded-lg p-2">
               <HistogramControl
+                key={`${strip.id}:${dc.ch800Key}`}
                 title={`${dc.ch800Key} nm (${strip.dualColorScheme === 'cyan-magenta' ? 'Cyan' : 'Green'})`}
                 accent="green"
                 height={44}
@@ -294,6 +296,7 @@ export const StripInspector: React.FC = () => {
         ) : (
           <div className="space-y-2">
             <HistogramControl
+              key={`${strip.id}:${strip.channel}`}
               channel={ch}
               levels={strip.levels}
               crop={strip.crop}

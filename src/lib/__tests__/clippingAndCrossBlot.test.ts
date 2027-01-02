@@ -28,7 +28,9 @@ import { computeProjectQuantification } from '../quantification';
 import {
   computeChannelClippingStats,
   computeStripClippingStats,
+  detectSaturationCeiling,
   rawToRotatedPoint,
+  sampleRotatedRawBuffer,
 } from '../rawSampler';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -61,6 +63,7 @@ function makeChannel(
     originalFileName: opts?.originalFileName ?? `${channelName}.tif`,
     rawBytes: opts?.rawBytes ?? new Uint8Array([1, 2, 3, 4]),
     tiffPageIndex: opts?.tiffPageIndex,
+    saturationCeiling: opts?.saturationCeiling,
   };
 }
 
@@ -588,5 +591,162 @@ describe('Tier 1.2 three-state saturation and background-clipping diagnostics', 
     });
     expect(container.textContent).not.toContain('Raw sensor saturation');
     expect(container.textContent).not.toContain('Background clipped');
+  });
+
+  it('rebinds HistogramControl Preserve Background when only onChange changes (P1)', () => {
+    const data = new Float32Array(100);
+    data.fill(10, 0, 80);
+    data.fill(200, 80, 100);
+    const ch = makeChannel('800', 10, 10, data, {
+      bitDepth: 16,
+      sampleFormat: 1,
+      sha256: 'shared_strip_sha',
+    });
+    const levels = { min: 50, max: 500, gamma: 1.0, invert: true, colormap: 'grayscale' as const };
+    const crop = { x: 0, y: 0, width: 10, height: 10 };
+    const transform = { rotationDeg: 0, flipH: false, flipV: false };
+    const onChangeA = vi.fn();
+    const onChangeB = vi.fn();
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    act(() => {
+      root!.render(
+        React.createElement(HistogramControl, {
+          channel: ch,
+          levels,
+          onChange: onChangeA,
+          crop,
+          transform,
+        })
+      );
+    });
+
+    // Switch strips sharing identical channel, levels, crop, and transform; only onChange changes
+    act(() => {
+      root!.render(
+        React.createElement(HistogramControl, {
+          channel: ch,
+          levels,
+          onChange: onChangeB,
+          crop,
+          transform,
+        })
+      );
+    });
+
+    const preserveBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Preserve Background')
+    );
+    expect(preserveBtn).toBeDefined();
+    act(() => {
+      preserveBtn!.click();
+    });
+
+    expect(onChangeA).not.toHaveBeenCalled();
+    expect(onChangeB).toHaveBeenCalledTimes(1);
+    expect(onChangeB.mock.calls[0][1]).toBe(true);
+  });
+
+  it('does not double-count rotated raw-saturated pixels replacing background pixels and matches overlay 1:1 (P2)', () => {
+    const w = 24;
+    const h = 24;
+    const data = new Float32Array(w * h).fill(10);
+    data[12 * w + 12] = 65535;
+    const ch = makeChannel('800', w, h, data, {
+      bitDepth: 16,
+      sampleFormat: 1,
+      sha256: 'rot_bg_replace',
+    });
+    const levels = {
+      min: 50000,
+      max: 60000,
+      gamma: 1.0,
+      invert: true,
+      colormap: 'grayscale' as const,
+    };
+
+    const stats = computeChannelClippingStats(
+      ch,
+      levels,
+      undefined,
+      { rotationDeg: 3.5, flipH: false, flipV: false }
+    );
+    expect(stats.rawSaturatedPx).toBe(1);
+    expect(
+      stats.rawSaturatedPx + stats.displayHighlightClippedPx + stats.backgroundClippedPx
+    ).toBe(stats.totalPixels);
+
+    const plane = sampleRotatedRawBuffer(ch, 3.5, false, false);
+    const rendered = renderChannelRotatedRgba(ch, levels, 3.5, false, false, {
+      showSaturation: true,
+    });
+    let redPx = 0;
+    let yellowPx = 0;
+    let bluePx = 0;
+    for (let i = 0; i < plane.data.length; i++) {
+      if (!Number.isFinite(plane.data[i])) continue;
+      const o = i * 4;
+      const r = rendered.data[o];
+      const g = rendered.data[o + 1];
+      const b = rendered.data[o + 2];
+      if (
+        r === CLIP_OVERLAY_RAW_SAT_RGB[0] &&
+        g === CLIP_OVERLAY_RAW_SAT_RGB[1] &&
+        b === CLIP_OVERLAY_RAW_SAT_RGB[2]
+      ) {
+        redPx++;
+      } else if (
+        r === CLIP_OVERLAY_HIGHLIGHT_RGB[0] &&
+        g === CLIP_OVERLAY_HIGHLIGHT_RGB[1] &&
+        b === CLIP_OVERLAY_HIGHLIGHT_RGB[2]
+      ) {
+        yellowPx++;
+      } else if (
+        r === CLIP_OVERLAY_BACKGROUND_RGB[0] &&
+        g === CLIP_OVERLAY_BACKGROUND_RGB[1] &&
+        b === CLIP_OVERLAY_BACKGROUND_RGB[2]
+      ) {
+        bluePx++;
+      }
+    }
+
+    expect(redPx).toBe(stats.rawSaturatedPx);
+    expect(yellowPx).toBe(stats.displayHighlightClippedPx);
+    expect(bluePx).toBe(stats.backgroundClippedPx);
+  });
+
+  it('avoids false sensor saturation on generic float32 scans while honoring float16 and explicit ceilings (P2)', () => {
+    const f32Data = new Float32Array([100, 100, 70000, 90000]);
+    const f32 = makeChannel('800', 2, 2, f32Data, {
+      bitDepth: 32,
+      sampleFormat: 3,
+      sha256: 'generic_f32',
+    });
+    expect(detectSaturationCeiling(f32)).toBe(Infinity);
+    const f32Stats = computeChannelClippingStats(f32, { min: 10, max: 100000 });
+    expect(f32Stats.rawSaturatedPx).toBe(0);
+
+    const f16Data = new Float32Array([100, 100, 500, 65504]);
+    const f16 = makeChannel('800', 2, 2, f16Data, {
+      bitDepth: 16,
+      sampleFormat: 3,
+      sha256: 'licor_f16',
+    });
+    expect(detectSaturationCeiling(f16)).toBe(65500);
+    const f16Stats = computeChannelClippingStats(f16, { min: 10, max: 60000 });
+    expect(f16Stats.rawSaturatedPx).toBe(1);
+
+    const f32Explicit = makeChannel('800', 2, 2, f32Data, {
+      bitDepth: 32,
+      sampleFormat: 3,
+      sha256: 'explicit_f32',
+      saturationCeiling: 65500,
+    });
+    expect(detectSaturationCeiling(f32Explicit)).toBe(65500);
+    const f32ExplicitStats = computeChannelClippingStats(f32Explicit, { min: 10, max: 60000 });
+    expect(f32ExplicitStats.rawSaturatedPx).toBe(2);
   });
 });
