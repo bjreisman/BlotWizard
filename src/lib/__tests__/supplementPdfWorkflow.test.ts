@@ -17,6 +17,7 @@ import { generateExcelTemplateBytes, importExcelMetadataBytes } from '../excelMe
 import { clearRenderCache, computeAutoLevels, renderRotatedBlotCanvas } from '../imageRenderer';
 import { parseLicorZipBytes } from '../licorParser';
 import { parseTiffBytesToBlotAsset } from '../multiChannelTiffParser';
+import { clearRawSamplerCache, sampleRotatedRawBuffer } from '../rawSampler';
 import {
   MM_TO_PT,
   SUPPLEMENT_MARGIN_PT,
@@ -608,6 +609,90 @@ describe('Supplement PDF actual-size wrapping layout, reference ladder, and per-
       expect(storedPixels.get(c2)?.[0]).toBe(64);
     } finally {
       clearRenderCache();
+      (globalThis as unknown as { document: unknown }).document = origDocument;
+      (globalThis as unknown as { ImageData: unknown }).ImageData = origImageData;
+    }
+  });
+
+  it('does not collide multi-page TIFF channels sharing the same file sha256 in browser canvas or raw sampler caches', () => {
+    clearRenderCache();
+    clearRawSamplerCache();
+    const origDocument = globalThis.document;
+    const origImageData = globalThis.ImageData;
+    const storedPixels = new WeakMap<object, Uint8ClampedArray>();
+
+    class FakeImageData {
+      data: Uint8ClampedArray;
+      width: number;
+      height: number;
+      constructor(data: Uint8ClampedArray, width: number, height: number) {
+        this.data = data;
+        this.width = width;
+        this.height = height;
+      }
+    }
+
+    (globalThis as unknown as { ImageData: typeof FakeImageData }).ImageData = FakeImageData;
+    (globalThis as unknown as { document: unknown }).document = {
+      createElement: () => {
+        const canvas = {
+          width: 0,
+          height: 0,
+          getContext: () => ({
+            putImageData: (imgData: FakeImageData) => {
+              storedPixels.set(canvas, new Uint8ClampedArray(imgData.data));
+            },
+          }),
+        };
+        return canvas;
+      },
+    };
+
+    try {
+      const sharedFileSha = 'multipage_tiff_shared_sha256_0001';
+      const page0: RawChannelBuffer = {
+        ...makeChannel('chemi', 4, 4, sharedFileSha),
+        tiffPageIndex: 0,
+      };
+      page0.data.fill(20);
+      const page1: RawChannelBuffer = {
+        ...makeChannel('colorimetric', 4, 4, sharedFileSha),
+        tiffPageIndex: 1,
+      };
+      page1.data.fill(200);
+
+      // Provenance hash remains identical (the source multi-page TIFF container hash)
+      expect(page0.sha256).toBe(page1.sha256);
+
+      const sameLevels: LevelsSettings = {
+        min: 0,
+        max: 255,
+        gamma: 1,
+        invert: false,
+        colormap: 'grayscale',
+      };
+
+      // 0 deg path (base: cache)
+      const c0 = renderRotatedBlotCanvas(page0, sameLevels, 0, false, false);
+      const c1 = renderRotatedBlotCanvas(page1, sameLevels, 0, false, false);
+      expect(c0).not.toBe(c1);
+      expect(storedPixels.get(c0)?.[0]).toBe(20);
+      expect(storedPixels.get(c1)?.[0]).toBe(200);
+
+      // Rotated path (rot: canvas cache + raw: sampler cache)
+      const r0 = sampleRotatedRawBuffer(page0, 90, false, false);
+      const r1 = sampleRotatedRawBuffer(page1, 90, false, false);
+      expect(r0.data[0]).toBeCloseTo(20, 3);
+      expect(r1.data[0]).toBeCloseTo(200, 3);
+
+      const rc0 = renderRotatedBlotCanvas(page0, sameLevels, 90, false, false);
+      const rc1 = renderRotatedBlotCanvas(page1, sameLevels, 90, false, false);
+      expect(rc0).not.toBe(rc1);
+      expect(storedPixels.get(rc0)?.[0]).toBe(20);
+      expect(storedPixels.get(rc1)?.[0]).toBe(200);
+    } finally {
+      clearRenderCache();
+      clearRawSamplerCache();
       (globalThis as unknown as { document: unknown }).document = origDocument;
       (globalThis as unknown as { ImageData: unknown }).ImageData = origImageData;
     }
