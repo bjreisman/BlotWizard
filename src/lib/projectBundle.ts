@@ -180,12 +180,9 @@ export async function importProjectBundle(
       const rawBytes = await rawEntry.async('uint8array');
       const { rawPath: _rp, isPngOrJpg, defaultLevels: rawDefaultLevels, ...restMeta } = sc;
       void _rp;
-      let verifiedDefaultLevels: DefaultLevels | undefined;
-      if (rawDefaultLevels?.source === 'imager') {
-        verifiedDefaultLevels = rawDefaultLevels;
-      } else if (rawDefaultLevels && verifiedLicorDefaults?.[chName]) {
-        verifiedDefaultLevels = { ...rawDefaultLevels, source: 'imager' };
-      }
+      const verifiedDefaultLevels: DefaultLevels | undefined =
+        verifiedLicorDefaults?.[chName] ??
+        (rawDefaultLevels?.source === 'imager' ? rawDefaultLevels : undefined);
       const actualSha256 = await sha256Hex(rawBytes);
       if (restMeta.sha256 && restMeta.sha256.toLowerCase() !== actualSha256.toLowerCase()) {
         throw new Error(

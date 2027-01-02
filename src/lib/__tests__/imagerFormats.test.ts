@@ -651,14 +651,14 @@ describe('Multi-channel TIFF grouping & multi-page TIFF support', () => {
     expect(restoredTiff.blots[0].channels['700'].defaultLevels).toBeUndefined();
     expect(restoredTiff.strips[0].levels).toEqual(customLevels);
 
-    // 2. Legacy LI-COR bundle carrying un-tagged defaultLevels + verifiable rawAcqText
+    // 2. Legacy LI-COR bundle carrying stale cached defaultLevels + authoritative rawAcqText (gamma 1.0, min 1, max 2)
     const legacyLicorZip = await JSZip.loadAsync(baseZipBytes);
     const licorJson = JSON.parse(await legacyLicorZip.file('project.json')!.async('string'));
     licorJson.blots[0].acquisition = {
       instrumentModel: 'Odyssey CLx',
       rawAcqText: 'ChannelNames=700\n700_ChannelSettings=504,15360,16384,10000,0,0,0\n',
     };
-    licorJson.blots[0].channels['700'].defaultLevels = { min: 1, max: 2, gamma: 1.0, invert: true };
+    licorJson.blots[0].channels['700'].defaultLevels = { min: 99, max: 999, gamma: 2.0, invert: false };
     legacyLicorZip.file('project.json', JSON.stringify(licorJson));
     const restoredLicor = await importProjectBundle(await legacyLicorZip.generateAsync({ type: 'uint8array' }));
     expect(restoredLicor.blots[0].channels['700'].defaultLevels).toEqual({
