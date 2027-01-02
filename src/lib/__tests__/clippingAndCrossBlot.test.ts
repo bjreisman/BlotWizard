@@ -21,11 +21,14 @@ import {
   CLIP_OVERLAY_BACKGROUND_RGB,
   CLIP_OVERLAY_HIGHLIGHT_RGB,
   CLIP_OVERLAY_RAW_SAT_RGB,
+  clearRenderCache,
   renderChannelRotatedRgba,
   renderDualChannelRotatedRgba,
+  renderRotatedBlotCanvas,
 } from '../imageRenderer';
 import { computeProjectQuantification } from '../quantification';
 import {
+  clearRawSamplerCache,
   computeChannelClippingStats,
   computeStripClippingStats,
   detectSaturationCeiling,
@@ -748,5 +751,229 @@ describe('Tier 1.2 three-state saturation and background-clipping diagnostics', 
     expect(detectSaturationCeiling(f32Explicit)).toBe(65500);
     const f32ExplicitStats = computeChannelClippingStats(f32Explicit, { min: 10, max: 60000 });
     expect(f32ExplicitStats.rawSaturatedPx).toBe(2);
+  });
+
+  it('preserves inverted float32 quantification signal without assuming a saturation ceiling (P1)', () => {
+    const w = 60;
+    const h = 30;
+    const data = new Float32Array(w * h).fill(60000);
+    // Dark bands on bright float32 background: signal = (60000 - band)
+    for (let y = 10; y < 20; y++) {
+      for (let x = 8; x < 22; x++) data[y * w + x] = 30000;
+      for (let x = 38; x < 52; x++) data[y * w + x] = 40000;
+    }
+
+    const ch = makeChannel('800', w, h, data, {
+      bitDepth: 32,
+      sampleFormat: 3,
+      sha256: 'inv_f32_quant',
+    });
+    expect(detectSaturationCeiling(ch)).toBe(Infinity);
+    expect(computeChannelClippingStats(ch, { min: 10000, max: 60000 }).rawSaturatedPx).toBe(0);
+
+    const lanes = [
+      { id: 'l1', label: 'A', isSpacer: false, color: '#000000', bold: false, italic: false },
+      { id: 'l2', label: 'B', isSpacer: false, color: '#000000', bold: false, italic: false },
+    ];
+    const strip = makeStrip('sInv', 'InvertedFloat32', 'bInv', '800', w, h, {
+      laneMarks: [
+        { laneId: 'l1', centerXPx: 15, widthPx: 14 },
+        { laneId: 'l2', centerXPx: 45, widthPx: 14 },
+      ],
+    });
+    const tKey = makeQuantTargetKey('sInv', '800');
+    const project: ProjectData = {
+      schemaVersion: 1,
+      blots: [makeBlot('bInv', 'Float32Blot', { '800': ch })],
+      strips: [strip],
+      lanes,
+      groups: [],
+      annotationRows: [],
+      figureSettings: createDefaultFigureSettings(),
+      metadata: createDefaultMetadata(),
+      quantification: {
+        ...createDefaultQuantificationSettings(),
+        backgroundMethod: 'local_median',
+        borderSides: 'top_bottom',
+        borderWidthPx: 2,
+        normalizationMode: 'none',
+        perTarget: {
+          [tKey]: {
+            enabled: true,
+            bandYPx: 10,
+            bandHeightPx: 10,
+            laneOverrides: {},
+            invertSignal: true,
+          },
+        },
+      },
+    };
+
+    const res = computeProjectQuantification(project);
+    const tRes = res.targets[0];
+    expect(tRes.rows[0].measurement?.areaPx).toBe(140);
+    expect(tRes.rows[0].measurement?.signal).toBeCloseTo(30000 * 140, 1);
+    expect(tRes.rows[1].measurement?.signal).toBeCloseTo(20000 * 140, 1);
+    expect(
+      (tRes.rows[0].measurement?.signal ?? 0) / (tRes.rows[1].measurement?.signal ?? 1)
+    ).toBeCloseTo(1.5, 4);
+  });
+
+  it('retains raw-source saturation count for an edge pixel mapped into a padded NaN pixel under 5 deg rotation (P2)', () => {
+    const w = 24;
+    const h = 16;
+    const rotDeg = 5;
+    const probe = makeChannel('800', w, h, new Float32Array(w * h).fill(10), {
+      bitDepth: 16,
+      sampleFormat: 1,
+      sha256: 'edge_probe_5deg',
+    });
+    const probePlane = sampleRotatedRawBuffer(probe, rotDeg, false, false);
+
+    let edgeX = -1;
+    let edgeY = -1;
+    for (let sy = 0; sy < h && edgeX < 0; sy++) {
+      for (let sx = 0; sx < w; sx++) {
+        if (sy !== 0 && sy !== h - 1 && sx !== 0 && sx !== w - 1) continue;
+        const m = rawToRotatedPoint(sx + 0.5, sy + 0.5, w, h, rotDeg, false, false);
+        const dx = Math.floor(m.x);
+        const dy = Math.floor(m.y);
+        if (
+          dx >= 0 &&
+          dx < probePlane.width &&
+          dy >= 0 &&
+          dy < probePlane.height &&
+          Number.isNaN(probePlane.data[dy * probePlane.width + dx])
+        ) {
+          edgeX = sx;
+          edgeY = sy;
+          break;
+        }
+      }
+    }
+    expect(edgeX).toBeGreaterThanOrEqual(0);
+
+    const data = new Float32Array(w * h).fill(10);
+    data[edgeY * w + edgeX] = 65535;
+    const ch = makeChannel('800', w, h, data, {
+      bitDepth: 16,
+      sampleFormat: 1,
+      sha256: 'edge_sat_5deg',
+    });
+    const stats = computeChannelClippingStats(
+      ch,
+      { min: 50000, max: 60000 },
+      undefined,
+      { rotationDeg: rotDeg, flipH: false, flipV: false }
+    );
+
+    expect(stats.rawSaturatedPx).toBe(1);
+    expect(stats.displayHighlightClippedPx).toBe(0);
+    expect(stats.backgroundClippedPx).toBe(stats.totalPixels);
+    expect(stats.rawSaturatedPct).toBeGreaterThan(0);
+    expect(stats.rawSaturatedPct).toBeLessThan(1);
+  });
+
+  it('does not reuse stale saturationCeiling from raw or browser canvas caches when ceiling is supplied later (P2)', () => {
+    clearRawSamplerCache();
+    clearRenderCache();
+
+    const origDocument = globalThis.document;
+    const origImageData = globalThis.ImageData;
+    const storedPixels = new WeakMap<object, Uint8ClampedArray>();
+
+    class FakeImageData {
+      data: Uint8ClampedArray;
+      width: number;
+      height: number;
+      constructor(data: Uint8ClampedArray, width: number, height: number) {
+        this.data = data;
+        this.width = width;
+        this.height = height;
+      }
+    }
+
+    (globalThis as unknown as { ImageData: typeof FakeImageData }).ImageData = FakeImageData;
+    (globalThis as unknown as { document: unknown }).document = {
+      createElement: () => {
+        const canvas = {
+          width: 0,
+          height: 0,
+          getContext: () => ({
+            putImageData: (imgData: FakeImageData) => {
+              storedPixels.set(canvas, new Uint8ClampedArray(imgData.data));
+            },
+          }),
+        };
+        return canvas;
+      },
+    };
+
+    try {
+      const w = 6;
+      const h = 6;
+      const data = new Float32Array(w * h).fill(100);
+      data[3 * w + 3] = 70000;
+      const levels = {
+        min: 10,
+        max: 100000,
+        gamma: 1.0,
+        invert: true,
+        colormap: 'grayscale' as const,
+      };
+
+      const chNoCeiling = makeChannel('800', w, h, data, {
+        bitDepth: 32,
+        sampleFormat: 3,
+        sha256: 'f32_ceiling_cache_test',
+      });
+      const statsBefore = computeChannelClippingStats(chNoCeiling, levels, undefined, {
+        rotationDeg: 5,
+        flipH: false,
+        flipV: false,
+      });
+      const cBefore = renderRotatedBlotCanvas(chNoCeiling, levels, 5, false, false, {
+        showSaturation: true,
+      });
+
+      expect(statsBefore.rawSaturatedPx).toBe(0);
+      const countRed = (pixels: Uint8ClampedArray) => {
+        let count = 0;
+        for (let i = 0; i < pixels.length; i += 4) {
+          if (
+            pixels[i] === CLIP_OVERLAY_RAW_SAT_RGB[0] &&
+            pixels[i + 1] === CLIP_OVERLAY_RAW_SAT_RGB[1] &&
+            pixels[i + 2] === CLIP_OVERLAY_RAW_SAT_RGB[2]
+          ) {
+            count++;
+          }
+        }
+        return count;
+      };
+      expect(countRed(storedPixels.get(cBefore)!)).toBe(0);
+
+      // Same sha256/dimensions/rotation, now with explicit ceiling and NO cache clearing
+      const chWithCeiling: RawChannelBuffer = {
+        ...chNoCeiling,
+        saturationCeiling: 65500,
+      };
+      const statsAfter = computeChannelClippingStats(chWithCeiling, levels, undefined, {
+        rotationDeg: 5,
+        flipH: false,
+        flipV: false,
+      });
+      const cAfter = renderRotatedBlotCanvas(chWithCeiling, levels, 5, false, false, {
+        showSaturation: true,
+      });
+
+      expect(statsAfter.rawSaturatedPx).toBe(1);
+      expect(cAfter).not.toBe(cBefore);
+      expect(countRed(storedPixels.get(cAfter)!)).toBe(1);
+    } finally {
+      clearRawSamplerCache();
+      clearRenderCache();
+      (globalThis as unknown as { document: unknown }).document = origDocument;
+      (globalThis as unknown as { ImageData: unknown }).ImageData = origImageData;
+    }
   });
 });

@@ -19,7 +19,7 @@ interface Props {
   title?: string;
 }
 
-const HistogramControlInner: React.FC<Props> = ({
+export const HistogramControl: React.FC<Props> = ({
   channel,
   levels,
   onChange,
@@ -314,29 +314,3 @@ const HistogramControlInner: React.FC<Props> = ({
     </div>
   );
 };
-
-export const HistogramControl = React.memo(
-  HistogramControlInner,
-  (prev, next) =>
-    prev.onChange === next.onChange &&
-    prev.channel.sha256 === next.channel.sha256 &&
-    (prev.channel.tiffPageIndex ?? 0) === (next.channel.tiffPageIndex ?? 0) &&
-    prev.channel.channelName === next.channel.channelName &&
-    prev.channel.width === next.channel.width &&
-    prev.channel.height === next.channel.height &&
-    prev.levels.min === next.levels.min &&
-    prev.levels.max === next.levels.max &&
-    prev.levels.gamma === next.levels.gamma &&
-    prev.levels.invert === next.levels.invert &&
-    prev.levels.colormap === next.levels.colormap &&
-    prev.crop?.x === next.crop?.x &&
-    prev.crop?.y === next.crop?.y &&
-    prev.crop?.width === next.crop?.width &&
-    prev.crop?.height === next.crop?.height &&
-    (prev.transform?.rotationDeg ?? 0) === (next.transform?.rotationDeg ?? 0) &&
-    Boolean(prev.transform?.flipH) === Boolean(next.transform?.flipH) &&
-    Boolean(prev.transform?.flipV) === Boolean(next.transform?.flipV) &&
-    prev.height === next.height &&
-    prev.accent === next.accent &&
-    prev.title === next.title
-);

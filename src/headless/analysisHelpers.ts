@@ -9,7 +9,11 @@ import {
   makeId,
   pickPreferredLadderChannel,
 } from '../types/project';
-import { computeChannelClippingStats, sampleRotatedRawBuffer } from '../lib/rawSampler';
+import {
+  computeChannelClippingStats,
+  getInvertCeiling,
+  sampleRotatedRawBuffer,
+} from '../lib/rawSampler';
 
 export interface RoiPercentiles {
   count: number;
@@ -158,33 +162,18 @@ export function computeRoiAutoLevels(
     colormap: options?.colormap ?? 'grayscale',
   };
 
-  let clippedLow = 0;
-  let satHigh = 0;
-  let sensorSat = 0;
-  const x0 = Math.max(0, Math.floor(crop.x));
-  const y0 = Math.max(0, Math.floor(crop.y));
-  const x1 = Math.min(plane.width, Math.ceil(crop.x + crop.width));
-  const y1 = Math.min(plane.height, Math.ceil(crop.y + crop.height));
-  let total = 0;
-
-  for (let y = y0; y < y1; y++) {
-    const rowOff = y * plane.width;
-    for (let x = x0; x < x1; x++) {
-      const v = plane.data[rowOff + x];
-      if (!Number.isFinite(v)) continue;
-      total++;
-      if (v <= levels.min) clippedLow++;
-      if (v >= levels.max) satHigh++;
-      if (v >= plane.saturationCeiling) sensorSat++;
-    }
-  }
+  const clip = computeChannelClippingStats(channel, levels, crop, {
+    rotationDeg,
+    flipH,
+    flipV,
+  });
 
   return {
     levels,
     stats,
-    clippedLowPct: total > 0 ? Math.round((clippedLow / total) * 10000) / 100 : 0,
-    saturatedHighPct: total > 0 ? Math.round((satHigh / total) * 10000) / 100 : 0,
-    sensorSaturatedPx: sensorSat,
+    clippedLowPct: clip.backgroundClippedPct,
+    saturatedHighPct: clip.displayHighlightClippedPct,
+    sensorSaturatedPx: clip.rawSaturatedPx,
   };
 }
 
@@ -434,7 +423,7 @@ export function detectLadderPeaks(
     options?.flipH ?? false,
     options?.flipV ?? false
   );
-  const ceiling = Number.isFinite(plane.saturationCeiling) ? plane.saturationCeiling : 255;
+  const ceiling = getInvertCeiling(plane);
   const maxPeaks = options?.maxPeaks ?? 16;
   const minSep = Math.max(6, Math.round(plane.height * 0.015));
   const y0 = options?.yRange ? options.yRange[0] : 0;
@@ -533,7 +522,7 @@ export function snapMwMarkersToPeaks(
     options.flipH ?? false,
     options.flipV ?? false
   );
-  const ceiling = Number.isFinite(plane.saturationCeiling) ? plane.saturationCeiling : 255;
+  const ceiling = getInvertCeiling(plane);
   const vp = buildVerticalProfile(
     plane.data,
     plane.width,

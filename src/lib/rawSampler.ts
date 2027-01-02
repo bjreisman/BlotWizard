@@ -12,6 +12,8 @@ export interface SampledRawPlane {
   data: Float32Array;
   isBrightBg: boolean;
   saturationCeiling: number;
+  /** Finite intensity reference used for dark-on-light signal inversion, independent of sensor saturation detection. */
+  invertCeiling?: number;
   source?: {
     width: number;
     height: number;
@@ -22,10 +24,16 @@ export interface SampledRawPlane {
   };
 }
 
-const rawPlaneCache = new Map<string, SampledRawPlane>();
+interface CachedRotatedGeometry {
+  width: number;
+  height: number;
+  data: Float32Array;
+}
+
+const rawPlaneCache = new Map<string, CachedRotatedGeometry>();
 const MAX_CACHE_ENTRIES = 24;
 
-function cacheGet(key: string): SampledRawPlane | undefined {
+function cacheGet(key: string): CachedRotatedGeometry | undefined {
   const hit = rawPlaneCache.get(key);
   if (!hit) return undefined;
   rawPlaneCache.delete(key);
@@ -33,12 +41,19 @@ function cacheGet(key: string): SampledRawPlane | undefined {
   return hit;
 }
 
-function cacheSet(key: string, plane: SampledRawPlane): void {
+function cacheSet(key: string, geom: CachedRotatedGeometry): void {
   if (rawPlaneCache.size >= MAX_CACHE_ENTRIES) {
     const oldest = rawPlaneCache.keys().next().value;
     if (oldest) rawPlaneCache.delete(oldest);
   }
-  rawPlaneCache.set(key, plane);
+  rawPlaneCache.set(key, geom);
+}
+
+/**
+ * Shared cache identity key for a raw channel buffer across geometry and render caches.
+ */
+export function channelIdentityKey(channel: RawChannelBuffer): string {
+  return `${channel.sha256}:p${channel.tiffPageIndex ?? 0}:${channel.channelName}:${channel.width}x${channel.height}`;
 }
 
 export function clearRawSamplerCache(): void {
@@ -224,9 +239,25 @@ export function detectSaturationCeiling(channel: RawChannelBuffer): number {
 }
 
 /**
+ * Determine a finite intensity reference for dark-on-light signal inversion, independent of
+ * whether the channel has a known sensor saturation ceiling.
+ */
+export function detectInvertCeiling(
+  channel: RawChannelBuffer,
+  saturationCeiling = detectSaturationCeiling(channel)
+): number {
+  const finiteMax = Number.isFinite(channel.max) && channel.max > 0 ? channel.max : 0;
+  if (Number.isFinite(saturationCeiling) && saturationCeiling > 0) {
+    return Math.max(saturationCeiling, finiteMax);
+  }
+  return finiteMax > 0 ? finiteMax : 255;
+}
+
+/**
  * Resample raw unmodified linear `Float32Array` pixel values into the exact same rotated/flipped
  * coordinate frame as `rotateCanvas` in `imageRenderer.ts`.
  * Out-of-bounds rotated corners are written as `NaN` so they never skew medians or sums.
+ * Only pure pixel geometry is cached; interpretation metadata is computed fresh on every call.
  */
 export function sampleRotatedRawBuffer(
   channel: RawChannelBuffer,
@@ -236,6 +267,7 @@ export function sampleRotatedRawBuffer(
 ): SampledRawPlane {
   const isBrightBg = detectIsBrightBg(channel);
   const saturationCeiling = detectSaturationCeiling(channel);
+  const invertCeiling = detectInvertCeiling(channel, saturationCeiling);
 
   const isIdentity = Math.abs(rotationDeg) < 1e-4 && !flipH && !flipV;
   if (isIdentity) {
@@ -245,6 +277,7 @@ export function sampleRotatedRawBuffer(
       data: channel.data,
       isBrightBg,
       saturationCeiling,
+      invertCeiling,
       source: {
         width: channel.width,
         height: channel.height,
@@ -256,70 +289,76 @@ export function sampleRotatedRawBuffer(
     };
   }
 
-  const key = `raw:${channel.sha256}:p${channel.tiffPageIndex ?? 0}:${channel.channelName}:${channel.width}x${channel.height}:${String(rotationDeg)}:${flipH ? 1 : 0}:${flipV ? 1 : 0}`;
-  const cached = cacheGet(key);
-  if (cached) return cached;
+  const key = `raw:${channelIdentityKey(channel)}:${String(rotationDeg)}:${flipH ? 1 : 0}:${flipV ? 1 : 0}`;
+  let geom = cacheGet(key);
 
   const srcW = channel.width;
   const srcH = channel.height;
   const src = channel.data;
-  const dstDims = computeRotatedDims(srcW, srcH, rotationDeg);
-  const dstW = dstDims.width;
-  const dstH = dstDims.height;
-  const dst = new Float32Array(dstW * dstH);
 
-  const rad = (rotationDeg * Math.PI) / 180;
-  const cos = Math.cos(rad);
-  const sin = Math.sin(rad);
-  const halfDstW = dstW / 2;
-  const halfDstH = dstH / 2;
-  const halfSrcW = srcW / 2;
-  const halfSrcH = srcH / 2;
-  const fH = flipH ? -1 : 1;
-  const fV = flipV ? -1 : 1;
+  if (!geom) {
+    const dstDims = computeRotatedDims(srcW, srcH, rotationDeg);
+    const dstW = dstDims.width;
+    const dstH = dstDims.height;
+    const dst = new Float32Array(dstW * dstH);
 
-  for (let dy = 0; dy < dstH; dy++) {
-    const ry = dy + 0.5 - halfDstH;
-    const rowOffset = dy * dstW;
-    for (let dx = 0; dx < dstW; dx++) {
-      const rx = dx + 0.5 - halfDstW;
-      // Inverse of: rotate(+rad) then scale(fH, fV)
-      const u = rx * cos + ry * sin;
-      const v = -rx * sin + ry * cos;
-      const sx = fH * u + halfSrcW - 0.5;
-      const sy = fV * v + halfSrcH - 0.5;
+    const rad = (rotationDeg * Math.PI) / 180;
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    const halfDstW = dstW / 2;
+    const halfDstH = dstH / 2;
+    const halfSrcW = srcW / 2;
+    const halfSrcH = srcH / 2;
+    const fH = flipH ? -1 : 1;
+    const fV = flipV ? -1 : 1;
 
-      if (sx < -0.5 || sx > srcW - 0.5 || sy < -0.5 || sy > srcH - 0.5) {
-        dst[rowOffset + dx] = Number.NaN;
-        continue;
+    for (let dy = 0; dy < dstH; dy++) {
+      const ry = dy + 0.5 - halfDstH;
+      const rowOffset = dy * dstW;
+      for (let dx = 0; dx < dstW; dx++) {
+        const rx = dx + 0.5 - halfDstW;
+        // Inverse of: rotate(+rad) then scale(fH, fV)
+        const u = rx * cos + ry * sin;
+        const v = -rx * sin + ry * cos;
+        const sx = fH * u + halfSrcW - 0.5;
+        const sy = fV * v + halfSrcH - 0.5;
+
+        if (sx < -0.5 || sx > srcW - 0.5 || sy < -0.5 || sy > srcH - 0.5) {
+          dst[rowOffset + dx] = Number.NaN;
+          continue;
+        }
+
+        const cx = Math.max(0, Math.min(srcW - 1, sx));
+        const cy = Math.max(0, Math.min(srcH - 1, sy));
+        const x0 = Math.floor(cx);
+        const y0 = Math.floor(cy);
+        const x1 = Math.min(srcW - 1, x0 + 1);
+        const y1 = Math.min(srcH - 1, y0 + 1);
+        const fx = cx - x0;
+        const fy = cy - y0;
+
+        const v00 = src[y0 * srcW + x0];
+        const v10 = src[y0 * srcW + x1];
+        const v01 = src[y1 * srcW + x0];
+        const v11 = src[y1 * srcW + x1];
+
+        const top = v00 + (v10 - v00) * fx;
+        const bot = v01 + (v11 - v01) * fx;
+        dst[rowOffset + dx] = top + (bot - top) * fy;
       }
-
-      const cx = Math.max(0, Math.min(srcW - 1, sx));
-      const cy = Math.max(0, Math.min(srcH - 1, sy));
-      const x0 = Math.floor(cx);
-      const y0 = Math.floor(cy);
-      const x1 = Math.min(srcW - 1, x0 + 1);
-      const y1 = Math.min(srcH - 1, y0 + 1);
-      const fx = cx - x0;
-      const fy = cy - y0;
-
-      const v00 = src[y0 * srcW + x0];
-      const v10 = src[y0 * srcW + x1];
-      const v01 = src[y1 * srcW + x0];
-      const v11 = src[y1 * srcW + x1];
-
-      const top = v00 + (v10 - v00) * fx;
-      const bot = v01 + (v11 - v01) * fx;
-      dst[rowOffset + dx] = top + (bot - top) * fy;
     }
+
+    geom = { width: dstW, height: dstH, data: dst };
+    cacheSet(key, geom);
   }
 
-  const plane: SampledRawPlane = {
-    width: dstW,
-    height: dstH,
-    data: dst,
+  return {
+    width: geom.width,
+    height: geom.height,
+    data: geom.data,
     isBrightBg,
     saturationCeiling,
+    invertCeiling,
     source: {
       width: srcW,
       height: srcH,
@@ -329,8 +368,6 @@ export function sampleRotatedRawBuffer(
       flipV,
     },
   };
-  cacheSet(key, plane);
-  return plane;
 }
 
 /**
@@ -439,7 +476,22 @@ export function getOrientedSignalValue(
 }
 
 export function getInvertCeiling(plane: SampledRawPlane): number {
-  return Number.isFinite(plane.saturationCeiling) ? plane.saturationCeiling : 255;
+  if (
+    typeof plane.invertCeiling === 'number' &&
+    Number.isFinite(plane.invertCeiling) &&
+    plane.invertCeiling > 0
+  ) {
+    return plane.invertCeiling;
+  }
+  if (Number.isFinite(plane.saturationCeiling) && plane.saturationCeiling > 0) {
+    return plane.saturationCeiling;
+  }
+  let maxFinite = 0;
+  for (let i = 0; i < plane.data.length; i++) {
+    const v = plane.data[i];
+    if (Number.isFinite(v) && v > maxFinite) maxFinite = v;
+  }
+  return maxFinite > 0 ? maxFinite : 255;
 }
 
 export const EXCESSIVE_BG_CLIP_PCT = 50;
@@ -644,7 +696,7 @@ export function computeChannelClippingStats(
     : null;
 
   let totalPixels = 0;
-  let rawSaturatedPx = 0;
+  let rotatedRawSatPx = 0;
   let displayHighlightClippedPx = 0;
   let backgroundClippedPx = 0;
 
@@ -657,7 +709,7 @@ export function computeChannelClippingStats(
       if (totalPixels % stride === 0) samples.push(v);
       totalPixels++;
       if (rawSatIdxSet && rawSatIdxSet.size > 0 && rawSatIdxSet.has(idx)) {
-        rawSaturatedPx++;
+        rotatedRawSatPx++;
         continue;
       }
       const state = classifyPixelClipState(
@@ -667,11 +719,18 @@ export function computeChannelClippingStats(
         plane.isBrightBg,
         plane.saturationCeiling
       );
-      if (state === 'raw_saturated') rawSaturatedPx++;
+      if (state === 'raw_saturated') rotatedRawSatPx++;
       else if (state === 'display_highlight') displayHighlightClippedPx++;
       else if (state === 'background') backgroundClippedPx++;
     }
   }
+
+  // Always retain authoritative raw-source saturation count (including edge pixels whose
+  // forward-mapped center lands in a padded NaN output pixel), while display-clipping buckets
+  // exclude finite pixels already painted red by the overlay.
+  const rawSaturatedPx = hasTransform
+    ? Math.max(rotatedRawSatPx, countSaturatedPixelsInRect(plane, x0, y0, x1, y1))
+    : rotatedRawSatPx;
 
   let preserveBackgroundLevel: number | null = null;
   if (samples.length > 0) {
@@ -700,7 +759,10 @@ export function computeChannelClippingStats(
     }
   }
 
-  const rawSaturatedPct = roundPct(rawSaturatedPx, totalPixels);
+  const rawSaturatedPct = Math.min(
+    100,
+    roundPct(rawSaturatedPx, Math.max(totalPixels, rawSaturatedPx))
+  );
   const displayHighlightClippedPct = roundPct(displayHighlightClippedPx, totalPixels);
   const backgroundClippedPct = roundPct(backgroundClippedPx, totalPixels);
 
