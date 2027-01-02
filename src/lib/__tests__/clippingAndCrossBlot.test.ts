@@ -31,6 +31,7 @@ import {
   clearRawSamplerCache,
   computeChannelClippingStats,
   computeStripClippingStats,
+  countSaturatedPixelsInRect,
   detectSaturationCeiling,
   rawToRotatedPoint,
   sampleRotatedRawBuffer,
@@ -1026,5 +1027,33 @@ describe('Tier 1.2 three-state saturation and background-clipping diagnostics', 
     expect(
       s20k.rawSaturatedPct + s20k.displayHighlightClippedPct + s20k.backgroundClippedPct
     ).toBeLessThanOrEqual(100);
+  });
+
+  it('countSaturatedPixelsInRect fast path matches rotated saturated/unsaturated ROIs and Infinity ceiling (P2)', () => {
+    const w = 24;
+    const h = 24;
+    const data = new Float32Array(w * h).fill(100);
+    data[12 * w + 12] = 65535;
+    const ch = makeChannel('800', w, h, data, {
+      bitDepth: 16,
+      sampleFormat: 1,
+      sha256: 'fast_sat_rect_16',
+    });
+    const plane = sampleRotatedRawBuffer(ch, 3.5, false, false);
+    const m = rawToRotatedPoint(12.5, 12.5, w, h, 3.5, false, false);
+    const mx = Math.floor(m.x);
+    const my = Math.floor(m.y);
+
+    expect(countSaturatedPixelsInRect(plane, mx - 2, my - 2, mx + 3, my + 3)).toBe(1);
+    expect(countSaturatedPixelsInRect(plane, 0, 0, 6, 6)).toBe(0);
+
+    const f32 = makeChannel('800', w, h, data, {
+      bitDepth: 32,
+      sampleFormat: 3,
+      sha256: 'fast_sat_rect_f32',
+    });
+    const f32Plane = sampleRotatedRawBuffer(f32, 3.5, false, false);
+    expect(f32Plane.saturationCeiling).toBe(Infinity);
+    expect(countSaturatedPixelsInRect(f32Plane, 0, 0, f32Plane.width, f32Plane.height)).toBe(0);
   });
 });

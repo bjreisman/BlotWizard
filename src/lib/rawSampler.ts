@@ -376,11 +376,16 @@ function countSourcePixelsAndSaturationInRect(
   y0: number,
   x1: number,
   y1: number,
-  invertSignal?: boolean
+  invertSignal?: boolean,
+  includeTotal = true
 ): { totalPx: number; saturatedPx: number } {
   const effectiveInvert = invertSignal ?? plane.isBrightBg;
   const checkLow = effectiveInvert;
   const checkHigh = !effectiveInvert;
+
+  if (!includeTotal && checkHigh && !Number.isFinite(plane.saturationCeiling)) {
+    return { totalPx: 0, saturatedPx: 0 };
+  }
 
   const isSat = (v: number): boolean => {
     if (checkHigh && v >= plane.saturationCeiling) return true;
@@ -405,7 +410,7 @@ function countSourcePixelsAndSaturationInRect(
       for (let x = bx0; x < bx1; x++) {
         const v = plane.data[rowOff + x];
         if (!Number.isFinite(v)) continue;
-        totalPx++;
+        if (includeTotal) totalPx++;
         if (isSat(v)) saturatedPx++;
       }
     }
@@ -442,6 +447,8 @@ function countSourcePixelsAndSaturationInRect(
     for (let sx = sx0; sx < sx1; sx++) {
       const v = src.data[rowOff + sx];
       if (!Number.isFinite(v)) continue;
+      const sat = isSat(v);
+      if (!includeTotal && !sat) continue;
       const mapped = rawToRotatedPoint(
         sx + 0.5,
         sy + 0.5,
@@ -452,8 +459,8 @@ function countSourcePixelsAndSaturationInRect(
         src.flipV
       );
       if (mapped.x >= x0 && mapped.x < x1 && mapped.y >= y0 && mapped.y < y1) {
-        totalPx++;
-        if (isSat(v)) saturatedPx++;
+        if (includeTotal) totalPx++;
+        if (sat) saturatedPx++;
       }
     }
   }
@@ -474,7 +481,7 @@ export function countSaturatedPixelsInRect(
   y1: number,
   invertSignal?: boolean
 ): number {
-  return countSourcePixelsAndSaturationInRect(plane, x0, y0, x1, y1, invertSignal).saturatedPx;
+  return countSourcePixelsAndSaturationInRect(plane, x0, y0, x1, y1, invertSignal, false).saturatedPx;
 }
 
 /**
@@ -749,9 +756,16 @@ export function computeChannelClippingStats(
   let rawSaturatedPx = rotatedRawSatPx;
   let rawSatDenom = totalPixels;
   if (hasTransform) {
-    const srcCounts = countSourcePixelsAndSaturationInRect(plane, x0, y0, x1, y1);
-    rawSaturatedPx = srcCounts.saturatedPx;
-    rawSatDenom = Math.max(srcCounts.totalPx, rawSaturatedPx);
+    const canHaveRawSat = plane.isBrightBg
+      ? channel.min <= 0
+      : channel.max >= plane.saturationCeiling;
+    rawSaturatedPx = canHaveRawSat ? countSaturatedPixelsInRect(plane, x0, y0, x1, y1) : 0;
+    if (rawSaturatedPx > 0) {
+      const srcCounts = countSourcePixelsAndSaturationInRect(plane, x0, y0, x1, y1, undefined, true);
+      rawSatDenom = Math.max(srcCounts.totalPx, rawSaturatedPx);
+    } else {
+      rawSatDenom = totalPixels;
+    }
   }
 
   let preserveBackgroundLevel: number | null = null;
