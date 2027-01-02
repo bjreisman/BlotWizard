@@ -92,6 +92,8 @@ export interface TargetQuantResult {
   foldChangeWarning?: string | null;
   roiWarning?: string | null;
   hasOutsideCropRoi?: boolean;
+  crossBlotControl?: boolean;
+  crossBlotWarning?: string | null;
 }
 
 export interface QuantificationResult {
@@ -103,6 +105,8 @@ export interface QuantificationResult {
   loadingControlWarning?: string | null;
   suggestedLoadingControlTargetKey?: string | null;
   referenceWarning?: string | null;
+  crossBlotTargetKeys?: string[];
+  crossBlotWarning?: string | null;
 }
 
 const HOUSEKEEPING_REGEX = /\b(tubulin|actin|gapdh|vinculin|hsp90|hsp70|histone\s*h3|h3|lamin|coxiv|cox\s*iv|tbp|pcna|cyclophilin|calnexin|atp5a)\b/i;
@@ -1168,6 +1172,16 @@ export function computeProjectQuantification(project: ProjectData): Quantificati
     for (const w of measWarnings) roiWarningParts.push(w);
     const roiWarning = roiWarningParts.length > 0 ? roiWarningParts.join(' ') : null;
 
+    const crossBlotControl =
+      baseConfig.normalizationMode === 'loading_control' &&
+      Boolean(ctrlInfo) &&
+      !isLoadingControl &&
+      info.blotId !== ctrlInfo!.blotId;
+    const crossBlotWarning =
+      crossBlotControl && ctrlInfo
+        ? `Cross-blot normalization: "${info.label}" (${blotMap.get(info.blotId)?.name || info.blotId}) is normalized to loading control "${ctrlInfo.label}" on a different source blot (${blotMap.get(ctrlInfo.blotId)?.name || ctrlInfo.blotId}). Journals (Nature, Cell Press, JBC) require same-membrane loading controls or explicit disclosure of parallel gels / sample-processing controls.`
+        : null;
+
     targets.push({
       target: info,
       isLoadingControl,
@@ -1182,7 +1196,19 @@ export function computeProjectQuantification(project: ProjectData): Quantificati
       foldChangeWarning,
       roiWarning,
       hasOutsideCropRoi,
+      crossBlotControl,
+      crossBlotWarning,
     });
+  }
+
+  const crossBlotEnabled = targets.filter((t) => t.settings.enabled && t.crossBlotControl);
+  const crossBlotTargetKeys = crossBlotEnabled.map((t) => t.target.key);
+  let crossBlotWarning: string | null = null;
+  if (crossBlotEnabled.length === 1) {
+    crossBlotWarning = crossBlotEnabled[0].crossBlotWarning ?? null;
+  } else if (crossBlotEnabled.length > 1 && ctrlInfo) {
+    const ctrlBlotName = blotMap.get(ctrlInfo.blotId)?.name || ctrlInfo.blotId;
+    crossBlotWarning = `Cross-blot normalization: ${crossBlotEnabled.length} quantified targets (${crossBlotEnabled.map((t) => t.target.label).join(', ')}) are normalized to loading control "${ctrlInfo.label}" on a different source blot (${ctrlBlotName}). Journals (Nature, Cell Press, JBC) require same-membrane loading controls or explicit disclosure of parallel gels / sample-processing controls.`;
   }
 
   return {
@@ -1199,6 +1225,8 @@ export function computeProjectQuantification(project: ProjectData): Quantificati
     loadingControlWarning,
     suggestedLoadingControlTargetKey,
     referenceWarning,
+    crossBlotTargetKeys,
+    crossBlotWarning,
   };
 }
 

@@ -1,0 +1,592 @@
+import React, { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { HistogramControl } from '../../components/HistogramControl';
+import { QuantificationView } from '../../components/QuantificationView';
+import { summarizeProject } from '../../headless/projectEngine';
+import { useProjectStore } from '../../store/useProjectStore';
+import {
+  type BlotAsset,
+  type BlotStrip,
+  type ProjectData,
+  type RawChannelBuffer,
+  createDefaultAntibody,
+  createDefaultFigureSettings,
+  createDefaultMetadata,
+  createDefaultQuantificationSettings,
+  makeQuantTargetKey,
+} from '../../types/project';
+import { buildAuditTrail } from '../auditTrail';
+import {
+  CLIP_OVERLAY_BACKGROUND_RGB,
+  CLIP_OVERLAY_HIGHLIGHT_RGB,
+  CLIP_OVERLAY_RAW_SAT_RGB,
+  renderChannelRotatedRgba,
+  renderDualChannelRotatedRgba,
+} from '../imageRenderer';
+import { computeProjectQuantification } from '../quantification';
+import {
+  computeChannelClippingStats,
+  computeStripClippingStats,
+  rawToRotatedPoint,
+} from '../rawSampler';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+function makeChannel(
+  channelName: string,
+  w: number,
+  h: number,
+  data: Float32Array,
+  opts?: Partial<RawChannelBuffer>
+): RawChannelBuffer {
+  const sorted = Array.from(data).filter(Number.isFinite).sort((a, b) => a - b);
+  const pct = (p: number) => sorted[Math.floor(p * Math.max(0, sorted.length - 1))] ?? 0;
+  return {
+    channelName,
+    width: w,
+    height: h,
+    data,
+    min: sorted[0] ?? 0,
+    max: sorted[sorted.length - 1] ?? 0,
+    p01: pct(0.01),
+    p15: pct(0.15),
+    p50: pct(0.5),
+    p99: pct(0.99),
+    p996: pct(0.996),
+    p999: pct(0.999),
+    bitDepth: opts?.bitDepth ?? 16,
+    sampleFormat: opts?.sampleFormat ?? 1,
+    sha256: opts?.sha256 ?? `sha_${channelName}_${w}x${h}`,
+    originalFileName: opts?.originalFileName ?? `${channelName}.tif`,
+    rawBytes: opts?.rawBytes ?? new Uint8Array([1, 2, 3, 4]),
+    tiffPageIndex: opts?.tiffPageIndex,
+  };
+}
+
+function makeBlot(id: string, name: string, channels: Record<string, RawChannelBuffer>): BlotAsset {
+  const first = Object.values(channels)[0];
+  return {
+    id,
+    name,
+    sourceFileName: `${name}.tif`,
+    isPreview: false,
+    width: first.width,
+    height: first.height,
+    channels,
+    acquisition: { instrumentModel: 'Odyssey DLx' },
+  };
+}
+
+function makeStrip(
+  id: string,
+  name: string,
+  blotId: string,
+  channel: string,
+  w: number,
+  h: number,
+  overrides?: Partial<BlotStrip>
+): BlotStrip {
+  return {
+    id,
+    name,
+    blotId,
+    channel,
+    displayMode: 'single',
+    dualColorScheme: 'magenta-green',
+    dualInvertBg: false,
+    showReferenceOverlay: false,
+    referenceOpacity: 0.45,
+    referenceColor: 'red',
+    levels: { min: 10, max: 500, gamma: 1.0, invert: true, colormap: 'grayscale' },
+    rotationDeg: 0,
+    flipH: false,
+    flipV: false,
+    crop: { x: 0, y: 0, width: w, height: h },
+    mwMarkers: [],
+    visibleInFigure: true,
+    xOffsetPt: 0,
+    antibody: createDefaultAntibody(name),
+    ...overrides,
+  };
+}
+
+describe('Tier 1.3 cross-blot normalization warnings & multi-blot audit trail', () => {
+  let container: HTMLDivElement | null = null;
+  let root: Root | null = null;
+
+  beforeEach(() => {
+    container = null;
+    root = null;
+  });
+
+  afterEach(() => {
+    if (root) {
+      act(() => root!.unmount());
+      root = null;
+    }
+    if (container) {
+      container.remove();
+      container = null;
+    }
+  });
+
+  function makeCrossBlotProject(): ProjectData {
+    const w = 60;
+    const h = 30;
+    const makeBandData = (bg: number, bandA: number, bandB: number) => {
+      const d = new Float32Array(w * h).fill(bg);
+      for (let y = 10; y < 20; y++) {
+        for (let x = 8; x < 22; x++) d[y * w + x] = bandA;
+        for (let x = 38; x < 52; x++) d[y * w + x] = bandB;
+      }
+      return d;
+    };
+
+    const blotA = makeBlot('blotA', 'Membrane A', {
+      '800': makeChannel('800', w, h, makeBandData(10, 200, 400), { sha256: 'sha_a_800' }),
+      '700': makeChannel('700', w, h, makeBandData(10, 300, 300), { sha256: 'sha_a_700' }),
+    });
+    const blotB = makeBlot('blotB', 'Membrane B', {
+      '800': makeChannel('800', w, h, makeBandData(10, 250, 500), { sha256: 'sha_b_800' }),
+    });
+
+    const lanes = [
+      { id: 'l1', label: 'Ctrl', isSpacer: false, color: '#000000', bold: false, italic: false },
+      { id: 'l2', label: 'Trt', isSpacer: false, color: '#000000', bold: false, italic: false },
+    ];
+    const sTargetA = makeStrip('sA', 'pAKT', 'blotA', '800', w, h);
+    const sCtrlA = makeStrip('sCtrl', 'GAPDH', 'blotA', '700', w, h);
+    const sTargetB = makeStrip('sB', 'ERK', 'blotB', '800', w, h);
+
+    return {
+      schemaVersion: 1,
+      blots: [blotA, blotB],
+      strips: [sTargetA, sCtrlA, sTargetB],
+      lanes,
+      groups: [],
+      annotationRows: [],
+      figureSettings: createDefaultFigureSettings(),
+      metadata: createDefaultMetadata(),
+      quantification: {
+        ...createDefaultQuantificationSettings(),
+        normalizationMode: 'loading_control',
+        loadingControlTargetKey: makeQuantTargetKey('sCtrl', '700'),
+        referenceMode: 'control_lane',
+        referenceLaneIds: ['l1'],
+      },
+    };
+  }
+
+  it('flags cross-blot loading controls selectively and clears when disabled or normalization is none', () => {
+    const project = makeCrossBlotProject();
+
+    const res = computeProjectQuantification(project);
+    const tA = res.targets.find((t) => t.target.stripId === 'sA')!;
+    const tCtrl = res.targets.find((t) => t.target.stripId === 'sCtrl')!;
+    const tB = res.targets.find((t) => t.target.stripId === 'sB')!;
+
+    expect(tA.crossBlotControl).toBe(false);
+    expect(tA.crossBlotWarning).toBeNull();
+    expect(tCtrl.crossBlotControl).toBe(false);
+    expect(tCtrl.crossBlotWarning).toBeNull();
+    expect(tB.crossBlotControl).toBe(true);
+    expect(tB.crossBlotWarning).toMatch(/Cross-blot normalization/i);
+    expect(tB.crossBlotWarning).toContain('Membrane A');
+    expect(tB.crossBlotWarning).toContain('Membrane B');
+    expect(res.crossBlotTargetKeys).toEqual([makeQuantTargetKey('sB', '800')]);
+    expect(res.crossBlotWarning).toBe(tB.crossBlotWarning);
+
+    // Disable cross-blot target -> project-level warning clears
+    const disabledCross: ProjectData = {
+      ...project,
+      quantification: {
+        ...project.quantification!,
+        perTarget: {
+          [makeQuantTargetKey('sB', '800')]: {
+            enabled: false,
+            bandYPx: 8,
+            bandHeightPx: 14,
+            laneOverrides: {},
+          },
+        },
+      },
+    };
+    const resDisabled = computeProjectQuantification(disabledCross);
+    expect(resDisabled.crossBlotTargetKeys).toEqual([]);
+    expect(resDisabled.crossBlotWarning).toBeNull();
+
+    // Switch normalization to 'none' -> clears per-target and project-level warnings
+    const resNone = computeProjectQuantification({
+      ...project,
+      quantification: { ...project.quantification!, normalizationMode: 'none' },
+    });
+    expect(resNone.crossBlotTargetKeys).toEqual([]);
+    expect(resNone.crossBlotWarning).toBeNull();
+    expect(resNone.targets.every((t) => !t.crossBlotControl && !t.crossBlotWarning)).toBe(true);
+  });
+
+  it('renders amber cross-blot warning in QuantificationView', () => {
+    const origImageData = globalThis.ImageData;
+    const origGetContext = HTMLCanvasElement.prototype.getContext;
+    const origToDataURL = HTMLCanvasElement.prototype.toDataURL;
+
+    class FakeImageData {
+      data: Uint8ClampedArray;
+      width: number;
+      height: number;
+      constructor(data: Uint8ClampedArray, width: number, height: number) {
+        this.data = data;
+        this.width = width;
+        this.height = height;
+      }
+    }
+
+    (globalThis as unknown as { ImageData: typeof FakeImageData }).ImageData = FakeImageData;
+    HTMLCanvasElement.prototype.getContext = (() => ({
+      putImageData: () => {},
+    })) as unknown as typeof HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.toDataURL = () => 'data:image/png;base64,';
+
+    try {
+      const project = makeCrossBlotProject();
+      useProjectStore.setState({
+        blots: project.blots,
+        strips: project.strips,
+        lanes: project.lanes,
+        groups: project.groups,
+        annotationRows: project.annotationRows,
+        figureSettings: project.figureSettings,
+        metadata: project.metadata,
+        quantification: project.quantification!,
+      });
+
+      container = document.createElement('div');
+      document.body.appendChild(container);
+      root = createRoot(container);
+
+      act(() => {
+        root!.render(React.createElement(QuantificationView));
+      });
+
+      const text = container.textContent ?? '';
+      expect(text).toContain('Diff. blot');
+      expect(text).toContain('Cross-blot normalization:');
+    } finally {
+      (globalThis as unknown as { ImageData: unknown }).ImageData = origImageData;
+      HTMLCanvasElement.prototype.getContext = origGetContext;
+      HTMLCanvasElement.prototype.toDataURL = origToDataURL;
+    }
+  });
+
+  it('records sourceBlotCount, multiBlotFigure, clippingStats, and cross-blot fields identically in auditTrail and summarizeProject', () => {
+    const project = makeCrossBlotProject();
+    // Hide the strip from Membrane B -> only Membrane A visible in figure
+    const hiddenB: ProjectData = {
+      ...project,
+      strips: project.strips.map((s) =>
+        s.id === 'sB' ? { ...s, visibleInFigure: false } : s
+      ),
+    };
+    const trailSingle = buildAuditTrail(hiddenB, {
+      outputFolder: '/tmp/out',
+      generatedAt: '2027-01-02T00:00:00.000Z',
+    });
+    expect(trailSingle.sourceBlotCount).toBe(1);
+    expect(trailSingle.multiBlotFigure).toBe(false);
+
+    // Put a float32 channel with Infinity ceiling on sB to verify JSON-safe null serialization
+    const floatData = new Float32Array(60 * 30).fill(0.5);
+    const floatBlot = makeBlot('blotFloat', 'FloatScan', {
+      '800': makeChannel('800', 60, 30, floatData, {
+        bitDepth: 32,
+        sampleFormat: 3,
+        sha256: 'sha_float',
+      }),
+    });
+    const fullProject: ProjectData = {
+      ...project,
+      blots: [...project.blots, floatBlot],
+      strips: [
+        ...project.strips,
+        makeStrip('sFloat', 'FloatBand', 'blotFloat', '800', 60, 30, {
+          levels: { min: 0.9, max: 1.5, gamma: 1.0, invert: true, colormap: 'grayscale' },
+        }),
+      ],
+    };
+
+    const guiTrail = buildAuditTrail(fullProject, {
+      outputFolder: '/tmp/out',
+      createdBy: 'blotwizard-gui',
+      generatedAt: '2027-01-02T00:00:00.000Z',
+    });
+    const headlessTrail = buildAuditTrail(fullProject, {
+      outputFolder: '/tmp/out',
+      createdBy: 'blotwizard-headless',
+      generatedAt: '2027-01-02T00:00:00.000Z',
+    });
+
+    expect({ ...guiTrail, createdBy: 'same' }).toEqual({ ...headlessTrail, createdBy: 'same' });
+    expect(guiTrail.sourceBlotCount).toBe(3);
+    expect(guiTrail.multiBlotFigure).toBe(true);
+    expect(guiTrail.hasExcessiveBackgroundClipping).toBe(true);
+    expect(guiTrail.quantification?.crossBlotNormalization).toBe(true);
+    expect(guiTrail.quantification?.crossBlotTargetKeys).toEqual([
+      makeQuantTargetKey('sB', '800'),
+      makeQuantTargetKey('sFloat', '800'),
+    ]);
+    expect(guiTrail.quantification?.warnings.some((w) => /Cross-blot normalization/i.test(w))).toBe(true);
+
+    const floatAudit = guiTrail.strips.find((s) => s.id === 'sFloat')!;
+    expect(floatAudit.clippingStats?.channels['800'].saturationCeiling).toBeNull();
+    expect(floatAudit.clippingStats?.hasExcessiveBackgroundClipping).toBe(true);
+
+    const summary = summarizeProject(fullProject);
+    expect(summary.sourceBlotCount).toBe(3);
+    expect(summary.multiBlotFigure).toBe(true);
+    expect(summary.warnings.some((w) => /Cross-blot normalization/i.test(w))).toBe(true);
+    expect(summary.warnings.some((w) => /clips .* background/i.test(w))).toBe(true);
+  });
+});
+
+describe('Tier 1.2 three-state saturation and background-clipping diagnostics', () => {
+  let container: HTMLDivElement | null = null;
+  let root: Root | null = null;
+
+  afterEach(() => {
+    if (root) {
+      act(() => root!.unmount());
+      root = null;
+    }
+    if (container) {
+      container.remove();
+      container = null;
+    }
+  });
+
+  it('classifies dark-bg 16-bit pixels into mutually exclusive states and computes safe preserveBackgroundLevel', () => {
+    // 100 pixels: 60 background (10), 20 mid (100), 15 display highlight (600), 5 raw saturated (65535)
+    const data = new Float32Array(100);
+    data.fill(10, 0, 60);
+    data.fill(100, 60, 80);
+    data.fill(600, 80, 95);
+    data.fill(65535, 95, 100);
+
+    const ch = makeChannel('800', 10, 10, data, { bitDepth: 16, sampleFormat: 1, sha256: 'dark16' });
+    const stats = computeChannelClippingStats(ch, { min: 50, max: 500 });
+
+    expect(stats.isBrightBg).toBe(false);
+    expect(stats.totalPixels).toBe(100);
+    expect(stats.rawSaturatedPx).toBe(5);
+    expect(stats.displayHighlightClippedPx).toBe(15);
+    expect(stats.backgroundClippedPx).toBe(60);
+    expect(stats.rawSaturatedPx + stats.displayHighlightClippedPx + stats.backgroundClippedPx).toBe(80);
+    expect(stats.excessiveBackgroundClipping).toBe(true);
+    expect(stats.preserveBackgroundLevel).not.toBeNull();
+
+    const restored = computeChannelClippingStats(ch, {
+      min: stats.preserveBackgroundLevel!,
+      max: 500,
+    });
+    expect(restored.backgroundClippedPct).toBeLessThan(10);
+  });
+
+  it('classifies bright-bg colorimetric pixels with inverted highlight/background clipping and preserves levels.max', () => {
+    // 100 pixels, median near 240 (> (0+255)/2) -> bright-bg
+    const data = new Float32Array(100);
+    data.fill(245, 0, 65); // background clipped when max=220
+    data.fill(120, 65, 85); // normal signal
+    data.fill(20, 85, 96); // display highlight clipped when min=30
+    data.fill(0, 96, 100); // raw saturated
+
+    const ch = makeChannel('colorimetric', 10, 10, data, {
+      bitDepth: 8,
+      sampleFormat: 1,
+      sha256: 'bright8',
+    });
+    const stats = computeChannelClippingStats(ch, { min: 30, max: 220 });
+
+    expect(stats.isBrightBg).toBe(true);
+    expect(stats.rawSaturatedPx).toBe(4);
+    expect(stats.displayHighlightClippedPx).toBe(11);
+    expect(stats.backgroundClippedPx).toBe(65);
+    expect(stats.excessiveBackgroundClipping).toBe(true);
+    expect(stats.preserveBackgroundLevel).not.toBeNull();
+
+    const restored = computeChannelClippingStats(ch, {
+      min: 30,
+      max: stats.preserveBackgroundLevel!,
+    });
+    expect(restored.backgroundClippedPct).toBeLessThan(10);
+  });
+
+  it('preserves a single-pixel raw sensor spike under 3.5 deg rotation in both stats and rendered overlay', () => {
+    const w = 24;
+    const h = 24;
+    const data = new Float32Array(w * h).fill(100);
+    const sx = 12;
+    const sy = 12;
+    data[sy * w + sx] = 65535;
+    const ch = makeChannel('800', w, h, data, { bitDepth: 16, sampleFormat: 1, sha256: 'rot_spike' });
+
+    const stats = computeChannelClippingStats(
+      ch,
+      { min: 10, max: 500 },
+      undefined,
+      { rotationDeg: 3.5, flipH: false, flipV: false }
+    );
+    expect(stats.rawSaturatedPx).toBe(1);
+
+    const rendered = renderChannelRotatedRgba(
+      ch,
+      { min: 10, max: 500, gamma: 1.0, invert: true, colormap: 'grayscale' },
+      3.5,
+      false,
+      false,
+      { showSaturation: true }
+    );
+    const mapped = rawToRotatedPoint(sx + 0.5, sy + 0.5, w, h, 3.5, false, false);
+    const dx = Math.floor(mapped.x);
+    const dy = Math.floor(mapped.y);
+    const o = (dy * rendered.width + dx) * 4;
+    expect(Array.from(rendered.data.slice(o, o + 4))).toEqual([...CLIP_OVERLAY_RAW_SAT_RGB, 255]);
+  });
+
+  it('applies Red > Yellow > Blue precedence in dual-channel 3-state clipping overlay', () => {
+    // 4 pixels:
+    // 0: ch700 raw_sat, ch800 background -> RED
+    // 1: ch700 background, ch800 display_highlight -> YELLOW
+    // 2: ch700 background, ch800 normal -> BLUE
+    // 3: both normal -> NOT overlay color
+    const d700 = new Float32Array([65535, 5, 5, 200]);
+    const d800 = new Float32Array([5, 600, 200, 200]);
+    const ch700 = makeChannel('700', 2, 2, d700, { bitDepth: 16, sampleFormat: 1, sha256: 'd7' });
+    const ch800 = makeChannel('800', 2, 2, d800, { bitDepth: 16, sampleFormat: 1, sha256: 'd8' });
+    const lv = { min: 50, max: 500, gamma: 1.0, invert: true, colormap: 'grayscale' as const };
+
+    const out = renderDualChannelRotatedRgba(
+      ch700,
+      lv,
+      true,
+      ch800,
+      lv,
+      true,
+      'magenta-green',
+      true,
+      0,
+      false,
+      false,
+      { showSaturation: true }
+    );
+    expect(Array.from(out.data.slice(0, 4))).toEqual([...CLIP_OVERLAY_RAW_SAT_RGB, 255]);
+    expect(Array.from(out.data.slice(4, 8))).toEqual([...CLIP_OVERLAY_HIGHLIGHT_RGB, 255]);
+    expect(Array.from(out.data.slice(8, 12))).toEqual([...CLIP_OVERLAY_BACKGROUND_RGB, 255]);
+    // Pixel 3 is normal signal, should not be painted with any clip overlay color
+    const p3 = Array.from(out.data.slice(12, 15));
+    expect(p3).not.toEqual([...CLIP_OVERLAY_RAW_SAT_RGB]);
+    expect(p3).not.toEqual([...CLIP_OVERLAY_HIGHLIGHT_RGB]);
+    expect(p3).not.toEqual([...CLIP_OVERLAY_BACKGROUND_RGB]);
+
+    // Verify strip wrapper summarizes dual mode cleanly
+    const blot = makeBlot('bDual', 'Dual', { '700': ch700, '800': ch800 });
+    const strip = makeStrip('sDual', 'DualStrip', 'bDual', '800', 2, 2, {
+      displayMode: 'dual',
+      dualChannels: {
+        ch700Key: '700',
+        ch800Key: '800',
+        show700: true,
+        show800: true,
+        levels700: lv,
+        levels800: lv,
+      },
+    });
+    const stripStats = computeStripClippingStats(strip, blot);
+    expect(stripStats.hasRawSaturation).toBe(true);
+    expect(stripStats.totalRawSaturatedPx).toBe(1);
+    expect(stripStats.hasDisplayHighlightClipping).toBe(true);
+    expect(stripStats.hasExcessiveBackgroundClipping).toBe(true);
+  });
+
+  it('HistogramControl shows raw sat & background clipping alerts, triggers Preserve Background with undo, and re-renders on crop/tiffPageIndex changes', () => {
+    const dataA = new Float32Array(100);
+    dataA.fill(10, 0, 70);
+    dataA.fill(200, 70, 95);
+    dataA.fill(65535, 95, 100);
+    const chPage0 = makeChannel('800', 10, 10, dataA, {
+      bitDepth: 16,
+      sampleFormat: 1,
+      sha256: 'shared_tiff_sha',
+      tiffPageIndex: 0,
+    });
+
+    const dataB = new Float32Array(100).fill(200);
+    const chPage1 = makeChannel('800', 10, 10, dataB, {
+      bitDepth: 16,
+      sampleFormat: 1,
+      sha256: 'shared_tiff_sha',
+      tiffPageIndex: 1,
+    });
+
+    const onChange = vi.fn();
+    const levels = { min: 50, max: 500, gamma: 1.0, invert: true, colormap: 'grayscale' as const };
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    act(() => {
+      root!.render(
+        React.createElement(HistogramControl, {
+          channel: chPage0,
+          levels,
+          onChange,
+          crop: { x: 0, y: 0, width: 10, height: 10 },
+        })
+      );
+    });
+
+    expect(container.textContent).toContain('Raw sensor saturation: 5 px');
+    expect(container.textContent).toContain('Background clipped (70.0% of crop)');
+
+    const preserveBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Preserve Background')
+    );
+    expect(preserveBtn).toBeDefined();
+    act(() => {
+      preserveBtn!.click();
+    });
+    expect(onChange).toHaveBeenCalledTimes(1);
+    const [patch, recordUndo] = onChange.mock.calls[0];
+    expect(recordUndo).toBe(true);
+    expect(typeof patch.min).toBe('number');
+    expect(patch.min).toBeLessThanOrEqual(10);
+
+    // Crop down to rows 7..9 (only signal + raw sat, no background) -> bg clip alert disappears
+    act(() => {
+      root!.render(
+        React.createElement(HistogramControl, {
+          channel: chPage0,
+          levels,
+          onChange,
+          crop: { x: 0, y: 7, width: 10, height: 3 },
+        })
+      );
+    });
+    expect(container.textContent).not.toContain('Background clipped');
+    expect(container.textContent).toContain('Raw sensor saturation: 5 px');
+
+    // Switch to tiffPageIndex: 1 with identical sha256 -> memo comparator updates and raw sat disappears
+    act(() => {
+      root!.render(
+        React.createElement(HistogramControl, {
+          channel: chPage1,
+          levels,
+          onChange,
+          crop: { x: 0, y: 0, width: 10, height: 10 },
+        })
+      );
+    });
+    expect(container.textContent).not.toContain('Raw sensor saturation');
+    expect(container.textContent).not.toContain('Background clipped');
+  });
+});

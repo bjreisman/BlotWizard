@@ -12,10 +12,14 @@ import {
   Tag,
 } from 'lucide-react';
 import {
+  CLIP_OVERLAY_BACKGROUND_RGB,
+  CLIP_OVERLAY_HIGHLIGHT_RGB,
+  CLIP_OVERLAY_RAW_SAT_RGB,
   getRotatedDimensions,
   renderCompositePreviewCanvas,
 } from '../lib/imageRenderer';
 import { createEvenLaneMarks, resolveStripLaneMarks } from '../lib/laneDetection';
+import { computeStripClippingStats } from '../lib/rawSampler';
 import { useProjectStore } from '../store/useProjectStore';
 import type { CropRect, StripLaneMark } from '../types/project';
 
@@ -140,6 +144,32 @@ export const BlotEditorCanvas: React.FC = () => {
     strip?.referenceLevels?.max,
     blot,
     showSaturation,
+  ]);
+
+  const clippingStats = useMemo(() => {
+    if (!showSaturation || !strip || !blot) return null;
+    return computeStripClippingStats(strip, blot);
+  }, [
+    showSaturation,
+    strip?.id,
+    strip?.channel,
+    strip?.displayMode,
+    strip?.dualChannels?.show700,
+    strip?.dualChannels?.show800,
+    strip?.dualChannels?.levels700.min,
+    strip?.dualChannels?.levels700.max,
+    strip?.dualChannels?.levels800.min,
+    strip?.dualChannels?.levels800.max,
+    strip?.levels.min,
+    strip?.levels.max,
+    strip?.crop.x,
+    strip?.crop.y,
+    strip?.crop.width,
+    strip?.crop.height,
+    strip?.rotationDeg,
+    strip?.flipH,
+    strip?.flipV,
+    blot,
   ]);
 
   const imgDims = useMemo(() => {
@@ -544,9 +574,9 @@ export const BlotEditorCanvas: React.FC = () => {
             className={`px-2 py-0.5 rounded border ${
               showSaturation ? 'border-[var(--warn-border)] bg-[var(--warn-bg)] text-[var(--warn-fg)]' : 'border-transparent text-[var(--fg-muted)]'
             }`}
-            title="Highlight saturated pixels in yellow"
+            title="3-state clipping overlay: Red = raw sensor saturation, Yellow = display highlight clip, Blue = background clip"
           >
-            Sat
+            Sat / Clip
           </button>
           <div className="h-3.5 w-px bg-[var(--border-strong)]" />
           <button onClick={() => setZoom((z) => Math.max(0.2, z * 0.85))} className="p-0.5 text-[var(--fg-muted)] hover:text-[var(--fg)]">
@@ -581,6 +611,38 @@ export const BlotEditorCanvas: React.FC = () => {
           backgroundSize: '20px 20px',
         }}
       >
+        {showSaturation && clippingStats && (() => {
+          const chStats = Object.values(clippingStats.channels);
+          const maxHighlightPct = chStats.reduce(
+            (acc, st) => Math.max(acc, st.displayHighlightClippedPct),
+            0
+          );
+          return (
+            <div className="absolute top-3 right-3 z-20 pointer-events-none bg-[var(--bg-card)]/95 backdrop-blur border border-[var(--border-strong)] rounded-full px-3 py-1 text-[10px] text-[var(--fg-secondary)] shadow-md flex items-center gap-3 tabular-nums">
+              <span className="flex items-center gap-1.5">
+                <span
+                  className="w-2.5 h-2.5 rounded-sm shrink-0"
+                  style={{ backgroundColor: `rgb(${CLIP_OVERLAY_RAW_SAT_RGB.join(',')})` }}
+                />
+                <span>Sensor sat: {clippingStats.totalRawSaturatedPx} px</span>
+              </span>
+              <span className="flex items-center gap-1.5">
+                <span
+                  className="w-2.5 h-2.5 rounded-sm shrink-0"
+                  style={{ backgroundColor: `rgb(${CLIP_OVERLAY_HIGHLIGHT_RGB.join(',')})` }}
+                />
+                <span>Highlight: {maxHighlightPct.toFixed(1)}%</span>
+              </span>
+              <span className="flex items-center gap-1.5">
+                <span
+                  className="w-2.5 h-2.5 rounded-sm shrink-0"
+                  style={{ backgroundColor: `rgb(${CLIP_OVERLAY_BACKGROUND_RGB.join(',')})` }}
+                />
+                <span>Bg clip: {clippingStats.maxBackgroundClippedPct.toFixed(1)}%</span>
+              </span>
+            </div>
+          );
+        })()}
         <div
           className="absolute left-1/2 top-1/2 origin-center"
           style={{

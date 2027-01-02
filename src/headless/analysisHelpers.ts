@@ -9,7 +9,7 @@ import {
   makeId,
   pickPreferredLadderChannel,
 } from '../types/project';
-import { sampleRotatedRawBuffer } from '../lib/rawSampler';
+import { computeChannelClippingStats, sampleRotatedRawBuffer } from '../lib/rawSampler';
 
 export interface RoiPercentiles {
   count: number;
@@ -198,6 +198,8 @@ export interface ChannelLevelsQuality {
   clippedLowPct: number;
   saturatedHighPct: number;
   sensorSaturatedPx: number;
+  excessiveBackgroundClipping?: boolean;
+  preserveBackgroundLevel?: number | null;
 }
 
 export interface StripLevelsQuality {
@@ -218,25 +220,11 @@ export function evaluateStripLevelsQuality(strip: BlotStrip, blot: BlotAsset): S
     if (Math.abs((lv.gamma || 1) - 1) >= 0.01) linearCompliant = false;
     const plane = sampleRotatedRawBuffer(ch, strip.rotationDeg, strip.flipH, strip.flipV);
     const { stats } = computeRoiPercentiles(plane.data, plane.width, plane.height, strip.crop);
-    const x0 = Math.max(0, Math.floor(strip.crop.x));
-    const y0 = Math.max(0, Math.floor(strip.crop.y));
-    const x1 = Math.min(plane.width, Math.ceil(strip.crop.x + strip.crop.width));
-    const y1 = Math.min(plane.height, Math.ceil(strip.crop.y + strip.crop.height));
-    let total = 0;
-    let clippedLow = 0;
-    let satHigh = 0;
-    let sensorSat = 0;
-    for (let y = y0; y < y1; y++) {
-      const rowOff = y * plane.width;
-      for (let x = x0; x < x1; x++) {
-        const v = plane.data[rowOff + x];
-        if (!Number.isFinite(v)) continue;
-        total++;
-        if (v <= lv.min) clippedLow++;
-        if (v >= lv.max) satHigh++;
-        if (v >= plane.saturationCeiling) sensorSat++;
-      }
-    }
+    const clip = computeChannelClippingStats(ch, lv, strip.crop, {
+      rotationDeg: strip.rotationDeg,
+      flipH: strip.flipH,
+      flipV: strip.flipV,
+    });
     result[chKey] = {
       min: lv.min,
       max: lv.max,
@@ -244,9 +232,11 @@ export function evaluateStripLevelsQuality(strip: BlotStrip, blot: BlotAsset): S
       roiP05: Number(stats.p05.toPrecision(4)),
       roiP50: Number(stats.p50.toPrecision(4)),
       roiP995: Number(stats.p995.toPrecision(4)),
-      clippedLowPct: total > 0 ? Math.round((clippedLow / total) * 10000) / 100 : 0,
-      saturatedHighPct: total > 0 ? Math.round((satHigh / total) * 10000) / 100 : 0,
-      sensorSaturatedPx: sensorSat,
+      clippedLowPct: clip.backgroundClippedPct,
+      saturatedHighPct: clip.displayHighlightClippedPct,
+      sensorSaturatedPx: clip.rawSaturatedPx,
+      excessiveBackgroundClipping: clip.excessiveBackgroundClipping,
+      preserveBackgroundLevel: clip.preserveBackgroundLevel,
     };
   };
 

@@ -447,6 +447,9 @@ export const QuantificationView: React.FC = () => {
     updateQuantificationSettings({ referenceLaneIds: next }, true);
   };
 
+  const activeCrossBlotWarning =
+    tableScope === 'all' ? quantResult.crossBlotWarning : activeTargetResult?.crossBlotWarning;
+
   return (
     <div className="flex-1 flex flex-col min-h-0 overflow-hidden bg-[var(--bg-app)]">
       {/* Top Info & Actions Bar */}
@@ -566,6 +569,14 @@ export const QuantificationView: React.FC = () => {
                           className="text-[var(--warn-fg)] mr-0.5"
                         >
                           <AlertTriangle className="w-3 h-3" />
+                        </span>
+                      )}
+                      {t.settings.enabled && t.crossBlotControl && (
+                        <span
+                          title={t.crossBlotWarning ?? undefined}
+                          className="text-[9px] font-semibold px-1 py-0.5 rounded bg-[var(--warn-bg)] text-[var(--warn-fg)] border border-[var(--warn-border)] mr-0.5"
+                        >
+                          Diff. blot
                         </span>
                       )}
                       {t.isLoadingControl && (
@@ -783,6 +794,12 @@ export const QuantificationView: React.FC = () => {
                         </button>
                       );
                     })()}
+                  </div>
+                )}
+                {!quantResult.loadingControlMissing && quantResult.crossBlotWarning && (
+                  <div className="flex items-start gap-1.5 rounded border border-[var(--warn-border)] bg-[var(--warn-bg)] px-2 py-1.5 text-[10px] leading-snug text-[var(--warn-fg)]">
+                    <AlertTriangle className="w-3 h-3 shrink-0 mt-0.5" />
+                    <span>{quantResult.crossBlotWarning}</span>
                   </div>
                 )}
               </label>
@@ -1425,12 +1442,14 @@ export const QuantificationView: React.FC = () => {
             </div>
 
             {(quantResult.referenceWarning ||
+              activeCrossBlotWarning ||
               activeTargetResult?.roiWarning ||
               activeTargetResult?.foldChangeWarning) && (
               <div className="shrink-0 mx-3 mt-2 flex items-start gap-1.5 rounded border border-[var(--warn-fg)]/40 bg-[var(--warn-bg)] px-2.5 py-1.5 text-[11px] text-[var(--warn-fg)]">
                 <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
                 <span>
                   {[
+                    activeCrossBlotWarning,
                     activeTargetResult?.roiWarning,
                     quantResult.referenceWarning || activeTargetResult?.foldChangeWarning,
                   ]

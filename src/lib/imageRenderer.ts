@@ -8,7 +8,76 @@ import type {
   ReferenceColor,
 } from '../types/project';
 import { computeResampledStripDimensions } from './figureLayout';
-import { detectIsBrightBg, sampleRotatedRawBuffer } from './rawSampler';
+import {
+  type PixelClipState,
+  classifyPixelClipState,
+  detectIsBrightBg,
+  detectSaturationCeiling,
+  rawToRotatedPoint,
+  sampleRotatedRawBuffer,
+} from './rawSampler';
+
+export const CLIP_OVERLAY_RAW_SAT_RGB = [239, 68, 68] as const;
+export const CLIP_OVERLAY_HIGHLIGHT_RGB = [250, 204, 21] as const;
+export const CLIP_OVERLAY_BACKGROUND_RGB = [59, 130, 246] as const;
+
+function writeClipOverlayRgb(out: Uint8ClampedArray, offset: number, state: PixelClipState): boolean {
+  if (state === 'raw_saturated') {
+    out[offset] = CLIP_OVERLAY_RAW_SAT_RGB[0];
+    out[offset + 1] = CLIP_OVERLAY_RAW_SAT_RGB[1];
+    out[offset + 2] = CLIP_OVERLAY_RAW_SAT_RGB[2];
+    out[offset + 3] = 255;
+    return true;
+  }
+  if (state === 'display_highlight') {
+    out[offset] = CLIP_OVERLAY_HIGHLIGHT_RGB[0];
+    out[offset + 1] = CLIP_OVERLAY_HIGHLIGHT_RGB[1];
+    out[offset + 2] = CLIP_OVERLAY_HIGHLIGHT_RGB[2];
+    out[offset + 3] = 255;
+    return true;
+  }
+  if (state === 'background') {
+    out[offset] = CLIP_OVERLAY_BACKGROUND_RGB[0];
+    out[offset + 1] = CLIP_OVERLAY_BACKGROUND_RGB[1];
+    out[offset + 2] = CLIP_OVERLAY_BACKGROUND_RGB[2];
+    out[offset + 3] = 255;
+    return true;
+  }
+  return false;
+}
+
+function overlayRotatedRawSatPixels(
+  out: Uint8ClampedArray,
+  width: number,
+  height: number,
+  channel: RawChannelBuffer,
+  rotationDeg: number,
+  flipH: boolean,
+  flipV: boolean,
+  isBrightBg: boolean,
+  satCeiling: number
+): void {
+  if (Math.abs(rotationDeg) < 1e-4 && !flipH && !flipV) return;
+  if (isBrightBg ? channel.min > 0 : channel.max < satCeiling) return;
+
+  const srcW = channel.width;
+  const srcH = channel.height;
+  const src = channel.data;
+  for (let sy = 0; sy < srcH; sy++) {
+    const rowOff = sy * srcW;
+    for (let sx = 0; sx < srcW; sx++) {
+      const v = src[rowOff + sx];
+      if (!Number.isFinite(v)) continue;
+      if (isBrightBg ? v > 0 : v < satCeiling) continue;
+      const mapped = rawToRotatedPoint(sx + 0.5, sy + 0.5, srcW, srcH, rotationDeg, flipH, flipV);
+      const dx = Math.floor(mapped.x);
+      const dy = Math.floor(mapped.y);
+      if (dx >= 0 && dx < width && dy >= 0 && dy < height) {
+        writeClipOverlayRgb(out, (dy * width + dx) * 4, 'raw_saturated');
+      }
+    }
+  }
+}
 
 export interface HistogramData {
   bins: number[];
@@ -193,15 +262,16 @@ export function renderChannelToImageData(
   const showSat = Boolean(options?.showSaturation);
   const invert = levels.invert;
   const cmap = levels.colormap;
+  const isBrightBg = detectIsBrightBg(channel);
+  const satCeiling = detectSaturationCeiling(channel);
 
   for (let i = 0; i < data.length; i++) {
     const v = data[i];
     const p = i * 4;
-    if (showSat && v >= levels.max) {
-      out[p] = 255;
-      out[p + 1] = 255;
-      out[p + 2] = 0;
-      out[p + 3] = 255;
+    if (
+      showSat &&
+      writeClipOverlayRgb(out, p, classifyPixelClipState(v, lo, levels.max, isBrightBg, satCeiling))
+    ) {
       continue;
     }
     let t = (v - lo) * invRange;
@@ -223,6 +293,13 @@ export function renderChannelToImageData(
  * Pure pixel mixer for Dual-Channel fluorescence blots (e.g. LI-COR 700 nm Red + 800 nm Green).
  * Works cleanly in both browser Canvas2D and headless Node tests.
  */
+export interface DualChannelSaturationOptions {
+  isBrightBg700?: boolean;
+  satCeiling700?: number;
+  isBrightBg800?: boolean;
+  satCeiling800?: number;
+}
+
 export function mixDualChannelRgba(
   data700: Float32Array,
   levels700: LevelsSettings,
@@ -232,7 +309,8 @@ export function mixDualChannelRgba(
   show800: boolean,
   scheme: DualColorScheme,
   invertBg: boolean,
-  showSaturation = false
+  showSaturation = false,
+  satOptions?: DualChannelSaturationOptions
 ): Uint8ClampedArray {
   const len = Math.min(data700.length, data800.length);
   const out = new Uint8ClampedArray(len * 4);
@@ -245,17 +323,34 @@ export function mixDualChannelRgba(
   const invR2 = 1 / Math.max(1e-6, levels800.max - lo2);
   const invG2 = 1 / Math.max(0.1, Math.min(5, levels800.gamma || 1));
 
+  const isBrightBg700 = satOptions?.isBrightBg700 ?? false;
+  const satCeiling700 = satOptions?.satCeiling700 ?? Infinity;
+  const isBrightBg800 = satOptions?.isBrightBg800 ?? false;
+  const satCeiling800 = satOptions?.satCeiling800 ?? Infinity;
+
   for (let i = 0; i < len; i++) {
     const v1 = data700[i];
     const v2 = data800[i];
     const p = i * 4;
 
-    if (showSaturation && ((show700 && v1 >= levels700.max) || (show800 && v2 >= levels800.max))) {
-      out[p] = 255;
-      out[p + 1] = 255;
-      out[p + 2] = 0;
-      out[p + 3] = 255;
-      continue;
+    if (showSaturation) {
+      const s1 = show700
+        ? classifyPixelClipState(v1, lo1, levels700.max, isBrightBg700, satCeiling700)
+        : 'none';
+      const s2 = show800
+        ? classifyPixelClipState(v2, lo2, levels800.max, isBrightBg800, satCeiling800)
+        : 'none';
+      const combined: PixelClipState =
+        s1 === 'raw_saturated' || s2 === 'raw_saturated'
+          ? 'raw_saturated'
+          : s1 === 'display_highlight' || s2 === 'display_highlight'
+            ? 'display_highlight'
+            : s1 === 'background' || s2 === 'background'
+              ? 'background'
+              : 'none';
+      if (writeClipOverlayRgb(out, p, combined)) {
+        continue;
+      }
     }
 
     let t1 = 0;
@@ -343,7 +438,13 @@ export function renderDualChannelToImageData(
     show800,
     scheme,
     invertBg,
-    Boolean(options?.showSaturation)
+    Boolean(options?.showSaturation),
+    {
+      isBrightBg700: detectIsBrightBg(ch700),
+      satCeiling700: detectSaturationCeiling(ch700),
+      isBrightBg800: detectIsBrightBg(ch800),
+      satCeiling800: detectSaturationCeiling(ch800),
+    }
   );
   return new ImageData(new Uint8ClampedArray(rgba), ch700.width, ch700.height);
 }
@@ -433,11 +534,14 @@ export function renderChannelRotatedRgba(
       out[p + 3] = 255;
       continue;
     }
-    if (showSat && v >= levels.max) {
-      out[p] = 255;
-      out[p + 1] = 255;
-      out[p + 2] = 0;
-      out[p + 3] = 255;
+    if (
+      showSat &&
+      writeClipOverlayRgb(
+        out,
+        p,
+        classifyPixelClipState(v, lo, levels.max, plane.isBrightBg, plane.saturationCeiling)
+      )
+    ) {
       continue;
     }
     let t = (v - lo) * invRange;
@@ -450,6 +554,20 @@ export function renderChannelRotatedRgba(
     out[p + 1] = g;
     out[p + 2] = b;
     out[p + 3] = 255;
+  }
+
+  if (showSat) {
+    overlayRotatedRawSatPixels(
+      out,
+      width,
+      height,
+      channel,
+      rotationDeg,
+      flipH,
+      flipV,
+      plane.isBrightBg,
+      plane.saturationCeiling
+    );
   }
 
   return { width, height, data: out };
@@ -473,6 +591,7 @@ export function renderDualChannelRotatedRgba(
   flipV = false,
   options?: { showSaturation?: boolean }
 ): { width: number; height: number; data: Uint8ClampedArray } {
+  const showSat = Boolean(options?.showSaturation);
   const p700 = sampleRotatedRawBuffer(ch700, rotationDeg, flipH, flipV);
   const p800 = sampleRotatedRawBuffer(ch800, rotationDeg, flipH, flipV);
   const out = mixDualChannelRgba(
@@ -484,8 +603,42 @@ export function renderDualChannelRotatedRgba(
     show800,
     scheme,
     invertBg,
-    Boolean(options?.showSaturation)
+    showSat,
+    {
+      isBrightBg700: p700.isBrightBg,
+      satCeiling700: p700.saturationCeiling,
+      isBrightBg800: p800.isBrightBg,
+      satCeiling800: p800.saturationCeiling,
+    }
   );
+  if (showSat) {
+    if (show700) {
+      overlayRotatedRawSatPixels(
+        out,
+        p700.width,
+        p700.height,
+        ch700,
+        rotationDeg,
+        flipH,
+        flipV,
+        p700.isBrightBg,
+        p700.saturationCeiling
+      );
+    }
+    if (show800) {
+      overlayRotatedRawSatPixels(
+        out,
+        p700.width,
+        p700.height,
+        ch800,
+        rotationDeg,
+        flipH,
+        flipV,
+        p800.isBrightBg,
+        p800.saturationCeiling
+      );
+    }
+  }
   const bgVal = invertBg ? 255 : 0;
   const len = Math.min(p700.data.length, p800.data.length);
   for (let i = 0; i < len; i++) {

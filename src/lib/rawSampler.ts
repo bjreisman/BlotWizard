@@ -1,4 +1,10 @@
-import type { RawChannelBuffer } from '../types/project';
+import type {
+  BlotAsset,
+  BlotStrip,
+  CropRect,
+  LevelsSettings,
+  RawChannelBuffer,
+} from '../types/project';
 
 export interface SampledRawPlane {
   width: number;
@@ -426,4 +432,278 @@ export function getOrientedSignalValue(
 
 export function getInvertCeiling(plane: SampledRawPlane): number {
   return Number.isFinite(plane.saturationCeiling) ? plane.saturationCeiling : 255;
+}
+
+export const EXCESSIVE_BG_CLIP_PCT = 50;
+
+export type PixelClipState = 'none' | 'raw_saturated' | 'display_highlight' | 'background';
+
+/**
+ * Classify a single pixel into mutually exclusive publication-integrity clipping states.
+ * - Dark-background (fluorescence / chemi):
+ *   raw_saturated (v >= ceiling) > display_highlight (v >= levels.max) > background (v < levels.min)
+ * - Bright-background (colorimetric / film):
+ *   raw_saturated (v <= 0) > display_highlight (v <= levels.min) > background (v > levels.max)
+ */
+export function classifyPixelClipState(
+  v: number,
+  levelsMin: number,
+  levelsMax: number,
+  isBrightBg: boolean,
+  saturationCeiling: number
+): PixelClipState {
+  if (!Number.isFinite(v)) return 'none';
+  if (isBrightBg) {
+    if (v <= 0) return 'raw_saturated';
+    if (v <= levelsMin) return 'display_highlight';
+    if (v > levelsMax) return 'background';
+    return 'none';
+  }
+  if (v >= saturationCeiling) return 'raw_saturated';
+  if (v >= levelsMax) return 'display_highlight';
+  if (v < levelsMin) return 'background';
+  return 'none';
+}
+
+export interface ChannelClippingStats {
+  totalPixels: number;
+  rawSaturatedPx: number;
+  rawSaturatedPct: number;
+  displayHighlightClippedPx: number;
+  displayHighlightClippedPct: number;
+  backgroundClippedPx: number;
+  backgroundClippedPct: number;
+  excessiveBackgroundClipping: boolean;
+  isBrightBg: boolean;
+  saturationCeiling: number;
+  preserveBackgroundLevel: number | null;
+}
+
+export interface SerializedChannelClippingStats
+  extends Omit<ChannelClippingStats, 'saturationCeiling'> {
+  saturationCeiling: number | null;
+}
+
+export interface StripClippingStats {
+  mode: 'single' | 'dual';
+  channels: Record<string, ChannelClippingStats>;
+  hasRawSaturation: boolean;
+  hasDisplayHighlightClipping: boolean;
+  hasExcessiveBackgroundClipping: boolean;
+  totalRawSaturatedPx: number;
+  maxBackgroundClippedPct: number;
+}
+
+export interface SerializedStripClippingStats extends Omit<StripClippingStats, 'channels'> {
+  channels: Record<string, SerializedChannelClippingStats>;
+}
+
+/**
+ * Round a value to 4 significant figures strictly outward (`down` floors, `up` ceils)
+ * so suggesting a "Preserve Background" display limit never rounds back into the background peak.
+ */
+function roundPreserveLevel(val: number, direction: 'down' | 'up'): number {
+  if (!Number.isFinite(val) || val === 0) return 0;
+  const mag = Math.floor(Math.log10(Math.abs(val)));
+  const scale = Math.pow(10, 3 - mag);
+  const scaled = val * scale;
+  const rounded = direction === 'down' ? Math.floor(scaled) : Math.ceil(scaled);
+  return rounded / scale;
+}
+
+function roundPct(count: number, total: number): number {
+  return total > 0 ? Math.round((count / total) * 10000) / 100 : 0;
+}
+
+/**
+ * Compute three-state saturation and background-clipping statistics inside a crop region
+ * (or the full rotated plane when `crop` is omitted). Under non-identity transforms, raw sensor
+ * saturation is cross-checked against unmodified source pixels so bilinear interpolation never
+ * hides 1-pixel saturated spikes.
+ */
+export function computeChannelClippingStats(
+  channel: RawChannelBuffer,
+  levels: Pick<LevelsSettings, 'min' | 'max'>,
+  crop?: CropRect,
+  transform?: Partial<BlotTransform>
+): ChannelClippingStats {
+  const rot = transform?.rotationDeg ?? 0;
+  const flipH = Boolean(transform?.flipH);
+  const flipV = Boolean(transform?.flipV);
+  const hasTransform = Math.abs(rot) >= 1e-4 || flipH || flipV;
+
+  const plane = sampleRotatedRawBuffer(channel, rot, flipH, flipV);
+  const x0 = crop ? Math.max(0, Math.min(plane.width, Math.round(crop.x))) : 0;
+  const y0 = crop ? Math.max(0, Math.min(plane.height, Math.round(crop.y))) : 0;
+  const x1 = crop
+    ? Math.max(x0, Math.min(plane.width, Math.round(crop.x + crop.width)))
+    : plane.width;
+  const y1 = crop
+    ? Math.max(y0, Math.min(plane.height, Math.round(crop.y + crop.height)))
+    : plane.height;
+
+  const boxArea = (x1 - x0) * (y1 - y0);
+  const stride = Math.max(1, Math.floor(boxArea / 20000));
+  const samples: number[] = [];
+
+  let totalPixels = 0;
+  let rotatedRawSatPx = 0;
+  let displayHighlightClippedPx = 0;
+  let backgroundClippedPx = 0;
+
+  for (let y = y0; y < y1; y++) {
+    const rowOff = y * plane.width;
+    for (let x = x0; x < x1; x++) {
+      const v = plane.data[rowOff + x];
+      if (!Number.isFinite(v)) continue;
+      if (totalPixels % stride === 0) samples.push(v);
+      totalPixels++;
+      const state = classifyPixelClipState(
+        v,
+        levels.min,
+        levels.max,
+        plane.isBrightBg,
+        plane.saturationCeiling
+      );
+      if (state === 'raw_saturated') rotatedRawSatPx++;
+      else if (state === 'display_highlight') displayHighlightClippedPx++;
+      else if (state === 'background') backgroundClippedPx++;
+    }
+  }
+
+  let rawSaturatedPx = rotatedRawSatPx;
+  if (hasTransform && totalPixels > 0) {
+    const exactRawSatPx = countSaturatedPixelsInRect(plane, x0, y0, x1, y1);
+    rawSaturatedPx = Math.min(totalPixels, Math.max(rotatedRawSatPx, exactRawSatPx));
+    const newlyRecovered = Math.max(0, rawSaturatedPx - rotatedRawSatPx);
+    displayHighlightClippedPx = Math.max(0, displayHighlightClippedPx - newlyRecovered);
+  }
+
+  let preserveBackgroundLevel: number | null = null;
+  if (samples.length > 0) {
+    samples.sort((a, b) => a - b);
+    const n = samples.length;
+    if (plane.isBrightBg) {
+      const p95 = samples[Math.min(n - 1, Math.ceil(0.95 * (n - 1)))];
+      let ceiled = Math.min(channel.max, roundPreserveLevel(p95, 'up'));
+      if (ceiled <= levels.min && levels.min < channel.max) {
+        ceiled = Math.min(
+          channel.max,
+          levels.min + Math.max(1e-6, Math.abs(channel.max - levels.min) * 1e-4)
+        );
+      }
+      preserveBackgroundLevel = ceiled;
+    } else {
+      const p05 = samples[Math.floor(0.05 * (n - 1))];
+      let floored = Math.max(channel.min, roundPreserveLevel(p05, 'down'));
+      if (floored >= levels.max && levels.max > channel.min) {
+        floored = Math.max(
+          channel.min,
+          levels.max - Math.max(1e-6, Math.abs(levels.max - channel.min) * 1e-4)
+        );
+      }
+      preserveBackgroundLevel = floored;
+    }
+  }
+
+  const rawSaturatedPct = roundPct(rawSaturatedPx, totalPixels);
+  const displayHighlightClippedPct = roundPct(displayHighlightClippedPx, totalPixels);
+  const backgroundClippedPct = roundPct(backgroundClippedPx, totalPixels);
+
+  return {
+    totalPixels,
+    rawSaturatedPx,
+    rawSaturatedPct,
+    displayHighlightClippedPx,
+    displayHighlightClippedPct,
+    backgroundClippedPx,
+    backgroundClippedPct,
+    excessiveBackgroundClipping: totalPixels > 0 && backgroundClippedPct >= EXCESSIVE_BG_CLIP_PCT,
+    isBrightBg: plane.isBrightBg,
+    saturationCeiling: plane.saturationCeiling,
+    preserveBackgroundLevel,
+  };
+}
+
+/**
+ * Compute clipping diagnostics across all active channels of a strip within its visible crop.
+ */
+export function computeStripClippingStats(
+  strip: BlotStrip,
+  blot: BlotAsset,
+  cropOverride?: CropRect
+): StripClippingStats {
+  const crop = cropOverride ?? strip.crop;
+  const transform: BlotTransform = {
+    rotationDeg: strip.rotationDeg,
+    flipH: strip.flipH,
+    flipV: strip.flipV,
+  };
+  const channels: Record<string, ChannelClippingStats> = {};
+
+  if (strip.displayMode === 'dual' && strip.dualChannels) {
+    const dc = strip.dualChannels;
+    if (dc.show700 && blot.channels[dc.ch700Key]) {
+      channels[dc.ch700Key] = computeChannelClippingStats(
+        blot.channels[dc.ch700Key],
+        dc.levels700,
+        crop,
+        transform
+      );
+    }
+    if (dc.show800 && blot.channels[dc.ch800Key]) {
+      channels[dc.ch800Key] = computeChannelClippingStats(
+        blot.channels[dc.ch800Key],
+        dc.levels800,
+        crop,
+        transform
+      );
+    }
+  } else {
+    const ch = blot.channels[strip.channel] ?? Object.values(blot.channels)[0];
+    if (ch) {
+      channels[ch.channelName || strip.channel] = computeChannelClippingStats(
+        ch,
+        strip.levels,
+        crop,
+        transform
+      );
+    }
+  }
+
+  const values = Object.values(channels);
+  const totalRawSaturatedPx = values.reduce((acc, c) => acc + c.rawSaturatedPx, 0);
+  const maxBackgroundClippedPct = values.reduce(
+    (acc, c) => Math.max(acc, c.backgroundClippedPct),
+    0
+  );
+
+  return {
+    mode: strip.displayMode,
+    channels,
+    hasRawSaturation: values.some((c) => c.rawSaturatedPx > 0),
+    hasDisplayHighlightClipping: values.some((c) => c.displayHighlightClippedPx > 0),
+    hasExcessiveBackgroundClipping: values.some((c) => c.excessiveBackgroundClipping),
+    totalRawSaturatedPx,
+    maxBackgroundClippedPct,
+  };
+}
+
+/**
+ * Convert non-finite `saturationCeiling` values to `null` so serialized JSON matches in-memory objects.
+ */
+export function serializeStripClippingStats(
+  stats: StripClippingStats
+): SerializedStripClippingStats {
+  const channels: Record<string, SerializedChannelClippingStats> = {};
+  for (const [key, ch] of Object.entries(stats.channels)) {
+    channels[key] = {
+      ...ch,
+      saturationCeiling: Number.isFinite(ch.saturationCeiling) ? ch.saturationCeiling : null,
+    };
+  }
+  return {
+    ...stats,
+    channels,
+  };
 }

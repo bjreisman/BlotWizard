@@ -273,7 +273,9 @@ export const StripInspector: React.FC = () => {
                 height={44}
                 channel={blot.channels[dc.ch700Key]}
                 levels={dc.levels700}
-                onChange={(patch) => updateStripDualLevels(strip.id, '700', patch)}
+                crop={strip.crop}
+                transform={{ rotationDeg: strip.rotationDeg, flipH: strip.flipH, flipV: strip.flipV }}
+                onChange={(patch, recordUndo) => updateStripDualLevels(strip.id, '700', patch, recordUndo)}
               />
             </div>
             <div className="bg-[var(--bg-card)] border border-[var(--ch800-border)] rounded-lg p-2">
@@ -283,7 +285,9 @@ export const StripInspector: React.FC = () => {
                 height={44}
                 channel={blot.channels[dc.ch800Key]}
                 levels={dc.levels800}
-                onChange={(patch) => updateStripDualLevels(strip.id, '800', patch)}
+                crop={strip.crop}
+                transform={{ rotationDeg: strip.rotationDeg, flipH: strip.flipH, flipV: strip.flipV }}
+                onChange={(patch, recordUndo) => updateStripDualLevels(strip.id, '800', patch, recordUndo)}
               />
             </div>
           </div>
@@ -292,8 +296,10 @@ export const StripInspector: React.FC = () => {
             <HistogramControl
               channel={ch}
               levels={strip.levels}
+              crop={strip.crop}
+              transform={{ rotationDeg: strip.rotationDeg, flipH: strip.flipH, flipV: strip.flipV }}
               accent={strip.channel === '700' ? 'red' : strip.channel === '800' ? 'green' : 'neutral'}
-              onChange={(patch) => updateStripLevels(strip.id, patch)}
+              onChange={(patch, recordUndo) => updateStripLevels(strip.id, patch, recordUndo)}
             />
             <div className="flex gap-1.5">
               <button onClick={() => updateStripLevels(strip.id, computeAutoLevels(ch), true)} className="flex-1 py-1 rounded bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] text-[10.5px] text-[var(--fg)]">
